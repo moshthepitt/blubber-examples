@@ -1,0 +1,37 @@
+[package]
+name = "blubber-example-allowlist-vault"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+sbf-tests = []
+
+[dependencies]
+blubber.workspace = true
+pinocchio-guard = { workspace = true, features = ["spl-token"] }
+pinocchio-token.workspace = true
+pinocchio-associated-token-account.workspace = true
+vstd.workspace = true
+
+[dev-dependencies]
+blubber-codegen.workspace = true
+mollusk-svm.workspace = true
+mollusk-svm-programs-token.workspace = true
+proptest.workspace = true
+solana-account.workspace = true
+solana-instruction.workspace = true
+solana-pubkey.workspace = true
+solana-sdk-ids.workspace = true
+test-support.workspace = true
+
+[[test]]
+name = "mollusk"
+required-features = ["sbf-tests"]
+
+[lints]
+workspace = true

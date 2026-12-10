@@ -1,0 +1,13 @@
+{
+  "name": "@blubber-examples/allowlist-vault",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@solana/kit": "^8.6.0",
+    "blubber-client": "^0.3.1"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "node --test *.test.ts"
+  }
+}

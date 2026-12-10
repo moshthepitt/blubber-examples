@@ -1,0 +1,499 @@
+//! Pump.fun-style bonding curve launchpad built on Pinocchio + Blubber.
+//!
+//! Unifies bonding curve reserves, dynamic metadata (`Str`), discovery tags
+//! (`List<Str>`), collaborator fee splits (`List<FeeShare>`), presale allowlists
+//! (`Map<Address, u64>`), and variable graduation records (`GraduationTarget`)
+//! inside a single account while keeping hot-path swaps 0-heap and streaming
+//! live prices over RPC via Blubber's fixed prefix (`dataSlice`).
+
+#![cfg_attr(target_os = "solana", no_std)]
+#![forbid(unsafe_code)]
+
+pub mod logic;
+pub mod state;
+
+pub use state::{
+    Curve, CurveInit, CurveRef, FeeShare, GlobalConfig, GlobalConfigInit, GlobalConfigRef,
+    GraduationTarget, GraduationTargetInit, GraduationTargetRef,
+};
+
+use blubber::pinocchio::{CreateOptions, EditOptions, Funding, Headroom};
+use blubber::pinocchio_sdk::{
+    error::ProgramError,
+    sysvars::{clock::Clock, Sysvar},
+    AccountView, Address, ProgramResult,
+};
+use blubber::{ErrorKind, FixedOption};
+use pinocchio_guard::{
+    require_authority, require_canonical_pda, require_distinct, require_eof,
+    require_pda_address_with_bump, require_program, require_signer, take_address, take_bool,
+    take_str, take_u16, take_u64, take_u8,
+};
+use pinocchio_system::instructions::Transfer;
+
+use logic::CurveMathError;
+
+pub const GLOBAL_SEED: &[u8] = b"global";
+pub const CURVE_SEED: &[u8] = b"curve";
+
+#[cfg(target_os = "solana")]
+blubber::pinocchio_sdk::program_entrypoint!(process_instruction, 8);
+#[cfg(target_os = "solana")]
+blubber::pinocchio_sdk::no_allocator!();
+#[cfg(target_os = "solana")]
+blubber::pinocchio_sdk::nostd_panic_handler!();
+
+/// Program custom error codes (disjoint from Blubber's `0xB101..=0xB121`).
+#[repr(u32)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LaunchpadError {
+    Paused = 0x3001,
+    CurveComplete = 0x3002,
+    CurveNotReady = 0x3003,
+    ZeroAmount = 0x3004,
+    InvalidFeeBps = 0x3005,
+    InsufficientLiquidity = 0x3006,
+    SlippageExceeded = 0x3007,
+    PresaleCapExceeded = 0x3008,
+}
+
+impl From<LaunchpadError> for ProgramError {
+    fn from(err: LaunchpadError) -> Self {
+        ProgramError::Custom(err as u32)
+    }
+}
+
+fn map_math_err(err: CurveMathError) -> blubber::Error {
+    match err {
+        CurveMathError::ZeroAmount => ProgramError::from(LaunchpadError::ZeroAmount).into(),
+        CurveMathError::InvalidFeeBps => ProgramError::from(LaunchpadError::InvalidFeeBps).into(),
+        CurveMathError::InsufficientLiquidity => {
+            ProgramError::from(LaunchpadError::InsufficientLiquidity).into()
+        }
+        CurveMathError::SlippageExceeded => {
+            ProgramError::from(LaunchpadError::SlippageExceeded).into()
+        }
+        CurveMathError::Overflow => ErrorKind::ArithmeticOverflow.into(),
+    }
+}
+
+/// Entrypoint dispatching 6 opcodes:
+/// - `0`: `InitGlobal`
+/// - `1`: `LaunchCurve`
+/// - `2`: `SetPresaleCap`
+/// - `3`: `Buy` (lazy 0-heap hot-path swap + SOL transfer + fee payment)
+/// - `4`: `UpdateMetadata` (in-place `uri` edit + optional tag push)
+/// - `5`: `Graduate` (sets variable enum `GraduationTarget`, clears presale allowlist, shrinks & refunds rent)
+pub fn process_instruction(
+    program_id: &Address,
+    accounts: &mut [AccountView],
+    data: &[u8],
+) -> ProgramResult {
+    let (&opcode, payload) = data
+        .split_first()
+        .ok_or(ProgramError::InvalidInstructionData)?;
+    match opcode {
+        0 => ix_init_global(program_id, accounts, payload),
+        1 => ix_launch_curve(program_id, accounts, payload),
+        2 => ix_set_presale_cap(program_id, accounts, payload),
+        3 => ix_buy(program_id, accounts, payload),
+        4 => ix_update_metadata(program_id, accounts, payload),
+        5 => ix_graduate(program_id, accounts, payload),
+        _ => Err(ProgramError::InvalidInstructionData),
+    }
+}
+
+#[inline(never)]
+fn ix_init_global(
+    program_id: &Address,
+    accounts: &mut [AccountView],
+    payload: &[u8],
+) -> ProgramResult {
+    let [global, admin, payer, system_program] = accounts else {
+        return Err(ProgramError::NotEnoughAccountKeys);
+    };
+    let (fee_vault, rest) = take_address(payload)?;
+    let (default_fee_bps, rest) = take_u16(rest)?;
+    let (initial_virtual_sol, rest) = take_u64(rest)?;
+    let (initial_virtual_tokens, rest) = take_u64(rest)?;
+    let (graduation_sol_threshold, rest) = take_u64(rest)?;
+    let (protocol_name, rest) = take_str(rest, logic::MAX_NAME_BYTES)?;
+    require_eof(rest)?;
+
+    if default_fee_bps > logic::MAX_FEE_BPS {
+        return Err(LaunchpadError::InvalidFeeBps.into());
+    }
+    if initial_virtual_sol == 0 || initial_virtual_tokens == 0 || graduation_sol_threshold == 0 {
+        return Err(LaunchpadError::ZeroAmount.into());
+    }
+
+    let admin_addr = *require_signer(admin)?;
+    require_distinct(global, admin)?;
+    let bump = require_canonical_pda(global, &[GLOBAL_SEED], program_id)?;
+    let bump_slice = [bump];
+    let seeds: [&[u8]; 2] = [GLOBAL_SEED, &bump_slice];
+
+    GlobalConfig::create_with_options(
+        global,
+        program_id,
+        CreateOptions::new(Funding::TopUp {
+            payer,
+            system_program,
+        })
+        .with_pda_seeds(&seeds),
+        GlobalConfigInit {
+            admin: admin_addr,
+            fee_vault,
+            bump,
+            default_fee_bps,
+            paused: false,
+            initial_virtual_sol,
+            initial_virtual_tokens,
+            graduation_sol_threshold,
+            protocol_name,
+        },
+    )?;
+    Ok(())
+}
+
+#[inline(never)]
+fn ix_launch_curve(
+    program_id: &Address,
+    accounts: &mut [AccountView],
+    payload: &[u8],
+) -> ProgramResult {
+    let [global, curve, mint, creator, payer, system_program] = accounts else {
+        return Err(ProgramError::NotEnoughAccountKeys);
+    };
+    let (name, rest) = take_str(payload, logic::MAX_NAME_BYTES)?;
+    let (symbol, rest) = take_str(rest, logic::MAX_SYMBOL_BYTES)?;
+    let (uri, rest) = take_str(rest, logic::MAX_URI_BYTES)?;
+    let (split_count, mut rest) = take_u8(rest)?;
+    if split_count > 4 {
+        return Err(ProgramError::InvalidInstructionData);
+    }
+    let mut fee_splits = [FeeShare {
+        recipient: Address::new_from_array([0; 32]),
+        share_bps: 0,
+    }; 4];
+    let mut bps_buf = [0u16; 4];
+    for i in 0..usize::from(split_count) {
+        let (recipient, r1) = take_address(rest)?;
+        let (share_bps, r2) = take_u16(r1)?;
+        fee_splits[i] = FeeShare {
+            recipient,
+            share_bps,
+        };
+        bps_buf[i] = share_bps;
+        rest = r2;
+    }
+    require_eof(rest)?;
+    logic::validate_fee_split_sum(&bps_buf[..usize::from(split_count)])
+        .map_err(|e| ProgramError::from(map_math_err(e)))?;
+
+    let creator_addr = *require_signer(creator)?;
+    let mint_addr = *mint.address();
+    let global_addr = *global.address();
+    require_distinct(curve, global)?;
+    require_distinct(curve, creator)?;
+
+    // Read launch defaults from GlobalConfig (verified canonical PDA).
+    let (v_sol, v_tok, fee_bps) = GlobalConfig::with_read(global, program_id, |g| {
+        let g_bump = [g.try_bump()?];
+        require_pda_address_with_bump(&global_addr, &[GLOBAL_SEED, &g_bump], program_id)?;
+        if g.try_paused()? {
+            return Err(ProgramError::from(LaunchpadError::Paused).into());
+        }
+        Ok((
+            g.try_initial_virtual_sol()?,
+            g.try_initial_virtual_tokens()?,
+            g.try_default_fee_bps()?,
+        ))
+    })?;
+
+    let bump = require_canonical_pda(curve, &[CURVE_SEED, mint_addr.as_ref()], program_id)?;
+    let bump_slice = [bump];
+    let curve_seeds: [&[u8]; 3] = [CURVE_SEED, mint_addr.as_ref(), &bump_slice];
+
+    Curve::create_with_options(
+        curve,
+        program_id,
+        CreateOptions::new(Funding::TopUp {
+            payer,
+            system_program,
+        })
+        .with_pda_seeds(&curve_seeds),
+        CurveInit {
+            mint: mint_addr,
+            creator: creator_addr,
+            bump,
+            complete: false,
+            virtual_sol_reserves: v_sol,
+            virtual_token_reserves: v_tok,
+            real_sol_reserves: 0,
+            real_token_reserves: v_tok,
+            total_fee_bps: fee_bps,
+            graduation_ts: FixedOption::none(),
+            name,
+            symbol,
+            uri,
+            tags: &[],
+            fee_splits: &fee_splits[..usize::from(split_count)],
+            presale_allowlist: &[],
+            graduation_target: GraduationTargetInit::Pending,
+        },
+    )?;
+    Ok(())
+}
+
+#[inline(never)]
+fn ix_set_presale_cap(
+    program_id: &Address,
+    accounts: &mut [AccountView],
+    payload: &[u8],
+) -> ProgramResult {
+    let [curve, creator, payer, system_program] = accounts else {
+        return Err(ProgramError::NotEnoughAccountKeys);
+    };
+    let (buyer, rest) = take_address(payload)?;
+    let (max_sol, rest) = take_u64(rest)?;
+    require_eof(rest)?;
+
+    let creator_addr = *require_signer(creator)?;
+    let curve_addr = *curve.address();
+    require_distinct(curve, creator)?;
+
+    Curve::with_edit_options(
+        curve,
+        program_id,
+        EditOptions::new(Funding::TopUp {
+            payer,
+            system_program,
+        })
+        .with_headroom(Headroom::UpTo(48)),
+        |c| {
+            require_authority(c.try_creator()?, &creator_addr)?;
+            let mint = c.try_mint()?;
+            let bump = [c.try_bump()?];
+            require_pda_address_with_bump(
+                &curve_addr,
+                &[CURVE_SEED, mint.as_ref(), &bump],
+                program_id,
+            )?;
+            if c.try_complete()? {
+                return Err(ProgramError::from(LaunchpadError::CurveComplete).into());
+            }
+            c.presale_allowlist_mut().insert(buyer, max_sol)?;
+            Ok(())
+        },
+    )?;
+    Ok(())
+}
+
+#[inline(never)]
+fn ix_buy(program_id: &Address, accounts: &mut [AccountView], payload: &[u8]) -> ProgramResult {
+    let [global, curve, buyer, fee_vault, system_program] = accounts else {
+        return Err(ProgramError::NotEnoughAccountKeys);
+    };
+    let (sol_in, rest) = take_u64(payload)?;
+    let (min_tokens_out, rest) = take_u64(rest)?;
+    require_eof(rest)?;
+
+    let buyer_addr = *require_signer(buyer)?;
+    let global_addr = *global.address();
+    let curve_addr = *curve.address();
+    require_distinct(curve, buyer)?;
+    require_distinct(curve, fee_vault)?;
+    require_distinct(buyer, fee_vault)?;
+    require_program(system_program, &pinocchio_system::ID)?;
+
+    let (expected_fee_vault, grad_threshold) = GlobalConfig::with_read(global, program_id, |g| {
+        let g_bump = [g.try_bump()?];
+        require_pda_address_with_bump(&global_addr, &[GLOBAL_SEED, &g_bump], program_id)?;
+        if g.try_paused()? {
+            return Err(ProgramError::from(LaunchpadError::Paused).into());
+        }
+        Ok((g.try_fee_vault()?, g.try_graduation_sol_threshold()?))
+    })?;
+    require_authority(expected_fee_vault, fee_vault.address())?;
+
+    // Hot path: lazy open, `Funding::Prepaid`, `Headroom::UpTo(0)` — 0 resize, 0 heap!
+    let ((net_sol_in, fee_lamports), _commit) =
+        Curve::with_edit_options(curve, program_id, EditOptions::new(Funding::Prepaid), |c| {
+            let mint = c.try_mint()?;
+            let bump = [c.try_bump()?];
+            require_pda_address_with_bump(
+                &curve_addr,
+                &[CURVE_SEED, mint.as_ref(), &bump],
+                program_id,
+            )?;
+            if c.try_complete()? {
+                return Err(ProgramError::from(LaunchpadError::CurveComplete).into());
+            }
+
+            // If presale allowlist is active (non-empty), enforce buyer's remaining cap.
+            if c.presale_allowlist().try_len()? > 0 {
+                let remaining_cap = c
+                    .presale_allowlist()
+                    .try_get(&buyer_addr)?
+                    .ok_or(ProgramError::from(LaunchpadError::PresaleCapExceeded))?;
+                let next_cap = remaining_cap
+                    .checked_sub(sol_in)
+                    .ok_or(ProgramError::from(LaunchpadError::PresaleCapExceeded))?;
+                c.presale_allowlist_mut().insert(buyer_addr, next_cap)?;
+            }
+
+            let quote = logic::quote_buy(
+                c.try_virtual_sol_reserves()?,
+                c.try_virtual_token_reserves()?,
+                c.try_real_sol_reserves()?,
+                c.try_real_token_reserves()?,
+                sol_in,
+                c.try_total_fee_bps()?,
+                min_tokens_out,
+            )
+            .map_err(map_math_err)?;
+
+            c.virtual_sol_reserves_mut().set(quote.next_virtual_sol)?;
+            c.virtual_token_reserves_mut()
+                .set(quote.next_virtual_tokens)?;
+            c.real_sol_reserves_mut().set(quote.next_real_sol)?;
+            c.real_token_reserves_mut().set(quote.next_real_tokens)?;
+            if quote.next_real_sol >= grad_threshold {
+                c.complete_mut().set(true)?;
+            }
+            Ok((quote.net_sol_in, quote.fee_lamports))
+        })?;
+
+    // Transfer net SOL to curve PDA and fee to protocol fee_vault via System CPI.
+    Transfer {
+        from: buyer,
+        to: curve,
+        lamports: net_sol_in,
+    }
+    .invoke()?;
+    if fee_lamports > 0 {
+        Transfer {
+            from: buyer,
+            to: fee_vault,
+            lamports: fee_lamports,
+        }
+        .invoke()?;
+    }
+    Ok(())
+}
+
+#[inline(never)]
+fn ix_update_metadata(
+    program_id: &Address,
+    accounts: &mut [AccountView],
+    payload: &[u8],
+) -> ProgramResult {
+    let [curve, creator, payer, system_program] = accounts else {
+        return Err(ProgramError::NotEnoughAccountKeys);
+    };
+    let (new_uri, rest) = take_str(payload, logic::MAX_URI_BYTES)?;
+    let (has_tag, rest) = take_bool(rest)?;
+    let (new_tag, rest) = if has_tag {
+        let (t, rest) = take_str(rest, logic::MAX_TAG_BYTES)?;
+        (Some(t), rest)
+    } else {
+        (None, rest)
+    };
+    require_eof(rest)?;
+
+    let creator_addr = *require_signer(creator)?;
+    let curve_addr = *curve.address();
+    require_distinct(curve, creator)?;
+    let extra = new_uri.len() + new_tag.map_or(0, |t| 4 + t.len()) + 16;
+
+    Curve::with_edit_options(
+        curve,
+        program_id,
+        EditOptions::new(Funding::TopUp {
+            payer,
+            system_program,
+        })
+        .with_headroom(Headroom::UpTo(extra)),
+        |c| {
+            require_authority(c.try_creator()?, &creator_addr)?;
+            let mint = c.try_mint()?;
+            let bump = [c.try_bump()?];
+            require_pda_address_with_bump(
+                &curve_addr,
+                &[CURVE_SEED, mint.as_ref(), &bump],
+                program_id,
+            )?;
+            c.uri_mut().set(new_uri)?;
+            if let Some(tag) = new_tag {
+                c.tags_mut().push(tag)?;
+            }
+            Ok(())
+        },
+    )?;
+    Ok(())
+}
+
+#[inline(never)]
+fn ix_graduate(
+    program_id: &Address,
+    accounts: &mut [AccountView],
+    payload: &[u8],
+) -> ProgramResult {
+    let [curve, creator, payer, system_program] = accounts else {
+        return Err(ProgramError::NotEnoughAccountKeys);
+    };
+    let (kind, rest) = take_u8(payload)?;
+    let (target_init, extra_bytes) = match kind {
+        1 => {
+            let (pool, rest) = take_address(rest)?;
+            require_eof(rest)?;
+            (GraduationTargetInit::Raydium { pool }, 40usize)
+        }
+        2 => {
+            let (label, rest) = take_str(rest, logic::MAX_LABEL_BYTES)?;
+            let (pool, rest) = take_address(rest)?;
+            require_eof(rest)?;
+            (
+                GraduationTargetInit::CustomDex { label, pool },
+                48 + label.len(),
+            )
+        }
+        _ => return Err(ProgramError::InvalidInstructionData),
+    };
+
+    let creator_addr = *require_signer(creator)?;
+    let curve_addr = *curve.address();
+    require_distinct(curve, creator)?;
+    let now = Clock::get()?.unix_timestamp;
+
+    Curve::with_edit_options(
+        curve,
+        program_id,
+        EditOptions::new(Funding::TopUp {
+            payer,
+            system_program,
+        })
+        .with_headroom(Headroom::UpTo(extra_bytes)),
+        |c| {
+            require_authority(c.try_creator()?, &creator_addr)?;
+            let mint = c.try_mint()?;
+            let bump = [c.try_bump()?];
+            require_pda_address_with_bump(
+                &curve_addr,
+                &[CURVE_SEED, mint.as_ref(), &bump],
+                program_id,
+            )?;
+            if !c.try_complete()? {
+                return Err(ProgramError::from(LaunchpadError::CurveNotReady).into());
+            }
+            c.graduation_ts_mut().set(FixedOption::some(now))?;
+            // Clear presale allowlist upon graduation and shrink physical storage.
+            c.presale_allowlist_mut().clear()?;
+            c.graduation_target_mut().set(target_init)?;
+            c.shrink_to_fit()?;
+            Ok(())
+        },
+    )?;
+    Ok(())
+}

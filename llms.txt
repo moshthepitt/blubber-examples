@@ -1,0 +1,26 @@
+# blubber-examples
+
+> Pinocchio + Blubber Solana program examples with `#![forbid(unsafe_code)]`, `blubber-codegen`, `@solana/kit`, Mollusk exploit suites, LiteSVM E2E, and Verus-verified accounting.
+
+## Key files
+
+- `README.md`: Overview, example table, and all verification commands.
+- `SECURITY.md`: Exact split between Blubber automatic checks, `pinocchio-guard` checks, Mollusk exploit classes, and Verus trust boundaries.
+- `crates/pinocchio-guard/src/lib.rs`: Shared `#![no_std]` `#![forbid(unsafe_code)]` Pinocchio security guard and exact-payload cursor helpers.
+- `xtask/src/main.rs`: Deterministic `blubber-codegen --kit` runner (`cargo run -p xtask -- codegen [--check]`).
+- `scripts/sbf-stack-check.sh`: Fresh SBF build + 4,096-byte stack-frame overflow gate.
+
+## Examples
+
+- `examples/01-todo-notes`: Day-1 Anchor-parity starter (`Board`, `Task`, padded `TaskStatus`, `List<Task>`, `Str`, `Option<Str>`, `FixedOption<i64>`, `try_retain`, `shrink_to_fit` + `with_refund`, `with_close`, `where:` RPC filters).
+- `examples/02-allowlist-vault`: SPL Token compliance vault (`VaultConfig`, `Map<Address, QuotaEntry>`, `CreateOptions::with_reserve`, `PdaPayer`, `EnsureSpare`, `CreateIdempotent` ATA griefing defence, SPL Token CPI, Verus-verified `src/logic.rs`).
+- `examples/03-launchpad`: Pump.fun-style bonding curve launchpad (`GlobalConfig` + `Curve`, fixed-prefix `dataSlice` RPC streaming, 0-heap lazy swaps, variable `GraduationTarget` enum, `AccountsRegistry`, compiled Rust indexer in `examples/03-launchpad/indexer`).
+
+## Rules for agents editing this repo
+
+1. Import Pinocchio types (`AccountView`, `Address`, `ProgramError`, `ProgramResult`) strictly from `blubber::pinocchio_sdk`; never mix a second `pinocchio` version.
+2. Keep every crate `#![forbid(unsafe_code)]` and every SBF program `no_allocator!()`.
+3. Put all `#[blubber::schema]` and `#[derive(blubber::Fixed)]` types in `src/state.rs` so `cargo run -p xtask -- codegen` updates `ts/schema.ts` cleanly.
+4. Always run `cargo run -p xtask -- codegen --check` and keep `blubber_codegen::assert_ts_contract` passing in `tests/contract.rs`.
+5. Never skip `require_eof(rest)?` when parsing instruction payloads and never use panicking Blubber field getters in SBF handlers (use `try_*`).
+6. Factor heavy instruction handlers into `#[inline(never)]` functions and verify with `bash scripts/sbf-stack-check.sh v3`.

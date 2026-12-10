@@ -1,0 +1,634 @@
+//! Mollusk SBF integration & adversarial exploit tests (including SPL Token CPI
+//! and QuickNode #234 pre-created ATA griefing defense) for `02-allowlist-vault`.
+
+#![forbid(unsafe_code)]
+
+use blubber::pinocchio_sdk::error::ProgramError;
+use blubber::{Error, ErrorKind};
+use blubber_example_allowlist_vault::{VaultConfig, VaultError, RENT_PAYER_SEED, VAULT_SEED};
+use mollusk_svm::result::Check;
+use mollusk_svm::Mollusk;
+use mollusk_svm_programs_token::associated_token as mollusk_ata;
+use mollusk_svm_programs_token::token as mollusk_token;
+use solana_account::Account;
+use solana_instruction::{AccountMeta, Instruction};
+use solana_pubkey::Pubkey;
+use solana_sdk_ids::system_program::ID as SYSTEM;
+use test_support::{
+    assert_rejected_atomically, find_non_canonical_pda, mollusk_for, system_account,
+};
+
+const PROGRAM: Pubkey = Pubkey::new_from_array([0x21; 32]);
+const AUTHORITY: Pubkey = Pubkey::new_from_array([0x22; 32]);
+const PAYER: Pubkey = Pubkey::new_from_array([0x23; 32]);
+const ALICE: Pubkey = Pubkey::new_from_array([0x24; 32]);
+const BOB: Pubkey = Pubkey::new_from_array([0x25; 32]);
+const ATTACKER: Pubkey = Pubkey::new_from_array([0x26; 32]);
+const MINT: Pubkey = Pubkey::new_from_array([0x27; 32]);
+const OTHER_MINT: Pubkey = Pubkey::new_from_array([0x28; 32]);
+const FAKE_TOKEN_PROG: Pubkey = Pubkey::new_from_array([0x29; 32]);
+
+fn token_program_id() -> Pubkey {
+    Pubkey::new_from_array(pinocchio_token::ID.to_bytes())
+}
+
+fn ata_program_id() -> Pubkey {
+    Pubkey::new_from_array(pinocchio_associated_token_account::ID.to_bytes())
+}
+
+fn vault_pda(authority: &Pubkey, mint: &Pubkey) -> (Pubkey, u8) {
+    Pubkey::find_program_address(&[VAULT_SEED, authority.as_ref(), mint.as_ref()], &PROGRAM)
+}
+
+fn rent_payer_pda(vault: &Pubkey) -> (Pubkey, u8) {
+    Pubkey::find_program_address(&[RENT_PAYER_SEED, vault.as_ref()], &PROGRAM)
+}
+
+fn derive_ata(wallet: &Pubkey, mint: &Pubkey) -> Pubkey {
+    let token = token_program_id();
+    let ata = ata_program_id();
+    Pubkey::find_program_address(&[wallet.as_ref(), token.as_ref(), mint.as_ref()], &ata).0
+}
+
+/// Build an initialized SPL Token Mint (82 bytes) without pulling spl-token-interface.
+fn spl_mint_account(mint_authority: &Pubkey, supply: u64, decimals: u8) -> Account {
+    let mut data = vec![0u8; 82];
+    data[0..4].copy_from_slice(&1u32.to_le_bytes()); // COption::Some(mint_authority)
+    data[4..36].copy_from_slice(mint_authority.as_ref());
+    data[36..44].copy_from_slice(&supply.to_le_bytes());
+    data[44] = decimals;
+    data[45] = 1; // is_initialized = true
+    Account::new_with_data(2_000_000, data, &token_program_id())
+}
+
+/// Build an initialized SPL Token Account (165 bytes).
+fn spl_token_account(mint: &Pubkey, owner: &Pubkey, amount: u64, frozen: bool) -> Account {
+    let mut data = vec![0u8; 165];
+    data[0..32].copy_from_slice(mint.as_ref());
+    data[32..64].copy_from_slice(owner.as_ref());
+    data[64..72].copy_from_slice(&amount.to_le_bytes());
+    data[108] = if frozen { 2 } else { 1 }; // AccountState::Initialized / Frozen
+    Account::new_with_data(2_500_000, data, &token_program_id())
+}
+
+fn token_balance(acct: &Account) -> u64 {
+    u64::from_le_bytes(acct.data[64..72].try_into().unwrap())
+}
+
+fn setup_mollusk() -> Mollusk {
+    let mut mollusk = mollusk_for(&PROGRAM, "blubber_example_allowlist_vault");
+    mollusk_token::add_program(&mut mollusk);
+    mollusk_ata::add_program(&mut mollusk);
+    mollusk.sysvars_mut().clock.unix_timestamp = 1_000;
+    mollusk
+}
+
+fn ix_init(vault: Pubkey, rent_payer: Pubkey, vault_ata: Pubkey, mint: Pubkey) -> Instruction {
+    Instruction {
+        program_id: PROGRAM,
+        accounts: vec![
+            AccountMeta::new(vault, false),
+            AccountMeta::new_readonly(rent_payer, false),
+            AccountMeta::new(vault_ata, false),
+            AccountMeta::new_readonly(mint, false),
+            AccountMeta::new_readonly(AUTHORITY, true),
+            AccountMeta::new(PAYER, true),
+            AccountMeta::new_readonly(SYSTEM, false),
+            AccountMeta::new_readonly(token_program_id(), false),
+            AccountMeta::new_readonly(ata_program_id(), false),
+        ],
+        data: vec![0],
+    }
+}
+
+fn ix_upsert(
+    vault: Pubkey,
+    authority: Pubkey,
+    rent_payer: Pubkey,
+    beneficiary: Pubkey,
+    max_amount: u64,
+    expires_at: Option<i64>,
+) -> Instruction {
+    let mut data = vec![1];
+    data.extend_from_slice(beneficiary.as_ref());
+    data.extend_from_slice(&max_amount.to_le_bytes());
+    match expires_at {
+        Some(ts) => {
+            data.push(1);
+            data.extend_from_slice(&ts.to_le_bytes());
+        }
+        None => data.push(0),
+    }
+    Instruction {
+        program_id: PROGRAM,
+        accounts: vec![
+            AccountMeta::new(vault, false),
+            AccountMeta::new_readonly(authority, true),
+            AccountMeta::new(rent_payer, false),
+            AccountMeta::new_readonly(SYSTEM, false),
+        ],
+        data,
+    }
+}
+
+fn ix_claim(
+    vault: Pubkey,
+    beneficiary: Pubkey,
+    vault_ata: Pubkey,
+    beneficiary_ata: Pubkey,
+    token_prog: Pubkey,
+    amount: u64,
+) -> Instruction {
+    let mut data = vec![2];
+    data.extend_from_slice(&amount.to_le_bytes());
+    Instruction {
+        program_id: PROGRAM,
+        accounts: vec![
+            AccountMeta::new(vault, false),
+            AccountMeta::new_readonly(beneficiary, true),
+            AccountMeta::new(vault_ata, false),
+            AccountMeta::new(beneficiary_ata, false),
+            AccountMeta::new_readonly(token_prog, false),
+        ],
+        data,
+    }
+}
+
+fn ix_revoke(
+    vault: Pubkey,
+    authority: Pubkey,
+    rent_payer: Pubkey,
+    beneficiary: Pubkey,
+) -> Instruction {
+    let mut data = vec![3];
+    data.extend_from_slice(beneficiary.as_ref());
+    Instruction {
+        program_id: PROGRAM,
+        accounts: vec![
+            AccountMeta::new(vault, false),
+            AccountMeta::new_readonly(authority, true),
+            AccountMeta::new(rent_payer, false),
+        ],
+        data,
+    }
+}
+
+fn ix_purge_expired(vault: Pubkey, authority: Pubkey, rent_payer: Pubkey) -> Instruction {
+    Instruction {
+        program_id: PROGRAM,
+        accounts: vec![
+            AccountMeta::new(vault, false),
+            AccountMeta::new_readonly(authority, true),
+            AccountMeta::new(rent_payer, false),
+        ],
+        data: vec![4],
+    }
+}
+
+fn ix_set_paused(vault: Pubkey, authority: Pubkey, paused: bool) -> Instruction {
+    Instruction {
+        program_id: PROGRAM,
+        accounts: vec![
+            AccountMeta::new(vault, false),
+            AccountMeta::new_readonly(authority, true),
+        ],
+        data: vec![5, u8::from(paused)],
+    }
+}
+
+fn ix_close(vault: Pubkey, vault_ata: Pubkey, authority: Pubkey, dest: Pubkey) -> Instruction {
+    Instruction {
+        program_id: PROGRAM,
+        accounts: vec![
+            AccountMeta::new(vault, false),
+            AccountMeta::new_readonly(vault_ata, false),
+            AccountMeta::new_readonly(authority, true),
+            AccountMeta::new(dest, false),
+        ],
+        data: vec![6],
+    }
+}
+
+#[test]
+fn full_vault_lifecycle_with_spl_token_cpi_pda_payer_and_purge() {
+    let mut mollusk = setup_mollusk();
+    let (vault_key, _) = vault_pda(&AUTHORITY, &MINT);
+    let (rp_key, _) = rent_payer_pda(&vault_key);
+    let vault_ata = derive_ata(&vault_key, &MINT);
+    let alice_ata = derive_ata(&ALICE, &MINT);
+
+    // 1. InitVault creates VaultConfig PDA with 256B reserve + vault ATA idempotently.
+    let init_accounts = vec![
+        (vault_key, Account::default()),
+        (rp_key, system_account(5_000_000)),
+        (vault_ata, Account::default()),
+        (MINT, spl_mint_account(&AUTHORITY, 1_000_000, 6)),
+        (AUTHORITY, system_account(1_000_000)),
+        (PAYER, system_account(20_000_000)),
+        mollusk_svm::program::keyed_account_for_system_program(),
+        mollusk_token::keyed_account(),
+        mollusk_ata::keyed_account(),
+    ];
+    let res = mollusk.process_and_validate_instruction(
+        &ix_init(vault_key, rp_key, vault_ata, MINT),
+        &init_accounts,
+        &[
+            Check::success(),
+            Check::account(&vault_key).owner(&PROGRAM).build(),
+            Check::account(&vault_ata)
+                .owner(&token_program_id())
+                .build(),
+        ],
+    );
+    let mut vault_acct = res.get_account(&vault_key).unwrap().clone();
+    let mut rp_acct = res.get_account(&rp_key).unwrap().clone();
+    // Fund vault ATA with 1,000 tokens.
+    let mut vault_ata_acct = spl_token_account(&MINT, &vault_key, 1_000, false);
+    let mut alice_ata_acct = spl_token_account(&MINT, &ALICE, 0, false);
+
+    // 2. Upsert quotas for Alice (1_000, no expiry) and Bob (500, expires at t=1_500).
+    // Spare capacity (256B) covers these inserts with 0 resize CPIs!
+    let upsert_accts = vec![
+        (vault_key, vault_acct.clone()),
+        (AUTHORITY, system_account(1_000_000)),
+        (rp_key, rp_acct.clone()),
+        mollusk_svm::program::keyed_account_for_system_program(),
+    ];
+    let res = mollusk.process_and_validate_instruction(
+        &ix_upsert(vault_key, AUTHORITY, rp_key, ALICE, 1_000, None),
+        &upsert_accts,
+        &[Check::success(), Check::inner_instruction_count(0)],
+    );
+    vault_acct = res.get_account(&vault_key).unwrap().clone();
+    rp_acct = res.get_account(&rp_key).unwrap().clone();
+
+    let upsert_accts = vec![
+        (vault_key, vault_acct.clone()),
+        (AUTHORITY, system_account(1_000_000)),
+        (rp_key, rp_acct.clone()),
+        mollusk_svm::program::keyed_account_for_system_program(),
+    ];
+    let res = mollusk.process_and_validate_instruction(
+        &ix_upsert(vault_key, AUTHORITY, rp_key, BOB, 500, Some(1_500)),
+        &upsert_accts,
+        &[Check::success()],
+    );
+    vault_acct = res.get_account(&vault_key).unwrap().clone();
+    rp_acct = res.get_account(&rp_key).unwrap().clone();
+
+    // 3. Alice claims 1,000 tokens via SPL Token CPI (1 inner instruction).
+    let claim_accts = vec![
+        (vault_key, vault_acct.clone()),
+        (ALICE, system_account(1_000_000)),
+        (vault_ata, vault_ata_acct.clone()),
+        (alice_ata, alice_ata_acct.clone()),
+        mollusk_token::keyed_account(),
+    ];
+    let res = mollusk.process_and_validate_instruction(
+        &ix_claim(
+            vault_key,
+            ALICE,
+            vault_ata,
+            alice_ata,
+            token_program_id(),
+            1_000,
+        ),
+        &claim_accts,
+        &[Check::success(), Check::inner_instruction_count(1)],
+    );
+    vault_acct = res.get_account(&vault_key).unwrap().clone();
+    vault_ata_acct = res.get_account(&vault_ata).unwrap().clone();
+    alice_ata_acct = res.get_account(&alice_ata).unwrap().clone();
+    assert_eq!(token_balance(&vault_ata_acct), 0);
+    assert_eq!(token_balance(&alice_ata_acct), 1_000);
+
+    // 4. Advance clock past Bob's expiry (t=2_000) and purge expired entries + shrink.
+    mollusk.sysvars_mut().clock.unix_timestamp = 2_000;
+    let purge_accts = vec![
+        (vault_key, vault_acct.clone()),
+        (AUTHORITY, system_account(1_000_000)),
+        (rp_key, rp_acct.clone()),
+    ];
+    let res = mollusk.process_and_validate_instruction(
+        &ix_purge_expired(vault_key, AUTHORITY, rp_key),
+        &purge_accts,
+        &[Check::success()],
+    );
+    vault_acct = res.get_account(&vault_key).unwrap().clone();
+    rp_acct = res.get_account(&rp_key).unwrap().clone();
+
+    let view = VaultConfig::load(&vault_acct.data).unwrap();
+    assert_eq!(view.quotas().try_len().unwrap(), 1);
+    assert_eq!(view.try_total_allocated().unwrap(), 1_000);
+    assert_eq!(view.try_total_claimed().unwrap(), 1_000);
+
+    // 5. Revoke Alice's completed entry and close the empty vault.
+    let revoke_accts = vec![
+        (vault_key, vault_acct.clone()),
+        (AUTHORITY, system_account(1_000_000)),
+        (rp_key, rp_acct.clone()),
+    ];
+    let res = mollusk.process_and_validate_instruction(
+        &ix_revoke(vault_key, AUTHORITY, rp_key, ALICE),
+        &revoke_accts,
+        &[Check::success()],
+    );
+    vault_acct = res.get_account(&vault_key).unwrap().clone();
+
+    let close_accts = vec![
+        (vault_key, vault_acct.clone()),
+        (vault_ata, vault_ata_acct.clone()),
+        (AUTHORITY, system_account(1_000_000)),
+    ];
+    mollusk.process_and_validate_instruction(
+        &ix_close(vault_key, vault_ata, AUTHORITY, AUTHORITY),
+        &close_accts,
+        &[
+            Check::success(),
+            Check::account(&vault_key)
+                .owner(&SYSTEM)
+                .lamports(0)
+                .space(0)
+                .build(),
+        ],
+    );
+}
+
+mod exploits {
+    use super::*;
+
+    #[test]
+    fn defeats_precreated_ata_and_dust_pda_griefing() {
+        let mollusk = setup_mollusk();
+        let (vault_key, _) = vault_pda(&AUTHORITY, &MINT);
+        let (rp_key, _) = rent_payer_pda(&vault_key);
+        let vault_ata = derive_ata(&vault_key, &MINT);
+
+        // QuickNode #234 attack: attacker pre-creates the vault's ATA AND sends 1 lamport
+        // dust to the vault PDA before InitVault ever runs.
+        let accounts = vec![
+            (vault_key, system_account(1)),
+            (rp_key, system_account(5_000_000)),
+            (vault_ata, spl_token_account(&MINT, &vault_key, 77, false)),
+            (MINT, spl_mint_account(&AUTHORITY, 1_000_000, 6)),
+            (AUTHORITY, system_account(1_000_000)),
+            (PAYER, system_account(20_000_000)),
+            mollusk_svm::program::keyed_account_for_system_program(),
+            mollusk_token::keyed_account(),
+            mollusk_ata::keyed_account(),
+        ];
+        mollusk.process_and_validate_instruction(
+            &ix_init(vault_key, rp_key, vault_ata, MINT),
+            &accounts,
+            &[
+                Check::success(),
+                Check::account(&vault_key).owner(&PROGRAM).build(),
+            ],
+        );
+    }
+
+    #[test]
+    fn rejects_spoofed_token_program_wrong_mint_aliasing_paused_and_overclaim() {
+        let mut mollusk = setup_mollusk();
+        let (vault_key, _) = vault_pda(&AUTHORITY, &MINT);
+        let (rp_key, _) = rent_payer_pda(&vault_key);
+        let vault_ata = derive_ata(&vault_key, &MINT);
+        let alice_ata = derive_ata(&ALICE, &MINT);
+        let wrong_mint_ata = derive_ata(&ALICE, &OTHER_MINT);
+
+        let init_accounts = vec![
+            (vault_key, Account::default()),
+            (rp_key, system_account(5_000_000)),
+            (vault_ata, Account::default()),
+            (MINT, spl_mint_account(&AUTHORITY, 1_000_000, 6)),
+            (AUTHORITY, system_account(1_000_000)),
+            (PAYER, system_account(20_000_000)),
+            mollusk_svm::program::keyed_account_for_system_program(),
+            mollusk_token::keyed_account(),
+            mollusk_ata::keyed_account(),
+        ];
+        let res = mollusk.process_and_validate_instruction(
+            &ix_init(vault_key, rp_key, vault_ata, MINT),
+            &init_accounts,
+            &[Check::success()],
+        );
+        let vault_acct = res.get_account(&vault_key).unwrap().clone();
+        let rp_acct = res.get_account(&rp_key).unwrap().clone();
+
+        let upsert_accts = vec![
+            (vault_key, vault_acct),
+            (AUTHORITY, system_account(1_000_000)),
+            (rp_key, rp_acct),
+            mollusk_svm::program::keyed_account_for_system_program(),
+        ];
+        let res = mollusk.process_and_validate_instruction(
+            &ix_upsert(vault_key, AUTHORITY, rp_key, ALICE, 100, Some(1_500)),
+            &upsert_accts,
+            &[Check::success()],
+        );
+        let vault_acct = res.get_account(&vault_key).unwrap().clone();
+        let vault_ata_acct = spl_token_account(&MINT, &vault_key, 1_000, false);
+        let alice_ata_acct = spl_token_account(&MINT, &ALICE, 0, false);
+
+        // 1. Over-claim rejected atomically.
+        let claim_accts = vec![
+            (vault_key, vault_acct.clone()),
+            (ALICE, system_account(1_000_000)),
+            (vault_ata, vault_ata_acct.clone()),
+            (alice_ata, alice_ata_acct.clone()),
+            mollusk_token::keyed_account(),
+        ];
+        assert_rejected_atomically(
+            &mollusk,
+            &ix_claim(
+                vault_key,
+                ALICE,
+                vault_ata,
+                alice_ata,
+                token_program_id(),
+                101,
+            ),
+            &claim_accts,
+            ProgramError::from(VaultError::ExceedsQuota),
+            0,
+        );
+
+        // 2. Spoofed token program ID rejected before any state change.
+        let fake_prog_accts = vec![
+            (vault_key, vault_acct.clone()),
+            (ALICE, system_account(1_000_000)),
+            (vault_ata, vault_ata_acct.clone()),
+            (alice_ata, alice_ata_acct.clone()),
+            (FAKE_TOKEN_PROG, system_account(1)),
+        ];
+        assert_rejected_atomically(
+            &mollusk,
+            &ix_claim(vault_key, ALICE, vault_ata, alice_ata, FAKE_TOKEN_PROG, 50),
+            &fake_prog_accts,
+            ProgramError::IncorrectProgramId,
+            0,
+        );
+
+        // 3. Wrong mint on beneficiary ATA rejected atomically.
+        let wrong_mint_accts = vec![
+            (vault_key, vault_acct.clone()),
+            (ALICE, system_account(1_000_000)),
+            (vault_ata, vault_ata_acct.clone()),
+            (
+                wrong_mint_ata,
+                spl_token_account(&OTHER_MINT, &ALICE, 0, false),
+            ),
+            mollusk_token::keyed_account(),
+        ];
+        assert_rejected_atomically(
+            &mollusk,
+            &ix_claim(
+                vault_key,
+                ALICE,
+                vault_ata,
+                wrong_mint_ata,
+                token_program_id(),
+                50,
+            ),
+            &wrong_mint_accts,
+            ProgramError::InvalidAccountData,
+            0,
+        );
+
+        // 4. Duplicate vault_ata == beneficiary_ata aliasing rejected.
+        let aliased_accts = vec![
+            (vault_key, vault_acct.clone()),
+            (ALICE, system_account(1_000_000)),
+            (vault_ata, vault_ata_acct.clone()),
+            mollusk_token::keyed_account(),
+        ];
+        assert_rejected_atomically(
+            &mollusk,
+            &ix_claim(
+                vault_key,
+                ALICE,
+                vault_ata,
+                vault_ata,
+                token_program_id(),
+                50,
+            ),
+            &aliased_accts,
+            Error::from(ErrorKind::DuplicateAccount).into(),
+            0,
+        );
+
+        // 5. Frozen beneficiary token account rejected.
+        let frozen_accts = vec![
+            (vault_key, vault_acct.clone()),
+            (ALICE, system_account(1_000_000)),
+            (vault_ata, vault_ata_acct.clone()),
+            (alice_ata, spl_token_account(&MINT, &ALICE, 0, true)),
+            mollusk_token::keyed_account(),
+        ];
+        assert_rejected_atomically(
+            &mollusk,
+            &ix_claim(
+                vault_key,
+                ALICE,
+                vault_ata,
+                alice_ata,
+                token_program_id(),
+                50,
+            ),
+            &frozen_accts,
+            ProgramError::InvalidAccountData,
+            0,
+        );
+
+        // 6. Expired quota rejected.
+        mollusk.sysvars_mut().clock.unix_timestamp = 1_501;
+        assert_rejected_atomically(
+            &mollusk,
+            &ix_claim(
+                vault_key,
+                ALICE,
+                vault_ata,
+                alice_ata,
+                token_program_id(),
+                50,
+            ),
+            &claim_accts,
+            ProgramError::from(VaultError::QuotaExpired),
+            0,
+        );
+        mollusk.sysvars_mut().clock.unix_timestamp = 1_000;
+
+        // 7. Paused vault rejects claim.
+        let pause_accts = vec![
+            (vault_key, vault_acct.clone()),
+            (AUTHORITY, system_account(1_000_000)),
+        ];
+        let paused = mollusk.process_and_validate_instruction(
+            &ix_set_paused(vault_key, AUTHORITY, true),
+            &pause_accts,
+            &[Check::success()],
+        );
+        let paused_vault = paused.get_account(&vault_key).unwrap().clone();
+        let paused_claim = vec![
+            (vault_key, paused_vault),
+            (ALICE, system_account(1_000_000)),
+            (vault_ata, vault_ata_acct.clone()),
+            (alice_ata, alice_ata_acct),
+            mollusk_token::keyed_account(),
+        ];
+        assert_rejected_atomically(
+            &mollusk,
+            &ix_claim(
+                vault_key,
+                ALICE,
+                vault_ata,
+                alice_ata,
+                token_program_id(),
+                50,
+            ),
+            &paused_claim,
+            ProgramError::from(VaultError::VaultPaused),
+            0,
+        );
+
+        // 8. Cannot close non-empty vault.
+        let close_accts = vec![
+            (vault_key, vault_acct),
+            (vault_ata, vault_ata_acct),
+            (AUTHORITY, system_account(1_000_000)),
+        ];
+        assert_rejected_atomically(
+            &mollusk,
+            &ix_close(vault_key, vault_ata, AUTHORITY, AUTHORITY),
+            &close_accts,
+            ProgramError::from(VaultError::VaultNotEmpty),
+            0,
+        );
+
+        // 9. Non-canonical PDA bump rejected on InitVault.
+        let (bad_vault, _) =
+            find_non_canonical_pda(&[VAULT_SEED, ATTACKER.as_ref(), MINT.as_ref()], &PROGRAM);
+        let (bad_rp, _) = rent_payer_pda(&bad_vault);
+        let bad_ata = derive_ata(&bad_vault, &MINT);
+        let bad_init_accts = vec![
+            (bad_vault, Account::default()),
+            (bad_rp, system_account(5_000_000)),
+            (bad_ata, Account::default()),
+            (MINT, spl_mint_account(&AUTHORITY, 1_000_000, 6)),
+            (ATTACKER, system_account(1_000_000)),
+            (PAYER, system_account(20_000_000)),
+            mollusk_svm::program::keyed_account_for_system_program(),
+            mollusk_token::keyed_account(),
+            mollusk_ata::keyed_account(),
+        ];
+        let mut bad_ix = ix_init(bad_vault, bad_rp, bad_ata, MINT);
+        bad_ix.accounts[4].pubkey = ATTACKER;
+        assert_rejected_atomically(
+            &mollusk,
+            &bad_ix,
+            &bad_init_accts,
+            ProgramError::InvalidSeeds,
+            0,
+        );
+    }
+}

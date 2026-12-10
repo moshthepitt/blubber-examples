@@ -1,0 +1,22 @@
+{
+  "name": "blubber-examples",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "workspaces": [
+    "examples/*/ts"
+  ],
+  "scripts": {
+    "typecheck": "npm run typecheck --workspaces",
+    "test": "npm run typecheck && npm run test --workspaces",
+    "test:ci": "REQUIRE_SBF=1 npm test"
+  },
+  "devDependencies": {
+    "@solana/kit": "^8.6.0",
+    "@solana/kit-plugin-litesvm": "^0.22.0",
+    "@types/node": "^22.15.0",
+    "typescript": "^5.8.3"
+  }
+}

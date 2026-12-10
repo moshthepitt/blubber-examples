@@ -1,0 +1,20 @@
+[package]
+name = "test-support"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+blubber.workspace = true
+mollusk-svm.workspace = true
+# Agave 4.5.0 bumped `solana-message` to 6.0 while `mollusk-svm 0.18.1` expects 5.x.
+# Keep the test-only Agave runtime on 4.4.x until Mollusk supports Agave 4.5.
+solana-program-runtime = { version = ">=4.4.0, <4.5.0", default-features = false }
+solana-account.workspace = true
+solana-instruction.workspace = true
+solana-pubkey.workspace = true
+solana-sdk-ids.workspace = true
+
+[lints]
+workspace = true

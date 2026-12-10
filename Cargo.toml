@@ -1,0 +1,45 @@
+[workspace]
+resolver = "2"
+members = [
+    "xtask",
+    "crates/pinocchio-guard",
+    "crates/test-support",
+    "examples/01-todo-notes",
+    "examples/02-allowlist-vault",
+    "examples/03-launchpad",
+    "examples/03-launchpad/indexer",
+]
+exclude = [
+    "verification",
+]
+
+[workspace.package]
+edition = "2021"
+license = "Apache-2.0"
+
+[workspace.dependencies]
+blubber = { version = "0.3", default-features = false, features = ["derive", "pinocchio"] }
+blubber-codegen = "0.3.1"
+pinocchio-guard = { path = "crates/pinocchio-guard" }
+test-support = { path = "crates/test-support" }
+pinocchio-system = { version = "0.7", default-features = false }
+pinocchio-token = { version = "0.8", default-features = false }
+pinocchio-associated-token-account = { version = "0.5", default-features = false }
+vstd = { version = "=0.0.0-2026-10-18-0147", default-features = false }
+# Host-only test dependencies (never linked into SBF .so builds):
+mollusk-svm = { version = "0.18.1", features = ["inner-instructions"] }
+mollusk-svm-programs-token = "0.18.1"
+proptest = { version = "1.9", default-features = false, features = ["std"] }
+solana-account = "5.4"
+solana-instruction = "4.0"
+solana-pubkey = "4.4"
+solana-sdk-ids = "3.1"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(verus_only)", "cfg(target_os, values(\"solana\"))"] }
+
+[profile.release]
+overflow-checks = true
+lto = "fat"
+codegen-units = 1
