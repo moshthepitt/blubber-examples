@@ -20,6 +20,7 @@ import {
   buyInstruction,
   findCurvePda,
   findGlobalPda,
+  findSolVaultPda,
   initGlobalInstruction,
   launchCurveInstruction,
 } from './client.ts';
@@ -43,6 +44,7 @@ describe('03-launchpad off-chain codec, variable enum & AccountsRegistry', () =>
       mint: addr,
       creator: addr,
       bump: 254,
+      sol_vault_bump: 253,
       complete: true,
       virtual_sol_reserves: 115_000_000_000n,
       virtual_token_reserves: 200_000_000_000n,
@@ -96,6 +98,7 @@ describe('03-launchpad live LiteSVM E2E', () => {
 
     const globalPda = await findGlobalPda(PROGRAM_ID);
     const curvePda = await findCurvePda(mint.address, PROGRAM_ID);
+    const solVaultPda = await findSolVaultPda(mint.address, PROGRAM_ID);
 
     const send = async (signer: TransactionSigner, ix: Instruction): Promise<void> => {
       const tx = await pipe(
@@ -132,7 +135,7 @@ describe('03-launchpad live LiteSVM E2E', () => {
         programAddress: PROGRAM_ID,
         global: globalPda,
         curve: curvePda,
-        mint: mint.address,
+        mint,
         creator,
         name: 'Blubber Cat',
         symbol: 'BCAT',
@@ -140,18 +143,33 @@ describe('03-launchpad live LiteSVM E2E', () => {
       }),
     );
 
+    const curveBeforeBuy = client.svm.getAccount(curvePda);
+    assert.equal(curveBeforeBuy.exists, true);
+
     await send(
       buyer,
       buyInstruction({
         programAddress: PROGRAM_ID,
         global: globalPda,
         curve: curvePda,
+        solVault: solVaultPda,
         buyer,
         feeVault: feeVault.address,
         solIn: 1_000_000_000n,
         minTokensOut: 1n,
       }),
     );
+
+    const curveAfterBuy = client.svm.getAccount(curvePda);
+    assert.equal(curveAfterBuy.exists, true);
+    assert.equal(
+      curveAfterBuy.lamports,
+      curveBeforeBuy.lamports,
+      'buy SOL must go to solVaultPda, not curvePda rent balance',
+    );
+    const solVaultAfterBuy = client.svm.getAccount(solVaultPda);
+    assert.equal(solVaultAfterBuy.exists, true);
+    assert.equal(solVaultAfterBuy.lamports, 990_000_000n);
 
     // 1. Stream fixed-prefix reserves only (no metadata tail transferred).
     const prefixes = await fetchProgramCurveFixedPrefixes(client, PROGRAM_ID, {
@@ -160,6 +178,10 @@ describe('03-launchpad live LiteSVM E2E', () => {
     assert.equal(prefixes.length, 1);
     assert.equal(prefixes[0]?.data.real_sol_reserves, 990_000_000n);
     assert.equal(prefixes[0]?.data.virtual_sol_reserves, 30_990_000_000n);
+    const completedPrefixes = await fetchProgramCurveFixedPrefixes(client, PROGRAM_ID, {
+      where: { complete: true },
+    });
+    assert.equal(completedPrefixes.length, 0);
 
     // 2. Full account fetch + multi-account AccountsRegistry scan.
     const full = await fetchCurve(client, curvePda, { programAddress: PROGRAM_ID });

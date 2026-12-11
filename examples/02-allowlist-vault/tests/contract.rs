@@ -31,6 +31,7 @@ fn host_slice_store_quota_map_roundtrip() {
             mint,
             bump: 255,
             rent_payer_bump: 254,
+            vault_ata_bump: 253,
             paused: false,
             total_allocated: 1_000,
             total_claimed: 0,

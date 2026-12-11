@@ -16,11 +16,12 @@ fi
 
 mkdir -p "$OUT" "$LOG_DIR"
 
+TOOLS_VER="${PLATFORM_TOOLS_VERSION:-v1.53}"
 RUSTC_SBF="${BLUBBER_SBF_RUST:+$BLUBBER_SBF_RUST/bin/rustc}"
 if [[ -z "${RUSTC_SBF:-}" ]]; then
-  if ! RUSTC_SBF=$(rustup which --toolchain 1.89.0-sbpf-solana-v1.53 rustc 2>/dev/null); then
-    cargo-build-sbf --tools-version v1.53 --install-only
-    RUSTC_SBF="$HOME/.cache/solana/v1.53/platform-tools/rust/bin/rustc"
+  if ! RUSTC_SBF=$(rustup which --toolchain "1.89.0-sbpf-solana-${TOOLS_VER}" rustc 2>/dev/null); then
+    cargo-build-sbf --tools-version "$TOOLS_VER" --install-only
+    RUSTC_SBF="$HOME/.cache/solana/${TOOLS_VER}/platform-tools/rust/bin/rustc"
   fi
 fi
 
@@ -39,7 +40,7 @@ for entry in "${PROGRAMS[@]}"; do
   env RUSTC="$RUSTC_SBF" PATH="$(dirname -- "$RUSTC_SBF"):$PATH" \
     cargo clean --manifest-path "$ROOT/$manifest" --release --target "$TARGET" --package "$pkg" --locked >> "$log" 2>&1 || true
   if ! env RUSTC="$RUSTC_SBF" PATH="$(dirname -- "$RUSTC_SBF"):$PATH" \
-    cargo-build-sbf --tools-version v1.53 --skip-tools-install --no-rustup-override \
+    cargo-build-sbf --tools-version "$TOOLS_VER" --skip-tools-install --no-rustup-override \
       --jobs "${CARGO_BUILD_JOBS:-4}" --arch "$ARCH" \
       --manifest-path "$ROOT/$manifest" --sbf-out-dir "$OUT" -- --locked >> "$log" 2>&1; then
     cat "$log" >&2

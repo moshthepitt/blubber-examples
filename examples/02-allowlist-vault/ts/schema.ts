@@ -42,6 +42,8 @@ export const VaultConfig = b.account('account:VaultConfig', {
   bump: b.u8(),
   /** Canonical PDA bump for the System-owned rent payer (`[b"rent_payer", vault]`). */
   rent_payer_bump: b.u8(),
+  /** Canonical ATA bump for the vault's SPL Token account. */
+  vault_ata_bump: b.u8(),
   /** Pause switch (usable in RPC `memcmp` filters via `where:`). */
   paused: b.bool(),
   /** Sum of `max_amount` across active quotas plus historical claimed amounts. */
@@ -51,8 +53,8 @@ export const VaultConfig = b.account('account:VaultConfig', {
   /** Sorted map of allowlisted beneficiaries to their quota entries. */
   quotas: b.map(b.address(), QuotaEntrySchema),
 }).assertContract({
-  discriminatorHex: '6792a7184ed4e8b0',
-  minAccountLen: 99,
+  discriminatorHex: '1fb164b94366b010',
+  minAccountLen: 100,
 });
 export type VaultConfigData = Infer<typeof VaultConfig>;
 export type VaultConfigInput = InferInput<typeof VaultConfig>;

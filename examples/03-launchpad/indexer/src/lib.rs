@@ -114,6 +114,7 @@ mod tests {
                 mint,
                 creator: admin,
                 bump: 254,
+                sol_vault_bump: 253,
                 complete: true,
                 virtual_sol_reserves: 115_000_000_000,
                 virtual_token_reserves: 200_000_000_000,

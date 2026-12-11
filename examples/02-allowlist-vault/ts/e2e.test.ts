@@ -68,6 +68,7 @@ describe('02-allowlist-vault off-chain codec & contract', () => {
       mint,
       bump: 255,
       rent_payer_bump: 254,
+      vault_ata_bump: 253,
       paused: false,
       total_allocated: 1_000n,
       total_claimed: 250n,
@@ -159,6 +160,9 @@ describe('02-allowlist-vault live LiteSVM E2E', () => {
       space: 165n,
     });
 
+    const rentPayerBefore = client.svm.getAccount(rentPayerPda);
+    assert.equal(rentPayerBefore.exists, true);
+
     await send(
       authority,
       upsertQuotaInstruction({
@@ -168,8 +172,33 @@ describe('02-allowlist-vault live LiteSVM E2E', () => {
         rentPayer: rentPayerPda,
         beneficiary: alice.address,
         maxAmount: 1_000n,
-        expiresAt: null,
+        expiresAt: 2_000_000_000n,
       }),
+    );
+
+    // Insert 4 more beneficiaries so entry #5 crosses the 256-byte initial reserve
+    // and triggers the signed `PdaPayer` System CPI from `rentPayerPda`.
+    for (let i = 0; i < 4; i++) {
+      const extra = await generateKeyPairSigner();
+      await send(
+        authority,
+        upsertQuotaInstruction({
+          programAddress: PROGRAM_ID,
+          vault: vaultPda,
+          authority,
+          rentPayer: rentPayerPda,
+          beneficiary: extra.address,
+          maxAmount: 100n,
+          expiresAt: null,
+        }),
+      );
+    }
+
+    const rentPayerAfter = client.svm.getAccount(rentPayerPda);
+    assert.equal(rentPayerAfter.exists, true);
+    assert.ok(
+      rentPayerAfter.lamports < rentPayerBefore.lamports,
+      '5th quota insert must cross 256B reserve and draw growth rent from rentPayerPda',
     );
 
     await send(
@@ -185,15 +214,21 @@ describe('02-allowlist-vault live LiteSVM E2E', () => {
     );
 
     const fetched = await fetchVaultConfig(client, vaultPda, { programAddress: PROGRAM_ID });
-    assert.equal(fetched.data.total_allocated, 1_000n);
+    assert.equal(fetched.data.total_allocated, 1_400n);
     assert.equal(fetched.data.total_claimed, 600n);
-    assert.equal(fetched.data.quotas.length, 1);
-    assert.equal(fetched.data.quotas[0]?.[1].claimed, 600n);
+    assert.equal(fetched.data.quotas.length, 5);
+    const aliceEntry = fetched.data.quotas.find(([k]) => k === alice.address)?.[1];
+    assert.equal(aliceEntry?.claimed, 600n);
+    assert.equal(aliceEntry?.expires_at, 2_000_000_000n);
 
     const activeVaults = await fetchProgramVaultConfigs(client, PROGRAM_ID, {
       where: { mint: mint.address, paused: false },
     });
     assert.equal(activeVaults.length, 1);
+    const pausedVaults = await fetchProgramVaultConfigs(client, PROGRAM_ID, {
+      where: { mint: mint.address, paused: true },
+    });
+    assert.equal(pausedVaults.length, 0);
 
     const rawAliceAta = client.svm.getAccount(aliceAta);
     assert.equal(rawAliceAta.exists, true);

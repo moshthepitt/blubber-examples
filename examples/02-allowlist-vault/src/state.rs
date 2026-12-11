@@ -26,6 +26,8 @@ pub struct VaultConfig {
     pub bump: u8,
     /// Canonical PDA bump for the System-owned rent payer (`[b"rent_payer", vault]`).
     pub rent_payer_bump: u8,
+    /// Canonical ATA bump for the vault's SPL Token account.
+    pub vault_ata_bump: u8,
     /// Pause switch (usable in RPC `memcmp` filters via `where:`).
     pub paused: bool,
     /// Sum of `max_amount` across active quotas plus historical claimed amounts.

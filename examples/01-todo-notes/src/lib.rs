@@ -323,6 +323,9 @@ fn ix_prune_completed(
                 &board_addr,
                 program_id,
             )?;
+            if b.try_archived()? {
+                return Err(ProgramError::from(TodoError::BoardArchived).into());
+            }
             b.tasks_mut()
                 .try_retain(|task| Ok(logic::keep_on_prune(task.try_status()?)))?;
             b.shrink_to_fit()?;

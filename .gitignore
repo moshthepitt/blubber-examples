@@ -1,5 +1,4 @@
 target/
-verification/target/
 node_modules/
 .tmp/
 *.log

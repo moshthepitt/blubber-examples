@@ -18,6 +18,9 @@ const addressEncoder = getAddressEncoder();
 
 function pushU16Str(parts: Uint8Array[], value: string): void {
   const bytes = encoder.encode(value);
+  if (bytes.length > 0xffff) {
+    throw new RangeError(`string exceeds u16 length prefix (${bytes.length} bytes)`);
+  }
   const len = new Uint8Array(2);
   new DataView(len.buffer).setUint16(0, bytes.length, true);
   parts.push(len, bytes);

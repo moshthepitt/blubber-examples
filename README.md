@@ -37,7 +37,7 @@ Needs `cargo-build-sbf` with `platform-tools v1.53`:
 
 ```bash
 bash scripts/sbf-stack-check.sh v3
-SBF_OUT_DIR=target/sbf-out cargo test --workspace --features sbf-tests --locked
+SBF_OUT_DIR="$PWD/target/sbf-out" cargo test --workspace --features sbf-tests --locked
 ```
 
 ### 3. TypeScript typecheck and LiteSVM end-to-end tests

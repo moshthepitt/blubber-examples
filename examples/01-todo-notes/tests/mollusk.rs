@@ -1,4 +1,4 @@
-//! Mollusk SBF integration and 18-class adversarial exploit tests for `01-todo-notes`.
+//! Mollusk SBF integration and exploit tests for `01-todo-notes`.
 
 #![forbid(unsafe_code)]
 
@@ -337,7 +337,7 @@ mod exploits {
     }
 
     #[test]
-    fn rejects_missing_signer_wrong_authority_and_cross_user_pda() {
+    fn rejects_missing_signer_wrong_authority_cross_user_and_non_canonical_pda() {
         let (mollusk, board_key, mut accounts) = setup_initialized_board();
 
         // 1. Missing signer on AddTask.
@@ -351,7 +351,7 @@ mod exploits {
             0,
         );
 
-        // 2. Wrong authority signer.
+        // 2. Wrong authority signer (cross-user access attempt on OWNER's board).
         accounts.push((ATTACKER, system_account(1_000_000)));
         let ix = ix_add_task(board_key, ATTACKER, PAYER, None, "hijack", None);
         assert_rejected_atomically(
@@ -362,7 +362,23 @@ mod exploits {
             0,
         );
 
-        // 3. Non-canonical PDA bump on CreateBoard.
+        // 3. Cross-user PDA substitution on CreateBoard (ATTACKER tries to create OWNER's PDA).
+        let (other_board, _) = board_pda(&OWNER);
+        let cross_pda_accts = vec![
+            (other_board, Account::default()),
+            (ATTACKER, system_account(1_000_000)),
+            (PAYER, system_account(10_000_000)),
+            mollusk_svm::program::keyed_account_for_system_program(),
+        ];
+        assert_rejected_atomically(
+            &mollusk,
+            &ix_create(other_board, ATTACKER, PAYER, SYSTEM, "cross-pda"),
+            &cross_pda_accts,
+            ProgramError::InvalidSeeds,
+            0,
+        );
+
+        // 4. Non-canonical PDA bump on CreateBoard.
         let (bad_pda, _) = find_non_canonical_pda(&[BOARD_SEED, ATTACKER.as_ref()], &PROGRAM);
         let bad_accounts = vec![
             (bad_pda, Account::default()),
@@ -375,6 +391,24 @@ mod exploits {
             &ix_create(bad_pda, ATTACKER, PAYER, SYSTEM, "non-canonical"),
             &bad_accounts,
             ProgramError::InvalidSeeds,
+            0,
+        );
+
+        // 5. PruneCompleted rejected when board is archived.
+        let archived = mollusk.process_and_validate_instruction(
+            &ix_set_archived(board_key, OWNER, true),
+            &accounts[..2],
+            &[Check::success()],
+        );
+        let archived_accts = vec![
+            (board_key, archived.get_account(&board_key).unwrap().clone()),
+            (OWNER, system_account(1_000_000)),
+        ];
+        assert_rejected_atomically(
+            &mollusk,
+            &ix_prune(board_key, OWNER),
+            &archived_accts,
+            ProgramError::from(TodoError::BoardArchived),
             0,
         );
     }

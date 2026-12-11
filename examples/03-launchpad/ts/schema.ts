@@ -113,6 +113,8 @@ export const Curve = b.account('account:Curve', {
   creator: b.address(),
   /** Canonical PDA bump. */
   bump: b.u8(),
+  /** Canonical PDA bump for the System-owned SOL reserve vault (`[b"sol_vault", mint]`). */
+  sol_vault_bump: b.u8(),
   /** True once the curve hits its graduation threshold (filterable via `where: { complete: false }`). */
   complete: b.bool(),
   /** Virtual SOL reserves for constant-product pricing (`k = v_sol * v_tok`). */
@@ -142,8 +144,8 @@ export const Curve = b.account('account:Curve', {
   /** Graduation venue record. */
   graduation_target: GraduationTargetSchema,
 }).assertContract({
-  discriminatorHex: '37b2a0c81b3a8581',
-  minAccountLen: 158,
+  discriminatorHex: 'df6711df31356885',
+  minAccountLen: 159,
 });
 export type CurveData = Infer<typeof Curve>;
 export type CurveInput = InferInput<typeof Curve>;

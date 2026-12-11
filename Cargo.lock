@@ -407,6 +407,7 @@ dependencies = [
  "mollusk-svm-programs-token",
  "pinocchio-associated-token-account",
  "pinocchio-guard",
+ "pinocchio-system",
  "pinocchio-token",
  "proptest",
  "solana-account",

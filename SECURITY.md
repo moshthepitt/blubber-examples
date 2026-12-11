@@ -23,10 +23,11 @@ Each instruction handler uses `pinocchio-guard` for application rules Blubber ca
 - **PDAs:** creation handlers derive the canonical bump with `require_canonical_pda` (`find_program_address`) and store it in the account. Later instructions verify the address cheaply with `require_pda_address_with_bump` using the stored bump.
 - **Duplicate accounts:** `require_distinct` rejects passing the same account in two roles, such as source and destination token accounts or curve and fee vault.
 - **CPI targets:** `require_program` checks both the address and executable flag before calling SPL Token, the Associated Token Account program, or the System Program.
-- **SPL Token accounts:** `require_spl_token_account` checks that the account is owned by SPL Token, is initialised, is not frozen, holds the expected mint, and has the expected owner.
+- **SPL Token accounts:** `require_spl_token_account` checks that an account is owned by SPL Token, is initialised, is not frozen, holds the expected mint, and has the expected owner. Program vault ATAs use `require_spl_token_vault_ata`, which also checks the canonical ATA address from the stored bump and rejects any delegate or close authority.
+- **Separate SOL reserve vault:** `03-launchpad` holds buyers' SOL reserves in a dedicated System-owned PDA (`[b"sol_vault", mint]`) instead of co-mingling them with `Curve`'s rent balance, so post-buy account growth charges `payer` rather than absorbing buyer reserves.
 - **Pre-created token accounts:** `02-allowlist-vault` creates the vault's Associated Token Account with `CreateIdempotent`, so pre-creating that token account cannot block vault setup.
 - **Exact instruction parsing:** cursor helpers (`take_*`, `take_str`, `require_eof`) reject short payloads, invalid booleans, invalid UTF-8, and trailing bytes.
-- **Fallible reads and post-CPI checks:** handlers use `try_*` field getters instead of panicking getters, and call `with_read_checked` after external CPIs.
+- **Fallible reads and post-CPI checks:** handlers use `try_*` field getters instead of panicking getters, and `02-allowlist-vault`'s claim handler calls `with_read_checked` after its SPL Token CPI.
 
 ## Attacks covered by the tests
 
@@ -39,7 +40,7 @@ Every example's `tests/mollusk.rs` has an `exploits` module that checks both the
 - Passing the same account twice in different roles
 - Touching a zero-lamport closed account and redirecting close rent to an attacker
 - Passing a fake System Program or fake SPL Token Program
-- Wrong token mint, frozen token account, claiming above quota, claiming after expiry, acting while paused, breaking slippage limits, and graduating early
+- Wrong token mint, decoy non-ATA vault token account, frozen token account, claiming above quota, claiming after expiry, acting while paused, breaking slippage limits, graduating early, re-graduating, and launching a curve without the mint signing
 - Trailing bytes in instruction data, underfunded rent, and SBF stack frames over 4,096 bytes (`scripts/sbf-stack-check.sh`)
 
 ## What Verus checks (and does not check)

@@ -9,9 +9,6 @@ members = [
     "examples/03-launchpad",
     "examples/03-launchpad/indexer",
 ]
-exclude = [
-    "verification",
-]
 
 [workspace.package]
 edition = "2021"

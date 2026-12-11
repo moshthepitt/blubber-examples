@@ -219,6 +219,48 @@ pub fn require_spl_token_account(
     Ok(state.amount())
 }
 
+/// Check a program-owned vault ATA: verifies the canonical ATA address from
+/// `ata_bump`, checks SPL Token ownership, initialisation, non-frozen state,
+/// mint and owner, and rejects any unexpected delegate or close authority.
+#[cfg(feature = "spl-token")]
+#[inline(never)]
+pub fn require_spl_token_vault_ata(
+    account: &AccountView,
+    expected_mint: &Address,
+    expected_owner: &Address,
+    ata_bump: u8,
+    ata_program_id: &Address,
+) -> Result<u64, ProgramError> {
+    let bump = [ata_bump];
+    require_pda_address_with_bump(
+        account.address(),
+        &[
+            expected_owner.as_ref(),
+            pinocchio_token::ID.as_ref(),
+            expected_mint.as_ref(),
+            &bump,
+        ],
+        ata_program_id,
+    )?;
+    if !account.owned_by(&pinocchio_token::ID) {
+        return Err(ProgramError::IllegalOwner);
+    }
+    let state = pinocchio_token::state::Account::from_account_view(account)?;
+    if !state.is_initialized() || state.is_frozen() {
+        return Err(ProgramError::InvalidAccountData);
+    }
+    if !address_eq(state.mint(), expected_mint) {
+        return Err(ProgramError::InvalidAccountData);
+    }
+    if !address_eq(state.owner(), expected_owner) {
+        return Err(blubber_err(ErrorKind::Unauthorized));
+    }
+    if state.has_delegate() || state.has_close_authority() {
+        return Err(blubber_err(ErrorKind::Unauthorized));
+    }
+    Ok(state.amount())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

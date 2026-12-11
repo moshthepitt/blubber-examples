@@ -27,9 +27,10 @@ use pinocchio_associated_token_account::instructions::CreateIdempotent;
 use pinocchio_guard::{
     require_authority, require_canonical_pda, require_distinct, require_eof,
     require_pda_address_with_bump, require_program, require_signer, require_spl_token_account,
-    take_address, take_bool, take_i64, take_u64,
+    require_spl_token_vault_ata, take_address, take_bool, take_i64, take_u64,
 };
-use pinocchio_token::instructions::Transfer;
+use pinocchio_system::instructions::Transfer as SystemTransfer;
+use pinocchio_token::instructions::{CloseAccount, Transfer};
 
 use logic::{AccountingError, QuotaState, VaultTotals};
 
@@ -168,6 +169,15 @@ fn ix_init_vault(
         &[RENT_PAYER_SEED, vault_addr.as_ref()],
         program_id,
     )?;
+    let vault_ata_bump = require_canonical_pda(
+        vault_ata,
+        &[
+            vault_addr.as_ref(),
+            pinocchio_token::ID.as_ref(),
+            mint_addr.as_ref(),
+        ],
+        &pinocchio_associated_token_account::ID,
+    )?;
 
     let bump_slice = [bump];
     let vault_seeds: [&[u8]; 4] = [
@@ -191,6 +201,7 @@ fn ix_init_vault(
             mint: mint_addr,
             bump,
             rent_payer_bump,
+            vault_ata_bump,
             paused: false,
             total_allocated: 0,
             total_claimed: 0,
@@ -209,8 +220,14 @@ fn ix_init_vault(
     }
     .invoke()?;
 
-    // Confirm the resulting ATA belongs to our vault PDA and mint.
-    let _ = require_spl_token_account(vault_ata, &mint_addr, &vault_addr)?;
+    // Confirm the resulting canonical ATA belongs to our vault PDA and mint with no delegate/close authority.
+    let _ = require_spl_token_vault_ata(
+        vault_ata,
+        &mint_addr,
+        &vault_addr,
+        vault_ata_bump,
+        &pinocchio_associated_token_account::ID,
+    )?;
     Ok(())
 }
 
@@ -307,48 +324,56 @@ fn ix_claim(program_id: &Address, accounts: &mut [AccountView], payload: &[u8]) 
     let now = Clock::get()?.unix_timestamp;
 
     // Commit updated Blubber state BEFORE calling SPL Token.
-    let ((authority_addr, mint_addr, bump), _commit) = VaultConfig::with_edit_options(
-        vault,
-        program_id,
-        EditOptions::new(Funding::Prepaid),
-        |v| {
-            let authority_addr = v.try_authority()?;
-            let mint_addr = v.try_mint()?;
-            let bump = v.try_bump()?;
-            let bump_slice = [bump];
-            require_pda_address_with_bump(
-                &vault_addr,
-                &[
-                    VAULT_SEED,
-                    authority_addr.as_ref(),
-                    mint_addr.as_ref(),
-                    &bump_slice,
-                ],
-                program_id,
-            )?;
+    let ((authority_addr, mint_addr, bump, vault_ata_bump), _commit) =
+        VaultConfig::with_edit_options(
+            vault,
+            program_id,
+            EditOptions::new(Funding::Prepaid),
+            |v| {
+                let authority_addr = v.try_authority()?;
+                let mint_addr = v.try_mint()?;
+                let bump = v.try_bump()?;
+                let vault_ata_bump = v.try_vault_ata_bump()?;
+                let bump_slice = [bump];
+                require_pda_address_with_bump(
+                    &vault_addr,
+                    &[
+                        VAULT_SEED,
+                        authority_addr.as_ref(),
+                        mint_addr.as_ref(),
+                        &bump_slice,
+                    ],
+                    program_id,
+                )?;
 
-            let entry = v
-                .quotas()
-                .try_get(&beneficiary_addr)?
-                .ok_or(ProgramError::from(VaultError::QuotaNotFound))?;
-            let totals = VaultTotals {
-                total_allocated: v.try_total_allocated()?,
-                total_claimed: v.try_total_claimed()?,
-            };
-            let (next_totals, next_quota) =
-                logic::plan_claim(totals, to_quota_state(entry), amount, now, v.try_paused()?)
-                    .map_err(map_accounting_err)?;
+                let entry = v
+                    .quotas()
+                    .try_get(&beneficiary_addr)?
+                    .ok_or(ProgramError::from(VaultError::QuotaNotFound))?;
+                let totals = VaultTotals {
+                    total_allocated: v.try_total_allocated()?,
+                    total_claimed: v.try_total_claimed()?,
+                };
+                let (next_totals, next_quota) =
+                    logic::plan_claim(totals, to_quota_state(entry), amount, now, v.try_paused()?)
+                        .map_err(map_accounting_err)?;
 
-            v.total_allocated_mut().set(next_totals.total_allocated)?;
-            v.total_claimed_mut().set(next_totals.total_claimed)?;
-            v.quotas_mut()
-                .insert(beneficiary_addr, from_quota_state(next_quota))?;
-            Ok((authority_addr, mint_addr, bump))
-        },
+                v.total_allocated_mut().set(next_totals.total_allocated)?;
+                v.total_claimed_mut().set(next_totals.total_claimed)?;
+                v.quotas_mut()
+                    .insert(beneficiary_addr, from_quota_state(next_quota))?;
+                Ok((authority_addr, mint_addr, bump, vault_ata_bump))
+            },
+        )?;
+
+    // Validate canonical vault ATA (owner, mint, no delegate/close authority) and beneficiary token account.
+    let vault_balance = require_spl_token_vault_ata(
+        vault_ata,
+        &mint_addr,
+        &vault_addr,
+        vault_ata_bump,
+        &pinocchio_associated_token_account::ID,
     )?;
-
-    // Validate both SPL Token accounts (owner, mint, authority, non-frozen) before CPI.
-    let vault_balance = require_spl_token_account(vault_ata, &mint_addr, &vault_addr)?;
     let _ = require_spl_token_account(beneficiary_ata, &mint_addr, &beneficiary_addr)?;
     if vault_balance < amount {
         return Err(ProgramError::InsufficientFunds);
@@ -533,35 +558,59 @@ fn ix_close_vault(
     accounts: &mut [AccountView],
     payload: &[u8],
 ) -> ProgramResult {
-    let [vault, vault_ata, authority, destination] = accounts else {
+    let [vault, vault_ata, rent_payer, authority, destination, token_program, system_program] =
+        accounts
+    else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
     require_eof(payload)?;
 
     let authority_addr = *require_signer(authority)?;
     let vault_addr = *vault.address();
+    let rent_payer_addr = *rent_payer.address();
     let dest_addr = *destination.address();
     require_distinct(vault, authority)?;
     require_distinct(vault, destination)?;
+    require_distinct(vault, rent_payer)?;
+    require_distinct(rent_payer, destination)?;
+    require_program(token_program, &pinocchio_token::ID)?;
+    require_program(system_program, &pinocchio_system::ID)?;
 
-    VaultConfig::with_close(vault, program_id, destination, |v| {
+    // Verify authority, canonical PDAs, canonical vault ATA balance, and close safety before any CPI.
+    let (mint_addr, bump, rent_payer_bump) = VaultConfig::with_read(vault, program_id, |v| {
         let stored_auth = v.try_authority()?;
         require_authority(stored_auth, &authority_addr)?;
         require_authority(stored_auth, &dest_addr)?;
         let mint_addr = v.try_mint()?;
-        let bump = [v.try_bump()?];
+        let bump = v.try_bump()?;
+        let rent_payer_bump = v.try_rent_payer_bump()?;
+        let vault_ata_bump = v.try_vault_ata_bump()?;
+
+        let bump_slice = [bump];
         require_pda_address_with_bump(
             &vault_addr,
             &[
                 VAULT_SEED,
                 authority_addr.as_ref(),
                 mint_addr.as_ref(),
-                &bump,
+                &bump_slice,
             ],
             program_id,
         )?;
+        let rp_bump_slice = [rent_payer_bump];
+        require_pda_address_with_bump(
+            &rent_payer_addr,
+            &[RENT_PAYER_SEED, vault_addr.as_ref(), &rp_bump_slice],
+            program_id,
+        )?;
 
-        let vault_token_balance = require_spl_token_account(vault_ata, &mint_addr, &vault_addr)?;
+        let vault_token_balance = require_spl_token_vault_ata(
+            vault_ata,
+            &mint_addr,
+            &vault_addr,
+            vault_ata_bump,
+            &pinocchio_associated_token_account::ID,
+        )?;
         let totals = VaultTotals {
             total_allocated: v.try_total_allocated()?,
             total_claimed: v.try_total_claimed()?,
@@ -570,6 +619,41 @@ fn ix_close_vault(
         if !logic::can_close_vault(totals, active_entries, vault_token_balance) {
             return Err(ProgramError::from(VaultError::VaultNotEmpty).into());
         }
+        Ok((mint_addr, bump, rent_payer_bump))
+    })?;
+
+    // Close the canonical vault ATA so its rent returns to `destination`.
+    let bump_slice = [bump];
+    let vault_seeds = [
+        Seed::from(VAULT_SEED),
+        Seed::from(authority_addr.as_ref()),
+        Seed::from(mint_addr.as_ref()),
+        Seed::from(&bump_slice),
+    ];
+    let vault_signer = Signer::from(&vault_seeds);
+    CloseAccount::new(vault_ata, destination, vault).invoke_signed(&[vault_signer])?;
+
+    // Sweep any remaining SOL in the System-owned `rent_payer` PDA back to `destination`.
+    let remaining_rent_sol = rent_payer.lamports();
+    if remaining_rent_sol > 0 {
+        let rp_bump_slice = [rent_payer_bump];
+        let rp_seeds = [
+            Seed::from(RENT_PAYER_SEED),
+            Seed::from(vault_addr.as_ref()),
+            Seed::from(&rp_bump_slice),
+        ];
+        let rp_signer = Signer::from(&rp_seeds);
+        SystemTransfer {
+            from: rent_payer,
+            to: destination,
+            lamports: remaining_rent_sol,
+        }
+        .invoke_signed(&[rp_signer])?;
+    }
+
+    // Finally close the Blubber `VaultConfig` account itself.
+    VaultConfig::with_close(vault, program_id, destination, |v| {
+        require_authority(v.try_authority()?, &authority_addr)?;
         Ok(())
     })?;
     Ok(())

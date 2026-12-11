@@ -153,6 +153,10 @@ describe('01-todo-notes live LiteSVM E2E', () => {
       where: { owner: owner.address, archived: false },
     });
     assert.equal(activeBoards.length, 1);
+    const archivedBoards = await fetchProgramBoards(client, PROGRAM_ID, {
+      where: { owner: owner.address, archived: true },
+    });
+    assert.equal(archivedBoards.length, 0);
 
     const prefixes = await fetchProgramBoardFixedPrefixes(client, PROGRAM_ID, {
       where: { archived: false },
@@ -171,7 +175,20 @@ describe('01-todo-notes live LiteSVM E2E', () => {
         completedAt: 1_800_000_500n,
       }),
     );
+    const boardBeforePrune = client.svm.getAccount(boardPda);
+    assert.equal(boardBeforePrune.exists, true);
+    const lenBeforePrune = boardBeforePrune.data.length;
+    const lamportsBeforePrune = boardBeforePrune.lamports;
+
     await send(pruneCompletedInstruction({ programAddress: PROGRAM_ID, board: boardPda, owner }));
+
+    const boardAfterPrune = client.svm.getAccount(boardPda);
+    assert.equal(boardAfterPrune.exists, true);
+    assert.ok(boardAfterPrune.data.length < lenBeforePrune, 'prune must shrink board account');
+    assert.ok(
+      boardAfterPrune.lamports < lamportsBeforePrune,
+      'prune must refund excess rent lamports to owner',
+    );
 
     const afterPrune = await fetchBoard(client, boardPda, { programAddress: PROGRAM_ID });
     assert.equal(afterPrune.data.tasks.length, 1);

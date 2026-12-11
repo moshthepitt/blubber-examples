@@ -35,6 +35,7 @@ use logic::CurveMathError;
 
 pub const GLOBAL_SEED: &[u8] = b"global";
 pub const CURVE_SEED: &[u8] = b"curve";
+pub const SOL_VAULT_SEED: &[u8] = b"sol_vault";
 
 #[cfg(target_os = "solana")]
 blubber::pinocchio_sdk::program_entrypoint!(process_instruction, 8);
@@ -55,6 +56,7 @@ pub enum LaunchpadError {
     InsufficientLiquidity = 0x3006,
     SlippageExceeded = 0x3007,
     PresaleCapExceeded = 0x3008,
+    AlreadyGraduated = 0x3009,
 }
 
 impl From<LaunchpadError> for ProgramError {
@@ -157,6 +159,11 @@ fn ix_init_global(
 }
 
 #[inline(never)]
+fn find_sol_vault_bump(mint: &Address, program_id: &Address) -> u8 {
+    Address::find_program_address(&[SOL_VAULT_SEED, mint.as_ref()], program_id).1
+}
+
+#[inline(never)]
 fn ix_launch_curve(
     program_id: &Address,
     accounts: &mut [AccountView],
@@ -192,10 +199,13 @@ fn ix_launch_curve(
         .map_err(|e| ProgramError::from(map_math_err(e)))?;
 
     let creator_addr = *require_signer(creator)?;
-    let mint_addr = *mint.address();
+    // Mint keypair must sign curve creation so nobody can squat another mint's curve PDA.
+    let mint_addr = *require_signer(mint)?;
     let global_addr = *global.address();
     require_distinct(curve, global)?;
     require_distinct(curve, creator)?;
+    require_distinct(curve, mint)?;
+    require_distinct(global, mint)?;
 
     // Read launch defaults from GlobalConfig (verified canonical PDA).
     let (v_sol, v_tok, fee_bps) = GlobalConfig::with_read(global, program_id, |g| {
@@ -212,6 +222,7 @@ fn ix_launch_curve(
     })?;
 
     let bump = require_canonical_pda(curve, &[CURVE_SEED, mint_addr.as_ref()], program_id)?;
+    let sol_vault_bump = find_sol_vault_bump(&mint_addr, program_id);
     let bump_slice = [bump];
     let curve_seeds: [&[u8]; 3] = [CURVE_SEED, mint_addr.as_ref(), &bump_slice];
 
@@ -227,6 +238,7 @@ fn ix_launch_curve(
             mint: mint_addr,
             creator: creator_addr,
             bump,
+            sol_vault_bump,
             complete: false,
             virtual_sol_reserves: v_sol,
             virtual_token_reserves: v_tok,
@@ -263,6 +275,35 @@ fn ix_set_presale_cap(
     let curve_addr = *curve.address();
     require_distinct(curve, creator)?;
 
+    // Setting `max_sol == 0` removes the buyer (and shrinks with a rent refund)
+    // so the creator can revoke entries or re-open public trading.
+    if max_sol == 0 {
+        Curve::with_edit_options(
+            curve,
+            program_id,
+            EditOptions::new(Funding::Prepaid).with_refund(payer),
+            |c| {
+                require_authority(c.try_creator()?, &creator_addr)?;
+                let mint = c.try_mint()?;
+                let bump = [c.try_bump()?];
+                require_pda_address_with_bump(
+                    &curve_addr,
+                    &[CURVE_SEED, mint.as_ref(), &bump],
+                    program_id,
+                )?;
+                if c.try_complete()? {
+                    return Err(ProgramError::from(LaunchpadError::CurveComplete).into());
+                }
+                if c.presale_allowlist().try_get(&buyer)?.is_some() {
+                    c.presale_allowlist_mut().remove(&buyer)?;
+                    c.shrink_to_fit()?;
+                }
+                Ok(())
+            },
+        )?;
+        return Ok(());
+    }
+
     Curve::with_edit_options(
         curve,
         program_id,
@@ -292,7 +333,7 @@ fn ix_set_presale_cap(
 
 #[inline(never)]
 fn ix_buy(program_id: &Address, accounts: &mut [AccountView], payload: &[u8]) -> ProgramResult {
-    let [global, curve, buyer, fee_vault, system_program] = accounts else {
+    let [global, curve, sol_vault, buyer, fee_vault, system_program] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
     let (sol_in, rest) = take_u64(payload)?;
@@ -302,8 +343,12 @@ fn ix_buy(program_id: &Address, accounts: &mut [AccountView], payload: &[u8]) ->
     let buyer_addr = *require_signer(buyer)?;
     let global_addr = *global.address();
     let curve_addr = *curve.address();
+    let sol_vault_addr = *sol_vault.address();
+    require_distinct(curve, sol_vault)?;
     require_distinct(curve, buyer)?;
     require_distinct(curve, fee_vault)?;
+    require_distinct(sol_vault, buyer)?;
+    require_distinct(sol_vault, fee_vault)?;
     require_distinct(buyer, fee_vault)?;
     require_program(system_program, &pinocchio_system::ID)?;
 
@@ -325,6 +370,12 @@ fn ix_buy(program_id: &Address, accounts: &mut [AccountView], payload: &[u8]) ->
             require_pda_address_with_bump(
                 &curve_addr,
                 &[CURVE_SEED, mint.as_ref(), &bump],
+                program_id,
+            )?;
+            let sv_bump = [c.try_sol_vault_bump()?];
+            require_pda_address_with_bump(
+                &sol_vault_addr,
+                &[SOL_VAULT_SEED, mint.as_ref(), &sv_bump],
                 program_id,
             )?;
             if c.try_complete()? {
@@ -365,10 +416,10 @@ fn ix_buy(program_id: &Address, accounts: &mut [AccountView], payload: &[u8]) ->
             Ok((quote.net_sol_in, quote.fee_lamports))
         })?;
 
-    // Transfer net SOL to curve PDA and fee to protocol fee_vault via System CPI.
+    // Keep buyers' SOL reserves in a dedicated PDA vault, never co-mingled with `curve`'s rent.
     Transfer {
         from: buyer,
-        to: curve,
+        to: sol_vault,
         lamports: net_sol_in,
     }
     .invoke()?;
@@ -474,7 +525,8 @@ fn ix_graduate(
             payer,
             system_program,
         })
-        .with_headroom(Headroom::UpTo(extra_bytes)),
+        .with_headroom(Headroom::UpTo(extra_bytes))
+        .with_refund(creator),
         |c| {
             require_authority(c.try_creator()?, &creator_addr)?;
             let mint = c.try_mint()?;
@@ -486,6 +538,11 @@ fn ix_graduate(
             )?;
             if !c.try_complete()? {
                 return Err(ProgramError::from(LaunchpadError::CurveNotReady).into());
+            }
+            if c.try_graduation_ts()?.is_some()
+                || !matches!(c.try_graduation_target()?, GraduationTargetRef::Pending)
+            {
+                return Err(ProgramError::from(LaunchpadError::AlreadyGraduated).into());
             }
             c.graduation_ts_mut().set(FixedOption::some(now))?;
             // Clear presale allowlist upon graduation and shrink physical storage.

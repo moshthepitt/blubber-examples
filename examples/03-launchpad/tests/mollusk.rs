@@ -6,6 +6,7 @@ use blubber::pinocchio_sdk::error::ProgramError;
 use blubber::{Error, ErrorKind};
 use blubber_example_launchpad::{
     Curve, GlobalConfig, GraduationTargetRef, LaunchpadError, CURVE_SEED, GLOBAL_SEED,
+    SOL_VAULT_SEED,
 };
 use mollusk_svm::result::Check;
 use solana_account::Account;
@@ -31,6 +32,10 @@ fn global_pda() -> (Pubkey, u8) {
 
 fn curve_pda(mint: &Pubkey) -> (Pubkey, u8) {
     Pubkey::find_program_address(&[CURVE_SEED, mint.as_ref()], &PROGRAM)
+}
+
+fn sol_vault_pda(mint: &Pubkey) -> (Pubkey, u8) {
+    Pubkey::find_program_address(&[SOL_VAULT_SEED, mint.as_ref()], &PROGRAM)
 }
 
 fn ix_init_global(global: Pubkey, admin: Pubkey, payer: Pubkey) -> Instruction {
@@ -75,7 +80,7 @@ fn ix_launch_curve(
         accounts: vec![
             AccountMeta::new_readonly(global, false),
             AccountMeta::new(curve, false),
-            AccountMeta::new_readonly(mint, false),
+            AccountMeta::new_readonly(mint, true),
             AccountMeta::new_readonly(creator, true),
             AccountMeta::new(payer, true),
             AccountMeta::new_readonly(SYSTEM, false),
@@ -109,6 +114,7 @@ fn ix_set_presale_cap(
 fn ix_buy(
     global: Pubkey,
     curve: Pubkey,
+    sol_vault: Pubkey,
     buyer: Pubkey,
     fee_vault: Pubkey,
     sol_in: u64,
@@ -122,6 +128,7 @@ fn ix_buy(
         accounts: vec![
             AccountMeta::new_readonly(global, false),
             AccountMeta::new(curve, false),
+            AccountMeta::new(sol_vault, false),
             AccountMeta::new(buyer, true),
             AccountMeta::new(fee_vault, false),
             AccountMeta::new_readonly(SYSTEM, false),
@@ -158,6 +165,21 @@ fn ix_update_metadata(
     }
 }
 
+fn ix_graduate_raydium(curve: Pubkey, creator: Pubkey, payer: Pubkey, pool: Pubkey) -> Instruction {
+    let mut data = vec![5, 1];
+    data.extend_from_slice(pool.as_ref());
+    Instruction {
+        program_id: PROGRAM,
+        accounts: vec![
+            AccountMeta::new(curve, false),
+            AccountMeta::new(creator, true),
+            AccountMeta::new(payer, true),
+            AccountMeta::new_readonly(SYSTEM, false),
+        ],
+        data,
+    }
+}
+
 fn ix_graduate_custom(
     curve: Pubkey,
     creator: Pubkey,
@@ -172,7 +194,7 @@ fn ix_graduate_custom(
         program_id: PROGRAM,
         accounts: vec![
             AccountMeta::new(curve, false),
-            AccountMeta::new_readonly(creator, true),
+            AccountMeta::new(creator, true),
             AccountMeta::new(payer, true),
             AccountMeta::new_readonly(SYSTEM, false),
         ],
@@ -186,6 +208,7 @@ fn full_launchpad_lifecycle_presale_buy_metadata_and_graduation() {
     mollusk.sysvars_mut().clock.unix_timestamp = 1_800_000_000;
     let (global_key, _) = global_pda();
     let (curve_key, _) = curve_pda(&MINT);
+    let (sol_vault_key, _) = sol_vault_pda(&MINT);
 
     // 1. InitGlobal.
     let res = mollusk.process_and_validate_instruction(
@@ -228,7 +251,46 @@ fn full_launchpad_lifecycle_presale_buy_metadata_and_graduation() {
     let mut curve_acct = res.get_account(&curve_key).unwrap().clone();
     let mut creator_acct = res.get_account(&CREATOR).unwrap().clone();
 
-    // 3. Configure presale allowlist cap for BUYER (2 SOL).
+    // 3. Configure presale allowlist cap for BUYER (2 SOL), verify removal via max_sol=0
+    // re-opens public trading, then re-add BUYER for the presale test.
+    let res = mollusk.process_and_validate_instruction(
+        &ix_set_presale_cap(curve_key, CREATOR, CREATOR, BUYER, 2_000_000_000),
+        &[
+            (curve_key, curve_acct.clone()),
+            (CREATOR, creator_acct.clone()),
+            mollusk_svm::program::keyed_account_for_system_program(),
+        ],
+        &[Check::success()],
+    );
+    curve_acct = res.get_account(&curve_key).unwrap().clone();
+    creator_acct = res.get_account(&CREATOR).unwrap().clone();
+
+    // Removing the only presale entry with `max_sol = 0` shrinks and refunds rent.
+    let len_with_presale = curve_acct.data.len();
+    let creator_before_remove = creator_acct.lamports;
+    let res = mollusk.process_and_validate_instruction(
+        &ix_set_presale_cap(curve_key, CREATOR, CREATOR, BUYER, 0),
+        &[
+            (curve_key, curve_acct.clone()),
+            (CREATOR, creator_acct.clone()),
+            mollusk_svm::program::keyed_account_for_system_program(),
+        ],
+        &[Check::success()],
+    );
+    curve_acct = res.get_account(&curve_key).unwrap().clone();
+    creator_acct = res.get_account(&CREATOR).unwrap().clone();
+    assert!(curve_acct.data.len() < len_with_presale);
+    assert!(creator_acct.lamports > creator_before_remove);
+    assert_eq!(
+        Curve::load(&curve_acct.data)
+            .unwrap()
+            .presale_allowlist()
+            .try_len()
+            .unwrap(),
+        0
+    );
+
+    // Re-add BUYER to test presale gating.
     let res = mollusk.process_and_validate_instruction(
         &ix_set_presale_cap(curve_key, CREATOR, CREATOR, BUYER, 2_000_000_000),
         &[
@@ -245,25 +307,45 @@ fn full_launchpad_lifecycle_presale_buy_metadata_and_graduation() {
     let attacker_buy_accts = vec![
         (global_key, global_acct.clone()),
         (curve_key, curve_acct.clone()),
+        (sol_vault_key, Account::default()),
         (ATTACKER, system_account(5_000_000_000)),
         (FEE_VAULT, system_account(1_000_000)),
         mollusk_svm::program::keyed_account_for_system_program(),
     ];
     assert_rejected_atomically(
         &mollusk,
-        &ix_buy(global_key, curve_key, ATTACKER, FEE_VAULT, 500_000_000, 1),
+        &ix_buy(
+            global_key,
+            curve_key,
+            sol_vault_key,
+            ATTACKER,
+            FEE_VAULT,
+            500_000_000,
+            1,
+        ),
         &attacker_buy_accts,
         ProgramError::from(LaunchpadError::PresaleCapExceeded),
         0,
     );
 
     // 5. BUYER buys 1.05 SOL (net > 1 SOL threshold -> triggers `complete = true`).
+    // Net SOL goes to `sol_vault`, never co-mingled with `curve`'s rent balance.
     let fee_before = 1_000_000u64;
+    let curve_lamports_before_buy = curve_acct.lamports;
     let res = mollusk.process_and_validate_instruction(
-        &ix_buy(global_key, curve_key, BUYER, FEE_VAULT, 1_050_000_000, 1),
+        &ix_buy(
+            global_key,
+            curve_key,
+            sol_vault_key,
+            BUYER,
+            FEE_VAULT,
+            1_050_000_000,
+            1,
+        ),
         &[
             (global_key, global_acct.clone()),
             (curve_key, curve_acct.clone()),
+            (sol_vault_key, Account::default()),
             (BUYER, system_account(5_000_000_000)),
             (FEE_VAULT, system_account(fee_before)),
             mollusk_svm::program::keyed_account_for_system_program(),
@@ -271,13 +353,17 @@ fn full_launchpad_lifecycle_presale_buy_metadata_and_graduation() {
         &[Check::success(), Check::inner_instruction_count(2)],
     );
     curve_acct = res.get_account(&curve_key).unwrap().clone();
+    let sol_vault_acct = res.get_account(&sol_vault_key).unwrap().clone();
+    assert_eq!(curve_acct.lamports, curve_lamports_before_buy);
+    assert_eq!(sol_vault_acct.lamports, 1_039_500_000);
     assert!(res.get_account(&FEE_VAULT).unwrap().lamports > fee_before);
     assert!(Curve::load(&curve_acct.data)
         .unwrap()
         .try_complete()
         .unwrap());
 
-    // 6. Update metadata URI + push discovery tag.
+    // 6. Update metadata URI + push tag: `creator` pays for growth, not `sol_vault` reserves.
+    let creator_before_meta = creator_acct.lamports;
     let res = mollusk.process_and_validate_instruction(
         &ix_update_metadata(
             curve_key,
@@ -295,6 +381,10 @@ fn full_launchpad_lifecycle_presale_buy_metadata_and_graduation() {
     );
     curve_acct = res.get_account(&curve_key).unwrap().clone();
     creator_acct = res.get_account(&CREATOR).unwrap().clone();
+    assert!(
+        creator_acct.lamports < creator_before_meta,
+        "post-buy curve growth must be paid by payer, not absorbed by buyer reserves"
+    );
 
     // 7. Graduate to variable-width enum `CustomDex` and clear presale allowlist.
     let res = mollusk.process_and_validate_instruction(
@@ -306,7 +396,8 @@ fn full_launchpad_lifecycle_presale_buy_metadata_and_graduation() {
         ],
         &[Check::success()],
     );
-    let final_curve = res.get_account(&curve_key).unwrap();
+    let final_curve = res.get_account(&curve_key).unwrap().clone();
+    let final_creator = res.get_account(&CREATOR).unwrap().clone();
     let view = Curve::load(&final_curve.data).unwrap();
     assert_eq!(view.presale_allowlist().try_len().unwrap(), 0);
     assert_eq!(
@@ -323,6 +414,95 @@ fn full_launchpad_lifecycle_presale_buy_metadata_and_graduation() {
         }
         other => panic!("expected CustomDex graduation target, got {other:?}"),
     }
+
+    // 8. Re-graduation is rejected cleanly.
+    assert_rejected_atomically(
+        &mollusk,
+        &ix_graduate_raydium(curve_key, CREATOR, CREATOR, POOL),
+        &[
+            (curve_key, final_curve),
+            (CREATOR, final_creator),
+            mollusk_svm::program::keyed_account_for_system_program(),
+        ],
+        ProgramError::from(LaunchpadError::AlreadyGraduated),
+        0,
+    );
+}
+
+#[test]
+fn graduates_to_raydium_target() {
+    let mut mollusk = mollusk_for(&PROGRAM, "blubber_example_launchpad");
+    mollusk.sysvars_mut().clock.unix_timestamp = 1_800_000_100;
+    let (global_key, _) = global_pda();
+    let mint2 = Pubkey::new_from_array([0x3a; 32]);
+    let (curve_key, _) = curve_pda(&mint2);
+    let (sol_vault_key, _) = sol_vault_pda(&mint2);
+
+    let global_acct = mollusk
+        .process_and_validate_instruction(
+            &ix_init_global(global_key, ADMIN, ADMIN),
+            &[
+                (global_key, Account::default()),
+                (ADMIN, system_account(20_000_000)),
+                mollusk_svm::program::keyed_account_for_system_program(),
+            ],
+            &[Check::success()],
+        )
+        .get_account(&global_key)
+        .unwrap()
+        .clone();
+    let launched = mollusk.process_and_validate_instruction(
+        &ix_launch_curve(global_key, curve_key, mint2, CREATOR, CREATOR, &[]),
+        &[
+            (global_key, global_acct.clone()),
+            (curve_key, Account::default()),
+            (mint2, Account::default()),
+            (CREATOR, system_account(20_000_000)),
+            mollusk_svm::program::keyed_account_for_system_program(),
+        ],
+        &[Check::success()],
+    );
+    let curve_acct = launched.get_account(&curve_key).unwrap().clone();
+    let creator_acct = launched.get_account(&CREATOR).unwrap().clone();
+
+    let bought = mollusk.process_and_validate_instruction(
+        &ix_buy(
+            global_key,
+            curve_key,
+            sol_vault_key,
+            BUYER,
+            FEE_VAULT,
+            1_050_000_000,
+            1,
+        ),
+        &[
+            (global_key, global_acct),
+            (curve_key, curve_acct),
+            (sol_vault_key, Account::default()),
+            (BUYER, system_account(5_000_000_000)),
+            (FEE_VAULT, system_account(1_000_000)),
+            mollusk_svm::program::keyed_account_for_system_program(),
+        ],
+        &[Check::success()],
+    );
+    let curve_acct = bought.get_account(&curve_key).unwrap().clone();
+    let graduated = mollusk.process_and_validate_instruction(
+        &ix_graduate_raydium(curve_key, CREATOR, CREATOR, POOL),
+        &[
+            (curve_key, curve_acct),
+            (CREATOR, creator_acct),
+            mollusk_svm::program::keyed_account_for_system_program(),
+        ],
+        &[Check::success()],
+    );
+    let final_curve = graduated.get_account(&curve_key).unwrap();
+    let view = Curve::load(&final_curve.data).unwrap();
+    match view.try_graduation_target().unwrap() {
+        GraduationTargetRef::Raydium { pool } => {
+            assert_eq!(pool, blubber::Address::new_from_array(POOL.to_bytes()));
+        }
+        other => panic!("expected Raydium graduation target, got {other:?}"),
+    }
 }
 
 mod exploits {
@@ -333,6 +513,7 @@ mod exploits {
         let mollusk = mollusk_for(&PROGRAM, "blubber_example_launchpad");
         let (global_key, _) = global_pda();
         let (curve_key, _) = curve_pda(&MINT);
+        let (sol_vault_key, _) = sol_vault_pda(&MINT);
 
         let res = mollusk.process_and_validate_instruction(
             &ix_init_global(global_key, ADMIN, ADMIN),
@@ -344,6 +525,24 @@ mod exploits {
             &[Check::success()],
         );
         let global_acct = res.get_account(&global_key).unwrap().clone();
+
+        // 0. Unsigned mint on LaunchCurve rejected (blocks PDA squatting).
+        let mut unsigned_launch =
+            ix_launch_curve(global_key, curve_key, MINT, CREATOR, CREATOR, &[]);
+        unsigned_launch.accounts[2].is_signer = false;
+        assert_rejected_atomically(
+            &mollusk,
+            &unsigned_launch,
+            &[
+                (global_key, global_acct.clone()),
+                (curve_key, Account::default()),
+                (MINT, Account::default()),
+                (CREATOR, system_account(20_000_000)),
+                mollusk_svm::program::keyed_account_for_system_program(),
+            ],
+            ProgramError::MissingRequiredSignature,
+            0,
+        );
 
         let res = mollusk.process_and_validate_instruction(
             &ix_launch_curve(global_key, curve_key, MINT, CREATOR, CREATOR, &[]),
@@ -362,15 +561,76 @@ mod exploits {
         let bad_fee_accts = vec![
             (global_key, global_acct.clone()),
             (curve_key, curve_acct.clone()),
+            (sol_vault_key, Account::default()),
             (BUYER, system_account(5_000_000_000)),
             (ATTACKER, system_account(1_000_000)),
             mollusk_svm::program::keyed_account_for_system_program(),
         ];
         assert_rejected_atomically(
             &mollusk,
-            &ix_buy(global_key, curve_key, BUYER, ATTACKER, 100_000_000, 1),
+            &ix_buy(
+                global_key,
+                curve_key,
+                sol_vault_key,
+                BUYER,
+                ATTACKER,
+                100_000_000,
+                1,
+            ),
             &bad_fee_accts,
             Error::from(ErrorKind::Unauthorized).into(),
+            0,
+        );
+
+        // 1b. Wrong sol_vault PDA rejected atomically.
+        let bad_sol_vault = Pubkey::new_from_array([0x59; 32]);
+        assert_rejected_atomically(
+            &mollusk,
+            &ix_buy(
+                global_key,
+                curve_key,
+                bad_sol_vault,
+                BUYER,
+                FEE_VAULT,
+                100_000_000,
+                1,
+            ),
+            &[
+                (global_key, global_acct.clone()),
+                (curve_key, curve_acct.clone()),
+                (bad_sol_vault, Account::default()),
+                (BUYER, system_account(5_000_000_000)),
+                (FEE_VAULT, system_account(1_000_000)),
+                mollusk_svm::program::keyed_account_for_system_program(),
+            ],
+            ProgramError::InvalidSeeds,
+            0,
+        );
+
+        // 1c. Fake System Program rejected on Buy.
+        let fake_sys = Pubkey::new_from_array([0x5a; 32]);
+        let mut fake_sys_ix = ix_buy(
+            global_key,
+            curve_key,
+            sol_vault_key,
+            BUYER,
+            FEE_VAULT,
+            100_000_000,
+            1,
+        );
+        fake_sys_ix.accounts[5].pubkey = fake_sys;
+        assert_rejected_atomically(
+            &mollusk,
+            &fake_sys_ix,
+            &[
+                (global_key, global_acct.clone()),
+                (curve_key, curve_acct.clone()),
+                (sol_vault_key, Account::default()),
+                (BUYER, system_account(5_000_000_000)),
+                (FEE_VAULT, system_account(1_000_000)),
+                (fake_sys, system_account(1_000_000)),
+            ],
+            ProgramError::IncorrectProgramId,
             0,
         );
 
@@ -378,6 +638,7 @@ mod exploits {
         let buy_accts = vec![
             (global_key, global_acct.clone()),
             (curve_key, curve_acct.clone()),
+            (sol_vault_key, Account::default()),
             (BUYER, system_account(5_000_000_000)),
             (FEE_VAULT, system_account(1_000_000)),
             mollusk_svm::program::keyed_account_for_system_program(),
@@ -387,6 +648,7 @@ mod exploits {
             &ix_buy(
                 global_key,
                 curve_key,
+                sol_vault_key,
                 BUYER,
                 FEE_VAULT,
                 100_000_000,

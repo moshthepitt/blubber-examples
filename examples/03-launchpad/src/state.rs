@@ -63,6 +63,8 @@ pub struct Curve {
     pub creator: Address,
     /// Canonical PDA bump.
     pub bump: u8,
+    /// Canonical PDA bump for the System-owned SOL reserve vault (`[b"sol_vault", mint]`).
+    pub sol_vault_bump: u8,
     /// True once the curve hits its graduation threshold (filterable via `where: { complete: false }`).
     pub complete: bool,
     /// Virtual SOL reserves for constant-product pricing (`k = v_sol * v_tok`).

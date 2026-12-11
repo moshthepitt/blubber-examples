@@ -35,7 +35,7 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --features sbf-tests --locked -- -D warnings
 cargo run -p xtask -- codegen --check
 bash scripts/sbf-stack-check.sh v3
-SBF_OUT_DIR=target/sbf-out cargo test --workspace --features sbf-tests --locked
+SBF_OUT_DIR="$PWD/target/sbf-out" cargo test --workspace --features sbf-tests --locked
 REQUIRE_SBF=1 npm test
 verus --crate-type=lib --no-cheating examples/02-allowlist-vault/src/logic.rs
 ```

@@ -18,6 +18,9 @@ const addrEnc = getAddressEncoder();
 
 function pushU16Str(parts: Uint8Array[], value: string): void {
   const bytes = enc.encode(value);
+  if (bytes.length > 0xffff) {
+    throw new RangeError(`string exceeds u16 length prefix (${bytes.length} bytes)`);
+  }
   const len = new Uint8Array(2);
   new DataView(len.buffer).setUint16(0, bytes.length, true);
   parts.push(len, bytes);
@@ -47,6 +50,14 @@ export async function findCurvePda(mint: Address, programAddress: Address): Prom
   const [pda] = await getProgramDerivedAddress({
     programAddress,
     seeds: [enc.encode('curve'), addrEnc.encode(mint)],
+  });
+  return pda;
+}
+
+export async function findSolVaultPda(mint: Address, programAddress: Address): Promise<Address> {
+  const [pda] = await getProgramDerivedAddress({
+    programAddress,
+    seeds: [enc.encode('sol_vault'), addrEnc.encode(mint)],
   });
   return pda;
 }
@@ -88,7 +99,7 @@ export function launchCurveInstruction(params: {
   programAddress: Address;
   global: Address;
   curve: Address;
-  mint: Address;
+  mint: TransactionSigner;
   creator: TransactionSigner;
   name: string;
   symbol: string;
@@ -104,7 +115,7 @@ export function launchCurveInstruction(params: {
     accounts: [
       { address: params.global, role: AccountRole.READONLY },
       { address: params.curve, role: AccountRole.WRITABLE },
-      { address: params.mint, role: AccountRole.READONLY },
+      { address: params.mint.address, role: AccountRole.READONLY_SIGNER, signer: params.mint },
       { address: params.creator.address, role: AccountRole.READONLY_SIGNER, signer: params.creator },
       { address: params.creator.address, role: AccountRole.WRITABLE_SIGNER, signer: params.creator },
       { address: SYSTEM_PROGRAM_ADDRESS, role: AccountRole.READONLY },
@@ -117,6 +128,7 @@ export function buyInstruction(params: {
   programAddress: Address;
   global: Address;
   curve: Address;
+  solVault: Address;
   buyer: TransactionSigner;
   feeVault: Address;
   solIn: bigint;
@@ -132,6 +144,7 @@ export function buyInstruction(params: {
     accounts: [
       { address: params.global, role: AccountRole.READONLY },
       { address: params.curve, role: AccountRole.WRITABLE },
+      { address: params.solVault, role: AccountRole.WRITABLE },
       { address: params.buyer.address, role: AccountRole.WRITABLE_SIGNER, signer: params.buyer },
       { address: params.feeVault, role: AccountRole.WRITABLE },
       { address: SYSTEM_PROGRAM_ADDRESS, role: AccountRole.READONLY },
