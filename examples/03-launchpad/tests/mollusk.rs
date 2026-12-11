@@ -397,7 +397,7 @@ mod exploits {
             0,
         );
 
-        // 3. Type cosplay: pass GlobalConfig account where Curve is expected -> Discriminator!
+        // 3. Swapped account type: pass GlobalConfig where Curve is expected -> Discriminator.
         let cosplay_accts = vec![
             (global_key, global_acct.clone()),
             (CREATOR, system_account(20_000_000)),

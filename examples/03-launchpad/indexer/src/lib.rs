@@ -1,13 +1,13 @@
 //! Off-chain Rust indexer decoder (Carbon / Yellowstone Vixen pattern).
 //!
-//! Dispatches raw Solana account bytes by Blubber's layout-bound 8-byte
-//! `AccountSchema::DISCRIMINATOR` and decodes without hand-written byte parsing.
+//! Matches raw Solana account bytes against each schema's 8-byte
+//! `DISCRIMINATOR` and decodes them with Blubber's typed readers.
 
 #![forbid(unsafe_code)]
 
 use blubber_example_launchpad::{Curve, GlobalConfig, GraduationTargetRef};
 
-/// Structured event produced by decoding any account owned by the launchpad program.
+/// Decoded account emitted by the launchpad indexer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum IndexedAccount {
     Global {
@@ -29,8 +29,8 @@ pub enum IndexedAccount {
     },
 }
 
-/// Dispatch raw account bytes (e.g., from Yellowstone gRPC / Carbon / Vixen)
-/// to the matching Blubber schema via its 8-byte discriminator.
+/// Decode raw account bytes from Yellowstone gRPC, Carbon or Vixen by matching
+/// the 8-byte Blubber discriminator.
 pub fn decode_launchpad_account(data: &[u8]) -> Result<Option<IndexedAccount>, blubber::Error> {
     let Some(disc) = data.get(..8) else {
         return Ok(None);

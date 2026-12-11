@@ -1,10 +1,10 @@
-//! Pump.fun-style bonding curve launchpad built on Pinocchio + Blubber.
+//! Bonding-curve token launchpad built with Pinocchio and Blubber.
 //!
-//! Unifies bonding curve reserves, dynamic metadata (`Str`), discovery tags
-//! (`List<Str>`), collaborator fee splits (`List<FeeShare>`), presale allowlists
-//! (`Map<Address, u64>`), and variable graduation records (`GraduationTarget`)
-//! inside a single account while keeping hot-path swaps 0-heap and streaming
-//! live prices over RPC via Blubber's fixed prefix (`dataSlice`).
+//! Stores curve reserves, metadata (`Str`), tags (`List<Str>`), fee splits
+//! (`List<FeeShare>`), presale caps (`Map<Address, u64>`) and graduation state
+//! (`GraduationTarget`) in one account. Reserves sit in the fixed part of the
+//! account so swaps touch no heap and RPC clients can stream prices with
+//! `dataSlice`.
 
 #![cfg_attr(target_os = "solana", no_std)]
 #![forbid(unsafe_code)]
@@ -77,13 +77,13 @@ fn map_math_err(err: CurveMathError) -> blubber::Error {
     }
 }
 
-/// Entrypoint dispatching 6 opcodes:
+/// Entrypoint handling six instructions:
 /// - `0`: `InitGlobal`
 /// - `1`: `LaunchCurve`
 /// - `2`: `SetPresaleCap`
-/// - `3`: `Buy` (lazy 0-heap hot-path swap + SOL transfer + fee payment)
-/// - `4`: `UpdateMetadata` (in-place `uri` edit + optional tag push)
-/// - `5`: `Graduate` (sets variable enum `GraduationTarget`, clears presale allowlist, shrinks & refunds rent)
+/// - `3`: `Buy` (in-place reserve update, SOL transfer and protocol fee)
+/// - `4`: `UpdateMetadata` (updates `uri` in place and optionally pushes a tag)
+/// - `5`: `Graduate` (sets `GraduationTarget`, clears presale allowlist and shrinks the account)
 pub fn process_instruction(
     program_id: &Address,
     accounts: &mut [AccountView],
@@ -317,7 +317,7 @@ fn ix_buy(program_id: &Address, accounts: &mut [AccountView], payload: &[u8]) ->
     })?;
     require_authority(expected_fee_vault, fee_vault.address())?;
 
-    // Hot path: lazy open, `Funding::Prepaid`, `Headroom::UpTo(0)` — 0 resize, 0 heap!
+    // Buy edits only fixed fields, so `Funding::Prepaid` avoids any resize or heap allocation.
     let ((net_sol_in, fee_lamports), _commit) =
         Curve::with_edit_options(curve, program_id, EditOptions::new(Funding::Prepaid), |c| {
             let mint = c.try_mint()?;

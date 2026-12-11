@@ -1,6 +1,8 @@
-//! Day-1 Pinocchio + Blubber starter: an on-chain task board with growable
-//! UTF-8 notes, padded fixed enums, in-place pruning with rent refunds, and
-//! safe account closing — zero `unsafe`, zero heap allocator.
+//! Per-owner task board built with Pinocchio and Blubber.
+//!
+//! Stores growable UTF-8 notes, padded fixed enums and a task list inside one
+//! account, prunes completed tasks with rent refunds, and closes safely without
+//! `unsafe` or a heap allocator.
 
 #![cfg_attr(target_os = "solana", no_std)]
 #![forbid(unsafe_code)]
@@ -43,13 +45,13 @@ impl From<TodoError> for ProgramError {
     }
 }
 
-/// Entrypoint dispatching 6 opcodes:
-/// - `0`: `CreateBoard { title: u16-str }`
-/// - `1`: `AddTask { due_at: opt-i64, body: u16-str, tag: opt-u16-str }`
-/// - `2`: `UpdateTask { index: u32, status: TaskStatus, body: opt-u16-str, tag_action: 0=keep|1=clear|2=set(u16-str) }`
-/// - `3`: `PruneCompleted` (removes `Done` tasks in place, shrinks, refunds rent to owner)
-/// - `4`: `SetArchived { archived: bool }`
-/// - `5`: `CloseBoard` (drains rent to owner, scrubs header, prevents revival)
+/// Entrypoint handling six instructions:
+/// - `0`: `CreateBoard { title }`
+/// - `1`: `AddTask { due_at, body, tag }`
+/// - `2`: `UpdateTask { index, status, body, tag_action }` (`0`=keep, `1`=clear, `2`=set)
+/// - `3`: `PruneCompleted` (drops `Done` tasks in place, shrinks and refunds rent to owner)
+/// - `4`: `SetArchived { archived }`
+/// - `5`: `CloseBoard` (returns rent to owner, zeroes header and closes account)
 pub fn process_instruction(
     program_id: &Address,
     accounts: &mut [AccountView],
@@ -87,8 +89,8 @@ fn ix_create_board(
     let bump_slice = [bump];
     let pda_seeds: [&[u8]; 3] = [BOARD_SEED, owner_addr.as_ref(), &bump_slice];
 
-    // `create_with_options` uses `CreateAccountAllowPrefund` when lamports > 0,
-    // neutralizing 1-lamport PDA dust front-running automatically.
+    // `create_with_options` handles pre-funded PDAs so sending 1 lamport up front
+    // cannot block board creation.
     Board::create_with_options(
         board,
         program_id,
@@ -346,7 +348,7 @@ fn ix_set_archived(
     let board_addr = *board.address();
     require_distinct(board, owner)?;
 
-    // Fixed-prefix-only edit: `Funding::Prepaid` + `Headroom::UpTo(0)` — zero resize, zero CPI.
+    // Edits only a fixed field: `Funding::Prepaid` avoids any resize or System CPI.
     Board::with_edit_options(board, program_id, EditOptions::new(Funding::Prepaid), |b| {
         verify_board_access(
             b.try_owner()?,
@@ -378,8 +380,8 @@ fn ix_close_board(
     require_distinct(board, owner)?;
     require_distinct(board, destination)?;
 
-    // Explicitly authorise BOTH the signer AND the rent refund destination
-    // inside `with_close`: returning Err leaves account bytes, owner, and lamports untouched.
+    // Check both the signer and the rent refund destination inside `with_close`.
+    // Returning Err leaves the account data, owner and lamports untouched.
     Board::with_close(board, program_id, destination, |b| {
         verify_board_access(
             b.try_owner()?,
@@ -388,7 +390,7 @@ fn ix_close_board(
             &board_addr,
             program_id,
         )?;
-        // Enforce that rent only goes back to the board owner (blocks destination hijacking).
+        // Rent must go back to the board owner so an attacker cannot redirect it.
         require_authority(b.try_owner()?, &dest_addr)?;
         if b.tasks().try_len()? != 0 && !b.try_archived()? {
             return Err(ErrorKind::Unauthorized.into());

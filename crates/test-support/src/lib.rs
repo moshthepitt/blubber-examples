@@ -1,6 +1,6 @@
-//! Shared Mollusk-SVM test helpers for Blubber example suites.
+//! Shared Mollusk test helpers for the Blubber examples.
 //!
-//! Host-only crate — never linked into SBF program binaries.
+//! Host-only crate; never linked into SBF program binaries.
 
 #![forbid(unsafe_code)]
 
@@ -23,8 +23,8 @@ pub fn system_account(lamports: u64) -> Account {
     Account::new_with_data(lamports, vec![], &SYSTEM)
 }
 
-/// Assert that `ix` fails with `expected_err`, triggers `expected_inner_ixs`
-/// CPIs, AND leaves every account byte-for-byte identical (atomic rollback).
+/// Check that `ix` fails with `expected_err`, runs `expected_inner_ixs`
+/// inner instructions, and leaves every account byte-for-byte unchanged.
 pub fn assert_rejected_atomically(
     mollusk: &Mollusk,
     ix: &Instruction,
@@ -46,8 +46,8 @@ pub fn assert_rejected_atomically(
     );
 }
 
-/// Find a valid off-curve PDA address at a **non-canonical** bump (`< canonical_bump`)
-/// for negative exploit testing of canonical bump enforcement.
+/// Find a valid PDA at a non-canonical bump (`< canonical_bump`) so tests can
+/// check that creation rejects non-canonical bumps.
 pub fn find_non_canonical_pda(seeds: &[&[u8]], program_id: &Pubkey) -> (Pubkey, u8) {
     let (_, canonical) = Pubkey::find_program_address(seeds, program_id);
     for bump in (0..canonical).rev() {

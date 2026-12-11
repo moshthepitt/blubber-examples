@@ -1,5 +1,5 @@
 //! Mollusk SBF integration & adversarial exploit tests (including SPL Token CPI
-//! and QuickNode #234 pre-created ATA griefing defense) for `02-allowlist-vault`.
+//! and pre-created ATA setup defence) for `02-allowlist-vault`.
 
 #![forbid(unsafe_code)]
 
@@ -364,7 +364,7 @@ mod exploits {
         let (rp_key, _) = rent_payer_pda(&vault_key);
         let vault_ata = derive_ata(&vault_key, &MINT);
 
-        // QuickNode #234 attack: attacker pre-creates the vault's ATA AND sends 1 lamport
+        // Attacker pre-creates the vault's ATA and sends 1 lamport
         // dust to the vault PDA before InitVault ever runs.
         let accounts = vec![
             (vault_key, system_account(1)),

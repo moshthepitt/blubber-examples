@@ -27,7 +27,7 @@ import {
   type RpcOrClient,
 } from 'blubber-client/kit';
 
-/** Fixed-width fee split recipient entry (`List<FeeShare>`). */
+/** Fixed-size fee split entry stored in `Curve.fee_splits`. */
 export const FeeShareSchema = b.fixedStruct({
   /** Wallet receiving this share of launchpad fees. */
   recipient: b.address(),
@@ -37,15 +37,15 @@ export const FeeShareSchema = b.fixedStruct({
 export type FeeShare = Infer<typeof FeeShareSchema>;
 export type FeeShareInput = InferInput<typeof FeeShareSchema>;
 
-/** Variable-width graduation target enum (`#[blubber::schema]` enum). */
+/** Variable-size graduation target enum. */
 export const GraduationTargetSchema = b.enum([
-  /** Curve is still actively trading on the bonding curve. */
+  /** Still trading on the bonding curve. */
   b.unit('Pending', 0),
-  /** Graduated to a canonical Raydium liquidity pool. */
+  /** Graduated to a Raydium pool. */
   b.variant('Raydium', 1, {
     pool: b.address(),
   }),
-  /** Graduated to a named custom DEX venue. */
+  /** Graduated to a named custom DEX pool. */
   b.variant('CustomDex', 2, {
     label: b.str(),
     pool: b.address(),
@@ -54,25 +54,25 @@ export const GraduationTargetSchema = b.enum([
 export type GraduationTarget = Infer<typeof GraduationTargetSchema>;
 export type GraduationTargetInput = InferInput<typeof GraduationTargetSchema>;
 
-/** Singleton launchpad configuration PDA (`seeds = [b"global"]`). */
+/** Singleton launchpad settings PDA (`seeds = [b"global"]`). */
 export const GlobalConfig = b.account('account:GlobalConfig', {
-  /** Admin signer authorised to initialise and update protocol parameters. */
+  /** Admin signer allowed to initialise and update protocol settings. */
   admin: b.address(),
-  /** Fee collection wallet. */
+  /** Wallet receiving protocol fees. */
   fee_vault: b.address(),
   /** Canonical PDA bump. */
   bump: b.u8(),
   /** Default swap fee in basis points. */
   default_fee_bps: b.u16(),
-  /** Emergency pause switch. */
+  /** Pause switch. */
   paused: b.bool(),
-  /** Default initial virtual SOL reserves (lamports). */
+  /** Default starting virtual SOL reserves (lamports). */
   initial_virtual_sol: b.u64(),
-  /** Default initial virtual token reserves (base units). */
+  /** Default starting virtual token reserves (base units). */
   initial_virtual_tokens: b.u64(),
-  /** Real SOL threshold (lamports) triggering graduation eligibility. */
+  /** Real SOL threshold (lamports) required before graduation. */
   graduation_sol_threshold: b.u64(),
-  /** Human-readable launchpad brand stored in the variable tail. */
+  /** Launchpad display name. */
   protocol_name: b.str(),
 }).assertContract({
   discriminatorHex: 'bb96aef9c761fecc',
@@ -103,23 +103,23 @@ export const fetchProgramGlobalConfigFixedPrefixes = (rpc: RpcOrClient<GetProgra
   fetchProgramBlubberFixedPrefixes(rpc, programAddress, GlobalConfig, config);
 
 /**
- * Per-mint bonding curve + metadata + fee splits + presale allowlist PDA
+ * Per-mint bonding curve, metadata, fee splits and presale allowlist PDA
  * (`seeds = [b"curve", mint]`).
  */
 export const Curve = b.account('account:Curve', {
-  /** Token mint governed by this bonding curve. */
+  /** Token mint governed by this curve. */
   mint: b.address(),
-  /** Creator signer authorised to update metadata, presale caps, and graduation. */
+  /** Creator signer allowed to update metadata, presale caps and graduation. */
   creator: b.address(),
   /** Canonical PDA bump. */
   bump: b.u8(),
-  /** Whether the curve has graduated (filterable via `where: { complete: false }`). */
+  /** True once the curve hits its graduation threshold (filterable via `where: { complete: false }`). */
   complete: b.bool(),
   /** Virtual SOL reserves for constant-product pricing (`k = v_sol * v_tok`). */
   virtual_sol_reserves: b.u64(),
   /** Virtual token reserves for constant-product pricing. */
   virtual_token_reserves: b.u64(),
-  /** Actual SOL lamports accumulated on this curve. */
+  /** Real SOL lamports held by this curve. */
   real_sol_reserves: b.u64(),
   /** Remaining real token inventory on this curve. */
   real_token_reserves: b.u64(),
@@ -131,15 +131,15 @@ export const Curve = b.account('account:Curve', {
   name: b.str(),
   /** Token ticker symbol. */
   symbol: b.str(),
-  /** Metadata JSON URI (updatable in place). */
+  /** Metadata JSON URI (editable in place). */
   uri: b.str(),
-  /** Growable discovery tags. */
+  /** Growable list of tags. */
   tags: b.list(b.str()),
-  /** Growable collaborator / referral fee splits. */
+  /** Growable list of collaborator or referral fee splits. */
   fee_splits: b.list(FeeShareSchema),
-  /** Optional presale allowlist (buyer -> remaining max lamports); cleared on graduation. */
+  /** Optional presale allowlist (buyer -> remaining max lamports), cleared on graduation. */
   presale_allowlist: b.map(b.address(), b.u64()),
-  /** Graduation venue record (variable-width enum). */
+  /** Graduation venue record. */
   graduation_target: GraduationTargetSchema,
 }).assertContract({
   discriminatorHex: '37b2a0c81b3a8581',

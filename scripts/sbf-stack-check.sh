@@ -50,5 +50,5 @@ for entry in "${PROGRAMS[@]}"; do
     cat "$log" >&2
     exit 1
   fi
-  echo "PASS: $pkg ($ARCH) — 0 stack-frame warnings"
+  echo "PASS: $pkg ($ARCH) (0 stack-frame warnings)"
 done

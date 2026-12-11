@@ -1,53 +1,55 @@
-# Security and trust boundaries
+# Security
 
-Pinocchio gives you direct control over Solana account slices and zero macro overhead. That speed comes with a rule: every check Anchor hides in proc macros must be explicit.
+Pinocchio does not run Anchor's account checks for you. If a handler skips a signer check, a PDA check, or a duplicate-account check, Solana will run the instruction anyway.
 
-This repository splits safety into two clean layers: checks Blubber runs automatically on every open, edit, and close, and checks each handler runs explicitly through [`crates/pinocchio-guard`](crates/pinocchio-guard/src/lib.rs).
+These examples split safety into two layers: checks Blubber runs on every account open, edit and close, and checks each handler runs through [`crates/pinocchio-guard`](crates/pinocchio-guard/src/lib.rs).
 
-## What Blubber enforces automatically
+## Checks Blubber runs
 
-Every `T::with_read*`, `T::with_edit*`, `T::create_with_options`, and `T::with_close` call checks:
+Every call to `with_read*`, `with_edit*`, `create_with_options` and `with_close` checks:
 
-- Account ownership (`WrongOwner`), non-executable flag (`Unauthorized`), non-zero lamports (`Closed`, blocking same-transaction zero-lamport revival), writability (`NotWritable`), and exclusive borrows (`BorrowConflict`).
-- Layout-bound 8-byte SHA-256 discriminator and account header lengths before any resize (`Discriminator`, `Truncated`, `UsedLength`, `AlreadyInitialized`).
-- Live rent-exemption minimums, 10,240-byte single-transaction growth limits, 10 MiB storage cap, System Program identity + executable flag, and non-aliasing among `(state, payer, refund, system_program)`.
-- Pre-funded PDA creation via `CreateAccountAllowPrefund`, neutralising 1-lamport dust front-running automatically.
-- Header scrubbing (`[..12].fill(0)`), lamport drain with checked addition, owner transfer to System Program, and zero data length on `with_close`.
-- Zero `unsafe` across `blubber`, `blubber-core`, `blubber-derive`, `pinocchio-guard`, and every example program (`#![forbid(unsafe_code)]`).
+- **Account state:** the account is owned by this program, is not executable, has non-zero lamports (blocking same-transaction revival of closed accounts), is writable for edits, and has no conflicting runtime borrow.
+- **Account header:** the 8-byte discriminator and used byte length match the Rust schema before any resize happens.
+- **Creation and growth:** the account meets rent exemption, stays within Solana's 10,240-byte single-transaction growth limit and 10 MiB max size, uses the real executable System Program, and does not alias the state account with the payer, refund recipient, or System Program.
+- **Pre-funded PDAs:** `create_with_options` handles accounts that already hold lamports, so sending 1 lamport to a PDA before creation cannot block initialisation.
+- **Closing:** `with_close` zeroes the 12-byte header, moves all lamports with checked addition, assigns the account back to the System Program, and shrinks data length to zero.
+- **Memory safety:** `blubber`, `blubber-core`, `blubber-derive`, `pinocchio-guard` and every example program forbid `unsafe` (`#![forbid(unsafe_code)]`).
 
-## What handlers enforce explicitly via `pinocchio-guard`
+## Checks each handler runs
 
-- **Signers and stored authorities:** `require_signer` + `require_authority` (including authorising close and refund destinations).
-- **Canonical PDA derivation:** `require_canonical_pda` (`#[inline(never)]`, `find_program_address`) on creation, storing the canonical bump in the account's fixed prefix; `require_pda_address_with_bump` on every subsequent edit or close.
-- **Domain account anti-aliasing:** `require_distinct` across domain roles (`vault_ata != beneficiary_ata`, `curve != fee_vault`, `state != authority`).
-- **CPI program verification:** `require_program` checks exact program address and `executable()` before any SPL Token, ATA, or System CPI.
-- **SPL Token validation:** `require_spl_token_account` checks owner is SPL Token, account is initialised and not frozen, mint matches, and authority matches.
-- **Pre-created ATA griefing resistance:** `02-allowlist-vault` uses `CreateIdempotent` for the vault's Associated Token Account so an attacker cannot brick initialisation by creating the ATA first.
-- **Exact instruction decoding:** cursor helpers (`take_*`, `take_str`, `require_eof`) reject truncated inputs, invalid UTF-8, invalid booleans, and trailing garbage bytes.
-- **Fallible field reads and post-CPI checks:** handlers use `try_*` getters instead of panicking getters and call `with_read_checked` after external CPIs.
+Each instruction handler uses `pinocchio-guard` for application rules Blubber cannot infer on its own:
 
-## Exploit classes tested in Mollusk
+- **Signers and authorities:** `require_signer` checks that an account signed the transaction, and `require_authority` matches that signer against the stored authority. Close handlers check both the signer and the rent refund destination.
+- **PDAs:** creation handlers derive the canonical bump with `require_canonical_pda` (`find_program_address`) and store it in the account. Later instructions verify the address cheaply with `require_pda_address_with_bump` using the stored bump.
+- **Duplicate accounts:** `require_distinct` rejects passing the same account in two roles, such as source and destination token accounts or curve and fee vault.
+- **CPI targets:** `require_program` checks both the address and executable flag before calling SPL Token, the Associated Token Account program, or the System Program.
+- **SPL Token accounts:** `require_spl_token_account` checks that the account is owned by SPL Token, is initialised, is not frozen, holds the expected mint, and has the expected owner.
+- **Pre-created token accounts:** `02-allowlist-vault` creates the vault's Associated Token Account with `CreateIdempotent`, so pre-creating that token account cannot block vault setup.
+- **Exact instruction parsing:** cursor helpers (`take_*`, `take_str`, `require_eof`) reject short payloads, invalid booleans, invalid UTF-8, and trailing bytes.
+- **Fallible reads and post-CPI checks:** handlers use `try_*` field getters instead of panicking getters, and call `with_read_checked` after external CPIs.
 
-Every example's `tests/mollusk.rs` includes a `mod exploits` suite asserting both the exact expected `ProgramError` and atomic rollback (`resulting_accounts == input_accounts`, zero inner CPIs on preflight rejection):
+## Attacks covered by the tests
 
-- Missing required signer and wrong authority signer
-- Wrong account owner and corrupted / cross-type discriminator (type cosplay)
-- Re-initialisation of existing accounts and non-canonical PDA bumps
-- 1-lamport dust pre-funded PDA and pre-created ATA griefing (must succeed cleanly)
-- Duplicate / aliased accounts across roles
-- Zero-lamport closed account revival and unauthorised close destination
-- Spoofed System Program and SPL Token Program IDs
-- Wrong mint, frozen token account, over-claim, expired quota, paused state, slippage exceeded, premature graduation
-- Trailing garbage instruction bytes, rent shortfall, and 4,096-byte SBF stack-frame hygiene (`scripts/sbf-stack-check.sh`)
+Every example's `tests/mollusk.rs` has an `exploits` module that checks both the exact `ProgramError` and that failed instructions leave every account untouched:
 
-## Formal verification trust boundaries
+- Missing signer and wrong authority signer
+- Account owned by another program, wrong discriminator, or swapped account type
+- Re-creating an already initialised account and using a non-canonical PDA bump
+- Sending 1 lamport to a PDA before creation and pre-creating the vault ATA before setup (both must succeed)
+- Passing the same account twice in different roles
+- Touching a zero-lamport closed account and redirecting close rent to an attacker
+- Passing a fake System Program or fake SPL Token Program
+- Wrong token mint, frozen token account, claiming above quota, claiming after expiry, acting while paused, breaking slippage limits, and graduating early
+- Trailing bytes in instruction data, underfunded rent, and SBF stack frames over 4,096 bytes (`scripts/sbf-stack-check.sh`)
 
-| Layer | Mechanism | What is proved or checked |
+## What Verus checks (and does not check)
+
+| Layer | Tool | What it checks |
 | --- | --- | --- |
-| Byte-moving storage core (`blubber-core`) | Verus (`--no-cheating`) + Kani + Miri + fuzzing | Layout integrity, bounds, UTF-8, sorted maps, no UB (see [`ASSURANCE.md`](https://github.com/moshthepitt/blubber/blob/main/ASSURANCE.md)) |
-| `02-allowlist-vault/src/logic.rs` accounting | Verus (`--no-cheating`, directly on compiled Rust) | `total_claimed <= total_allocated`, `claimed <= max_amount`, exact outstanding conservation across upsert/claim/revoke, close safety, overflow-freedom across all `u64` inputs |
-| `01-todo-notes` & `03-launchpad` pure logic | `proptest` stateful property tests | Monotonic IDs, headroom sufficiency, constant-product `k_after >= k_before` |
-| Rust <-> TypeScript wire parity | `blubber-codegen --check` + `assert_ts_contract` + `.assertContract()` | Exact discriminator and minimum account length agreement between `rustc` and `ts/schema.ts` |
-| Pinocchio entrypoint, PDA derivation, CPIs, rent, Solana runtime | Mollusk exploit suites + live `@solana/kit-plugin-litesvm` E2E | Explicitly outside Verus; verified end-to-end against compiled SBF `.so` binaries |
+| Blubber storage core (`blubber-core`) | Verus (`--no-cheating`), Kani, Miri, fuzzing | Byte layout, bounds, UTF-8, sorted maps and no UB (see [`ASSURANCE.md`](https://github.com/moshthepitt/blubber/blob/main/ASSURANCE.md)) |
+| `02-allowlist-vault/src/logic.rs` | Verus (`--no-cheating`) | `total_claimed <= total_allocated`, `claimed <= max_amount`, exact totals across upsert, claim and revoke, close safety, and no `u64` overflow |
+| `01-todo-notes` and `03-launchpad` math | `proptest` | Next task ID overflow, headroom sizing, and `virtual_sol * virtual_tokens` never shrinking on buys |
+| Rust and TypeScript schema match | `xtask codegen --check`, `assert_ts_contract`, `.assertContract()` | Exact discriminator and minimum account length match between `rustc` and `ts/schema.ts` |
+| Entrypoints, PDAs, CPIs, rent and runtime | Mollusk and `@solana/kit-plugin-litesvm` | Outside Verus; tested against the compiled `.so` binaries |
 
-We verify `02-allowlist-vault/src/logic.rs` directly in Verus rather than maintaining a separate hand-translated Lean 4 model, so the verified source is the exact Rust compiled into the SBF binary.
+Verus checks `02-allowlist-vault/src/logic.rs` directly instead of a separate proof file, so the code being proved is the exact Rust compiled into the SBF binary.

@@ -32,9 +32,9 @@ export const QuotaEntrySchema = b.fixedStruct({
 export type QuotaEntry = Infer<typeof QuotaEntrySchema>;
 export type QuotaEntryInput = InferInput<typeof QuotaEntrySchema>;
 
-/** On-chain compliance & quota vault PDA (`seeds = [b"vault", authority, mint]`). */
+/** Allowlist and claim vault PDA (`seeds = [b"vault", authority, mint]`). */
 export const VaultConfig = b.account('account:VaultConfig', {
-  /** Admin signer authorised to manage quotas, pause, and close the vault. */
+  /** Admin signer allowed to manage quotas, pause and close the vault. */
   authority: b.address(),
   /** SPL Token mint held in the vault's Associated Token Account. */
   mint: b.address(),
@@ -42,13 +42,13 @@ export const VaultConfig = b.account('account:VaultConfig', {
   bump: b.u8(),
   /** Canonical PDA bump for the System-owned rent payer (`[b"rent_payer", vault]`). */
   rent_payer_bump: b.u8(),
-  /** Emergency circuit-breaker flag (queryable via fixed-prefix `memcmp` `where:`). */
+  /** Pause switch (usable in RPC `memcmp` filters via `where:`). */
   paused: b.bool(),
-  /** Sum of `max_amount` across active quotas plus historical claimed totals. */
+  /** Sum of `max_amount` across active quotas plus historical claimed amounts. */
   total_allocated: b.u64(),
   /** Cumulative tokens claimed across all beneficiaries. */
   total_claimed: b.u64(),
-  /** Sorted map of allowlisted beneficiaries to their fixed-width quota entries. */
+  /** Sorted map of allowlisted beneficiaries to their quota entries. */
   quotas: b.map(b.address(), QuotaEntrySchema),
 }).assertContract({
   discriminatorHex: '6792a7184ed4e8b0',

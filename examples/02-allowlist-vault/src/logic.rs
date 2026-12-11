@@ -1,14 +1,13 @@
-//! Verus-verified pure `#![no_std]` accounting core for `02-allowlist-vault`.
+//! Pure `#![no_std]` accounting functions for `02-allowlist-vault`.
 //!
-//! These exact executable Rust functions are BOTH compiled into the SBF `.so`
-//! binary AND verified directly by Verus (`--no-cheating`), eliminating any
-//! hand-translation gap between proof and on-chain code.
+//! These exact Rust functions both compile into the SBF `.so` binary and are
+//! checked directly by Verus (`--no-cheating`), with no separate proof model.
 
 use vstd::prelude::*;
 
 verus! {
 
-/// Structured accounting errors returned by pure state transitions.
+/// Errors returned by the vault accounting rules.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AccountingError {
     /// Vault is paused by its authority.
@@ -25,14 +24,14 @@ pub enum AccountingError {
     Overflow,
 }
 
-/// Vault-wide conservation counters.
+/// Vault-wide allocation and claim totals.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct VaultTotals {
     pub total_allocated: u64,
     pub total_claimed: u64,
 }
 
-/// Pure representation of one beneficiary's quota state.
+/// Pure copy of one beneficiary's quota entry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct QuotaState {
     pub max_amount: u64,
@@ -41,7 +40,7 @@ pub struct QuotaState {
     pub expires_at: i64,
 }
 
-/// Global vault invariant: claimed tokens never exceed allocated commitments.
+/// Vault invariant: claimed tokens never exceed allocated totals.
 pub open spec fn vault_inv(t: VaultTotals) -> bool {
     t.total_claimed <= t.total_allocated
 }
@@ -56,7 +55,7 @@ pub open spec fn quota_remaining(q: QuotaState) -> int {
     q.max_amount - q.claimed
 }
 
-/// Total unclaimed obligation outstanding across the vault.
+/// Total unclaimed tokens still owed across the vault.
 pub open spec fn vault_outstanding(t: VaultTotals) -> int {
     t.total_allocated - t.total_claimed
 }
@@ -249,8 +248,8 @@ pub fn plan_revoke_quota(
     })
 }
 
-/// Safe close predicate: vault may close only when no active quotas remain,
-/// no unclaimed obligations are outstanding, and the SPL Token vault is empty.
+/// Vault can close only when no active quotas remain, no unclaimed allowance
+/// is left, and the SPL Token vault balance is zero.
 pub fn can_close_vault(
     totals: VaultTotals,
     active_entries: u32,
@@ -268,9 +267,9 @@ pub fn can_close_vault(
         && totals.total_allocated == totals.total_claimed
 }
 
-/// Conservation proof over a full lifecycle step: starting from a balanced vault,
-/// allocating `cap`, claiming `amt <= cap`, and revoking the remaining quota leaves
-/// `vault_outstanding == 0` with `total_claimed == amt`.
+/// Full-step check: starting from an empty vault, allocating `cap`, claiming
+/// `amt <= cap`, and revoking the rest leaves zero outstanding allowance and
+/// `total_claimed == amt`.
 pub proof fn lemma_lifecycle_conservation(cap: u64, amt: u64)
     requires
         amt <= cap,

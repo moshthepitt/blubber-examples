@@ -1,15 +1,13 @@
-//! Minimal, zero-macro, `#![no_std]` security guard and instruction cursor
-//! helpers for Pinocchio + Blubber programs.
+//! Small, zero-macro `#![no_std]` security checks and instruction readers
+//! for Pinocchio + Blubber programs.
 //!
-//! Blubber automatically enforces account ownership, non-executable state,
-//! zero-lamport closed guards, writability, borrow exclusion, layout-bound
-//! 8-byte discriminators, rent exemption, and safe closing. This crate covers
-//! the remaining application-level checks that raw Pinocchio leaves explicit:
-//! signers, stored authorities, canonical PDA derivation, account aliasing,
-//! CPI target program IDs, SPL Token account validation, and exact instruction
-//! decoding (rejecting both truncated and trailing-garbage payloads).
+//! Blubber checks account ownership, non-executable state, non-zero lamports,
+//! writability, borrow safety, discriminators, rent exemption and safe closing
+//! on every open, edit and close. This crate covers the checks Pinocchio leaves
+//! to your handler: signers, stored authorities, PDAs, duplicate accounts,
+//! CPI program IDs, SPL Token accounts, and exact instruction parsing.
 //!
-//! To copy any example standalone into another repo, copy this file as `src/guard.rs`.
+//! To copy one example into its own repo, copy this file as `src/guard.rs`.
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -40,7 +38,7 @@ pub fn require_writable(account: &AccountView) -> Result<(), ProgramError> {
     Ok(())
 }
 
-/// Reject duplicate/aliased accounts passed in two distinct handler roles
+/// Reject passing the same account in two distinct roles
 /// (for example `from == to`, `vault == destination`, or `state == authority`).
 #[inline(always)]
 pub fn require_distinct(a: &AccountView, b: &AccountView) -> Result<(), ProgramError> {
@@ -50,7 +48,7 @@ pub fn require_distinct(a: &AccountView, b: &AccountView) -> Result<(), ProgramE
     Ok(())
 }
 
-/// Verify that `account` is the expected executable CPI target program.
+/// Check that `account` is the expected executable CPI target program.
 #[inline(always)]
 pub fn require_program(account: &AccountView, expected: &Address) -> Result<(), ProgramError> {
     if !address_eq(account.address(), expected) || !account.executable() {
@@ -59,7 +57,7 @@ pub fn require_program(account: &AccountView, expected: &Address) -> Result<(), 
     Ok(())
 }
 
-/// Verify that a stored authority address matches a verified signer address.
+/// Check that a stored authority matches a verified signer address.
 #[inline(always)]
 pub fn require_authority(stored: Address, signer: &Address) -> Result<(), ProgramError> {
     if !address_eq(&stored, signer) {
@@ -68,9 +66,9 @@ pub fn require_authority(stored: Address, signer: &Address) -> Result<(), Progra
     Ok(())
 }
 
-/// Creation-path PDA check: derives the canonical bump via `find_program_address`
-/// and verifies `account` matches it. Marked `#[inline(never)]` to keep
-/// `find_program_address` stack usage out of dispatch frames on SBF.
+/// Derive the canonical PDA bump on account creation and check that `account`
+/// matches it. Marked `#[inline(never)]` so `find_program_address` stays out
+/// of the caller's SBF stack frame.
 #[inline(never)]
 pub fn require_canonical_pda(
     account: &AccountView,
@@ -84,9 +82,9 @@ pub fn require_canonical_pda(
     Ok(bump)
 }
 
-/// Hot-path PDA check comparing an already-copied address against the stored
-/// canonical bump (usable inside Blubber `with_edit*` / `with_close` closures
-/// where the `&mut AccountView` is borrowed by Blubber).
+/// Check an already-copied address against `seeds_with_bump` using the stored
+/// bump. Use this inside `with_edit*` or `with_close` closures where Blubber
+/// holds the mutable borrow on `AccountView`.
 #[inline(always)]
 pub fn require_pda_address_with_bump(
     actual: &Address,
@@ -101,7 +99,7 @@ pub fn require_pda_address_with_bump(
     Ok(())
 }
 
-/// Hot-path PDA check for subsequent instructions using the stored canonical bump.
+/// Check a PDA account on later instructions using its stored bump.
 #[inline(always)]
 pub fn require_pda_with_bump(
     account: &AccountView,
@@ -196,8 +194,8 @@ pub fn take_str(input: &[u8], max_bytes: usize) -> Result<(&str, &[u8]), Program
     Ok((s, tail))
 }
 
-/// Validate an SPL Token account's program owner, initialization state, mint,
-/// owner, and non-frozen status (when compiled with the `spl-token` feature).
+/// Check an SPL Token account's program owner, initialisation state, mint,
+/// owner and non-frozen status (enabled by the `spl-token` feature).
 #[cfg(feature = "spl-token")]
 #[inline(never)]
 pub fn require_spl_token_account(

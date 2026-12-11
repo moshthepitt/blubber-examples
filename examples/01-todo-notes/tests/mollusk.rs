@@ -319,7 +319,7 @@ mod exploits {
     fn defeats_prefunded_dust_pda_griefing() {
         let mollusk = mollusk_for(&PROGRAM, "blubber_example_todo_notes");
         let (board_key, _) = board_pda(&OWNER);
-        // Attacker front-runs by transferring 1 lamport to the PDA before initialization.
+        // Attacker transfers 1 lamport to the PDA before creation.
         let accounts = vec![
             (board_key, system_account(1)),
             (OWNER, system_account(1_000_000)),
@@ -383,7 +383,7 @@ mod exploits {
     fn rejects_wrong_owner_discriminator_reinit_and_zero_lamport_revival() {
         let (mollusk, board_key, accounts) = setup_initialized_board();
 
-        // Re-initialization of existing board.
+        // Re-creating an existing board.
         assert_rejected_atomically(
             &mollusk,
             &ix_create(board_key, OWNER, PAYER, SYSTEM, "reinit"),
@@ -403,7 +403,7 @@ mod exploits {
             0,
         );
 
-        // Corrupted discriminator (type cosplay).
+        // Corrupted discriminator (wrong account type).
         let mut bad_disc = accounts.clone();
         bad_disc[0].1.data[0] ^= 0xff;
         assert_rejected_atomically(

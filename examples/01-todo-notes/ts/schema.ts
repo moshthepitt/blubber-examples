@@ -21,8 +21,8 @@ import {
 } from 'blubber-client/kit';
 
 /**
- * Fixed-width padded status enum (every variant occupies the same byte slot
- * on-chain, with inactive trailing bytes guaranteed zeroed).
+ * Fixed-size status enum. Every variant uses the same byte width, with unused
+ * padding bytes kept zeroed.
  */
 export const TaskStatusSchema = b.fixedEnum([
   /** Active task awaiting completion. */
@@ -40,35 +40,35 @@ export const TaskStatusSchema = b.fixedEnum([
 export type TaskStatus = Infer<typeof TaskStatusSchema>;
 export type TaskStatusInput = InferInput<typeof TaskStatusSchema>;
 
-/** One variable-width task stored inside `Board.tasks`. */
+/** One task stored inside `Board.tasks`. */
 export const TaskSchema = b.struct({
-  /** Monotonic per-board task identifier. */
+  /** Task number assigned sequentially per board. */
   id: b.u32(),
-  /** Fixed-width optional Unix deadline (always 9 bytes, zeroed when `None`). */
+  /** Optional Unix deadline stored in a fixed 9-byte slot (zeroed when `None`). */
   due_at: b.fixedOption(b.i64()),
-  /** Current lifecycle state. */
+  /** Current status. */
   status: TaskStatusSchema,
-  /** Variable-width UTF-8 task body edited in place without `#[max_len]`. */
+  /** UTF-8 task text edited in place with no fixed max length. */
   body: b.str(),
-  /** Variable-width optional tag (1 byte when `None`). */
+  /** Optional UTF-8 tag (takes 1 byte when `None`). */
   tag: b.option(b.str()),
 });
 export type Task = Infer<typeof TaskSchema>;
 export type TaskInput = InferInput<typeof TaskSchema>;
 
-/** Per-owner on-chain task board PDA (`seeds = [b"board", owner]`). */
+/** Per-owner task board PDA (`seeds = [b"board", owner]`). */
 export const Board = b.account('account:Board', {
-  /** Signer authorised to mutate and close this board. */
+  /** Signer allowed to edit and close this board. */
   owner: b.address(),
-  /** Canonical PDA bump stored on creation for cheap verification on edits. */
+  /** Canonical PDA bump saved on creation for cheap checks on later edits. */
   bump: b.u8(),
-  /** Fixed-prefix filter flag for RPC `memcmp` queries (`where: { archived: false }`). */
+  /** Fixed field usable in RPC `memcmp` filters (`where: { archived: false }`). */
   archived: b.bool(),
-  /** Next task ID to allocate. */
+  /** Next task ID to assign. */
   next_id: b.u32(),
-  /** Board title stored in the growable tail. */
+  /** Board title. */
   title: b.str(),
-  /** Growable list of variable-width tasks. */
+  /** Growable list of tasks. */
   tasks: b.list(TaskSchema),
 }).assertContract({
   discriminatorHex: '359988b935b523f3',

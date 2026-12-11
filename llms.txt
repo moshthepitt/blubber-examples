@@ -1,26 +1,41 @@
 # blubber-examples
 
-> Pinocchio + Blubber Solana program examples with `#![forbid(unsafe_code)]`, `blubber-codegen`, `@solana/kit`, Mollusk exploit suites, LiteSVM E2E, and Verus-verified accounting.
+> Solana program examples built with Pinocchio (`0.12`), `blubber` (`0.3`), `blubber-codegen` (`0.3.1`) and `blubber-client` (`0.3.1`) on `@solana/kit`.
 
-## Key files
+## Repo map
 
-- `README.md`: Overview, example table, and all verification commands.
-- `SECURITY.md`: Exact split between Blubber automatic checks, `pinocchio-guard` checks, Mollusk exploit classes, and Verus trust boundaries.
-- `crates/pinocchio-guard/src/lib.rs`: Shared `#![no_std]` `#![forbid(unsafe_code)]` Pinocchio security guard and exact-payload cursor helpers.
-- `xtask/src/main.rs`: Deterministic `blubber-codegen --kit` runner (`cargo run -p xtask -- codegen [--check]`).
-- `scripts/sbf-stack-check.sh`: Fresh SBF build + 4,096-byte stack-frame overflow gate.
+- `README.md`: example overview and commands to run every check.
+- `SECURITY.md`: split between Blubber's checks, `pinocchio-guard`, Mollusk exploit tests, and Verus.
+- `crates/pinocchio-guard/src/lib.rs`: `#![no_std]` `#![forbid(unsafe_code)]` checks for signers, authorities, PDAs, duplicate accounts, CPI targets, SPL Token accounts, and exact payload parsing.
+- `crates/test-support/src/lib.rs`: host-only Mollusk test helpers.
+- `xtask/src/main.rs`: generates and checks `ts/schema.ts` via `cargo run -p xtask -- codegen [--check]`.
+- `scripts/sbf-stack-check.sh`: compiles all three programs for SBF (`v3` or `v0`) and fails on any 4,096-byte stack-frame warning.
 
 ## Examples
 
-- `examples/01-todo-notes`: Day-1 Anchor-parity starter (`Board`, `Task`, padded `TaskStatus`, `List<Task>`, `Str`, `Option<Str>`, `FixedOption<i64>`, `try_retain`, `shrink_to_fit` + `with_refund`, `with_close`, `where:` RPC filters).
-- `examples/02-allowlist-vault`: SPL Token compliance vault (`VaultConfig`, `Map<Address, QuotaEntry>`, `CreateOptions::with_reserve`, `PdaPayer`, `EnsureSpare`, `CreateIdempotent` ATA griefing defence, SPL Token CPI, Verus-verified `src/logic.rs`).
-- `examples/03-launchpad`: Pump.fun-style bonding curve launchpad (`GlobalConfig` + `Curve`, fixed-prefix `dataSlice` RPC streaming, 0-heap lazy swaps, variable `GraduationTarget` enum, `AccountsRegistry`, compiled Rust indexer in `examples/03-launchpad/indexer`).
+- `examples/01-todo-notes`: per-owner task board (`Board`, `Task`, padded `TaskStatus`, `List<Task>`, `Str`, `Option<Str>`, `FixedOption<i64>`, `try_retain`, `shrink_to_fit` + `with_refund`, `with_close`, `where:` RPC filters).
+- `examples/02-allowlist-vault`: SPL Token quota vault (`VaultConfig`, `Map<Address, QuotaEntry>`, `CreateOptions::with_reserve`, `PdaPayer`, `Headroom::EnsureSpare`, `CreateIdempotent`, SPL Token CPI, Verus-verified `src/logic.rs`).
+- `examples/03-launchpad`: bonding-curve launchpad (`GlobalConfig` + `Curve`, `dataSlice` prefix streaming, `List<Str>`, `List<FeeShare>`, `Map<Address, u64>`, variable `GraduationTarget` enum, `AccountsRegistry`, and Rust indexer in `examples/03-launchpad/indexer`).
 
-## Rules for agents editing this repo
+## Rules for agents
 
-1. Import Pinocchio types (`AccountView`, `Address`, `ProgramError`, `ProgramResult`) strictly from `blubber::pinocchio_sdk`; never mix a second `pinocchio` version.
-2. Keep every crate `#![forbid(unsafe_code)]` and every SBF program `no_allocator!()`.
-3. Put all `#[blubber::schema]` and `#[derive(blubber::Fixed)]` types in `src/state.rs` so `cargo run -p xtask -- codegen` updates `ts/schema.ts` cleanly.
-4. Always run `cargo run -p xtask -- codegen --check` and keep `blubber_codegen::assert_ts_contract` passing in `tests/contract.rs`.
-5. Never skip `require_eof(rest)?` when parsing instruction payloads and never use panicking Blubber field getters in SBF handlers (use `try_*`).
-6. Factor heavy instruction handlers into `#[inline(never)]` functions and verify with `bash scripts/sbf-stack-check.sh v3`.
+1. Import `AccountView`, `Address`, `ProgramError` and `ProgramResult` from `blubber::pinocchio_sdk`. Never add a separate `pinocchio` dependency.
+2. Keep `#![forbid(unsafe_code)]` in every crate and `no_allocator!()` in every SBF program.
+3. Put all `#[blubber::schema]` and `#[derive(blubber::Fixed)]` types in `src/state.rs`. After editing `src/state.rs`, run `cargo run -p xtask -- codegen` and check `cargo test --workspace --locked` (`assert_ts_contract`).
+4. Always finish instruction payload parsing with `require_eof(rest)?`, and use fallible `try_*` field getters in SBF handlers instead of panicking getters.
+5. Include the bump byte as the last slice when passing PDA seeds to `.with_pda_seeds(...)` or `PdaPayer`.
+6. Call `shrink_to_fit()` inside the edit closure whenever you expect `.with_refund(...)` to return rent lamports.
+7. Mark non-trivial instruction handlers `#[inline(never)]` and run `bash scripts/sbf-stack-check.sh v3` to catch 4,096-byte SBF stack overflows.
+8. After editing `examples/02-allowlist-vault/src/logic.rs`, re-run `verus --crate-type=lib --no-cheating examples/02-allowlist-vault/src/logic.rs`.
+
+## Verify commands
+
+```bash
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets --features sbf-tests --locked -- -D warnings
+cargo run -p xtask -- codegen --check
+bash scripts/sbf-stack-check.sh v3
+SBF_OUT_DIR=target/sbf-out cargo test --workspace --features sbf-tests --locked
+REQUIRE_SBF=1 npm test
+verus --crate-type=lib --no-cheating examples/02-allowlist-vault/src/logic.rs
+```

@@ -1,11 +1,11 @@
-//! Blubber account and nested type schemas for the on-chain task board.
+//! Account and nested schemas for the on-chain task board.
 //!
-//! `blubber-codegen` parses this file directly to generate `ts/schema.ts`.
+//! `blubber-codegen` reads this file directly to generate `ts/schema.ts`.
 
 use blubber::{Address, FixedOption, List, Str};
 
-/// Fixed-width padded status enum (every variant occupies the same byte slot
-/// on-chain, with inactive trailing bytes guaranteed zeroed).
+/// Fixed-size status enum. Every variant uses the same byte width, with unused
+/// padding bytes kept zeroed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, blubber::Fixed)]
 #[repr(u8)]
 #[blubber(padded)]
@@ -21,34 +21,34 @@ pub enum TaskStatus {
     Done { completed_at: i64 } = 2,
 }
 
-/// One variable-width task stored inside `Board.tasks`.
+/// One task stored inside `Board.tasks`.
 #[blubber::schema]
 pub struct Task {
-    /// Monotonic per-board task identifier.
+    /// Task number assigned sequentially per board.
     pub id: u32,
-    /// Fixed-width optional Unix deadline (always 9 bytes, zeroed when `None`).
+    /// Optional Unix deadline stored in a fixed 9-byte slot (zeroed when `None`).
     pub due_at: FixedOption<i64>,
-    /// Current lifecycle state.
+    /// Current status.
     pub status: TaskStatus,
-    /// Variable-width UTF-8 task body edited in place without `#[max_len]`.
+    /// UTF-8 task text edited in place with no fixed max length.
     pub body: Str,
-    /// Variable-width optional tag (1 byte when `None`).
+    /// Optional UTF-8 tag (takes 1 byte when `None`).
     pub tag: Option<Str>,
 }
 
-/// Per-owner on-chain task board PDA (`seeds = [b"board", owner]`).
+/// Per-owner task board PDA (`seeds = [b"board", owner]`).
 #[blubber::schema(account)]
 pub struct Board {
-    /// Signer authorised to mutate and close this board.
+    /// Signer allowed to edit and close this board.
     pub owner: Address,
-    /// Canonical PDA bump stored on creation for cheap verification on edits.
+    /// Canonical PDA bump saved on creation for cheap checks on later edits.
     pub bump: u8,
-    /// Fixed-prefix filter flag for RPC `memcmp` queries (`where: { archived: false }`).
+    /// Fixed field usable in RPC `memcmp` filters (`where: { archived: false }`).
     pub archived: bool,
-    /// Next task ID to allocate.
+    /// Next task ID to assign.
     pub next_id: u32,
-    /// Board title stored in the growable tail.
+    /// Board title.
     pub title: Str,
-    /// Growable list of variable-width tasks.
+    /// Growable list of tasks.
     pub tasks: List<Task>,
 }

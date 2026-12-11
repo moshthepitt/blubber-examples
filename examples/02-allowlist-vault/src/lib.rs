@@ -1,11 +1,11 @@
-//! RWA / compliance allowlist quota vault built on Pinocchio + Blubber + SPL Token.
+//! SPL Token allowlist and claim vault built with Pinocchio and Blubber.
 //!
-//! Highlights:
-//! - `Map<Address, QuotaEntry>` with O(log n) binary-search lookups inside one account
-//! - `CreateOptions::with_reserve` + `Funding::TopUpSigned(&PdaPayer)` + `EnsureSpare`
-//! - Pre-created ATA griefing defense (`CreateIdempotent`, closing QuickNode #234)
-//! - Checks-effects-interactions SPL Token CPI + post-CPI `with_read_checked`
-//! - Verus-verified accounting core in `src/logic.rs` compiled straight into the `.so`
+//! Shows:
+//! - Storing all per-user quotas in one sorted `Map<Address, QuotaEntry>`
+//! - Reserving spare bytes on creation (`with_reserve`) and paying growth from a PDA (`PdaPayer` + `EnsureSpare`)
+//! - Creating the vault ATA with `CreateIdempotent` so pre-creating it cannot block setup
+//! - Updating state before the SPL Token CPI, then checking the account with `with_read_checked`
+//! - Verifying the compiled accounting functions in `src/logic.rs` directly with Verus
 
 #![cfg_attr(target_os = "solana", no_std)]
 #![forbid(unsafe_code)]
@@ -106,14 +106,14 @@ fn from_quota_state(q: QuotaState) -> QuotaEntry {
     }
 }
 
-/// Entrypoint dispatching 7 opcodes:
-/// - `0`: `InitVault` (creates `VaultConfig` PDA + idempotent vault SPL Token ATA)
-/// - `1`: `UpsertQuota { beneficiary, max_amount, expires_at }` (PDA rent payer + `EnsureSpare`)
-/// - `2`: `Claim { amount }` (beneficiary signs, updates Blubber state, SPL Token CPI, post-CPI check)
-/// - `3`: `RevokeQuota { beneficiary }` (removes entry, shrinks, refunds rent to rent_payer PDA)
-/// - `4`: `PurgeExpired` (sweeps expired quotas via `try_retain`, shrinks, refunds rent)
-/// - `5`: `SetPaused { paused }` (fixed-prefix-only, 0 CPIs)
-/// - `6`: `CloseVault` (verified empty via `logic::can_close_vault`, drains rent to authority)
+/// Entrypoint handling seven instructions:
+/// - `0`: `InitVault` (creates `VaultConfig` PDA and idempotent vault SPL Token ATA)
+/// - `1`: `UpsertQuota { beneficiary, max_amount, expires_at }` (grows map using PDA rent payer)
+/// - `2`: `Claim { amount }` (beneficiary signs, updates accounting, transfers SPL tokens, re-checks account)
+/// - `3`: `RevokeQuota { beneficiary }` (removes entry, shrinks and refunds rent to rent payer PDA)
+/// - `4`: `PurgeExpired` (removes expired quotas with `try_retain`, shrinks and refunds rent)
+/// - `5`: `SetPaused { paused }` (flips pause flag with no resize or CPI)
+/// - `6`: `CloseVault` (requires zero quotas and zero tokens, returns rent to authority)
 pub fn process_instruction(
     program_id: &Address,
     accounts: &mut [AccountView],
@@ -198,7 +198,7 @@ fn ix_init_vault(
         },
     )?;
 
-    // Idempotent ATA creation: defeats pre-created ATA griefing attacks (QuickNode #234).
+    // Idempotent ATA creation: pre-creating this ATA cannot block vault setup.
     CreateIdempotent {
         funding_account: payer,
         account: vault_ata,
@@ -306,7 +306,7 @@ fn ix_claim(program_id: &Address, accounts: &mut [AccountView], payload: &[u8]) 
 
     let now = Clock::get()?.unix_timestamp;
 
-    // Checks-Effects: update Blubber accounting and commit BEFORE invoking SPL Token CPI.
+    // Commit updated Blubber state BEFORE calling SPL Token.
     let ((authority_addr, mint_addr, bump), _commit) = VaultConfig::with_edit_options(
         vault,
         program_id,
@@ -354,7 +354,7 @@ fn ix_claim(program_id: &Address, accounts: &mut [AccountView], payload: &[u8]) 
         return Err(ProgramError::InsufficientFunds);
     }
 
-    // Interactions: Blubber borrow is already dropped; execute signed SPL Token transfer.
+    // Blubber's account borrow is dropped now; execute the signed SPL Token transfer.
     let bump_slice = [bump];
     let seeds = [
         Seed::from(VAULT_SEED),
@@ -365,7 +365,7 @@ fn ix_claim(program_id: &Address, accounts: &mut [AccountView], payload: &[u8]) 
     let signer = Signer::from(&seeds);
     Transfer::new(vault_ata, beneficiary_ata, vault, amount).invoke_signed(&[signer])?;
 
-    // Post-CPI checked read verifies account integrity after external CPI.
+    // Re-check the account after the external CPI returns.
     VaultConfig::with_read_checked(vault, program_id, |_| Ok(()))?;
     Ok(())
 }

@@ -1,7 +1,7 @@
-//! Repo automation CLI (`cargo xtask codegen [--check]`).
+//! Codegen helper (`cargo run -p xtask -- codegen [--check]`).
 //!
-//! Uses the exact `Cargo.lock`-pinned `blubber-codegen` library so contributors
-//! and CI never drift on global binary versions.
+//! Calls the `blubber-codegen` library pinned in `Cargo.lock` so local runs
+//! and CI always produce identical TypeScript files.
 
 #![forbid(unsafe_code)]
 
