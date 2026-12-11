@@ -1,7 +1,7 @@
 //! Pure `#![no_std]` checked `u128` constant-product bonding-curve math.
 //!
 //! Every rounding step favours the bonding curve so `k = virtual_sol * virtual_tokens`
-//! never decreases across any sequence of buys or sells.
+//! never decreases across any sequence of buys.
 
 pub const BPS_DENOM: u128 = 10_000;
 pub const MAX_FEE_BPS: u16 = 2_000; // 20% hard cap

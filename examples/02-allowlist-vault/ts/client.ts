@@ -18,6 +18,23 @@ export const ATA_PROGRAM_ADDRESS = address('ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTN
 
 const enc = new TextEncoder();
 const addrEnc = getAddressEncoder();
+const U64_MAX = 0xffff_ffff_ffff_ffffn;
+const I64_MIN = -(1n << 63n);
+const I64_MAX = (1n << 63n) - 1n;
+
+function assertU64(v: bigint, name: string): bigint {
+  if (v < 0n || v > U64_MAX) {
+    throw new RangeError(`${name} out of u64 range: ${v}`);
+  }
+  return v;
+}
+
+function assertI64(v: bigint, name: string): bigint {
+  if (v < I64_MIN || v > I64_MAX) {
+    throw new RangeError(`${name} out of i64 range: ${v}`);
+  }
+  return v;
+}
 
 export async function findVaultPda(
   authority: Address,
@@ -89,10 +106,10 @@ export function upsertQuotaInstruction(params: {
   const dv = new DataView(data.buffer);
   data[0] = 1;
   data.set(addrEnc.encode(params.beneficiary), 1);
-  dv.setBigUint64(33, params.maxAmount, true);
+  dv.setBigUint64(33, assertU64(params.maxAmount, 'maxAmount'), true);
   if (params.expiresAt !== null) {
     data[41] = 1;
-    dv.setBigInt64(42, params.expiresAt, true);
+    dv.setBigInt64(42, assertI64(params.expiresAt, 'expiresAt'), true);
   } else {
     data[41] = 0;
   }
@@ -118,7 +135,7 @@ export function claimInstruction(params: {
 }): SignedInstruction {
   const data = new Uint8Array(9);
   data[0] = 2;
-  new DataView(data.buffer).setBigUint64(1, params.amount, true);
+  new DataView(data.buffer).setBigUint64(1, assertU64(params.amount, 'amount'), true);
   return {
     programAddress: params.programAddress,
     accounts: [
@@ -129,5 +146,82 @@ export function claimInstruction(params: {
       { address: TOKEN_PROGRAM_ADDRESS, role: AccountRole.READONLY },
     ],
     data,
+  };
+}
+
+export function revokeQuotaInstruction(params: {
+  programAddress: Address;
+  vault: Address;
+  authority: TransactionSigner;
+  rentPayer: Address;
+  beneficiary: Address;
+}): SignedInstruction {
+  const data = new Uint8Array(1 + 32);
+  data[0] = 3;
+  data.set(addrEnc.encode(params.beneficiary), 1);
+  return {
+    programAddress: params.programAddress,
+    accounts: [
+      { address: params.vault, role: AccountRole.WRITABLE },
+      { address: params.authority.address, role: AccountRole.READONLY_SIGNER, signer: params.authority },
+      { address: params.rentPayer, role: AccountRole.WRITABLE },
+    ],
+    data,
+  };
+}
+
+export function purgeExpiredInstruction(params: {
+  programAddress: Address;
+  vault: Address;
+  authority: TransactionSigner;
+  rentPayer: Address;
+}): SignedInstruction {
+  return {
+    programAddress: params.programAddress,
+    accounts: [
+      { address: params.vault, role: AccountRole.WRITABLE },
+      { address: params.authority.address, role: AccountRole.READONLY_SIGNER, signer: params.authority },
+      { address: params.rentPayer, role: AccountRole.WRITABLE },
+    ],
+    data: new Uint8Array([4]),
+  };
+}
+
+export function setPausedInstruction(params: {
+  programAddress: Address;
+  vault: Address;
+  authority: TransactionSigner;
+  paused: boolean;
+}): SignedInstruction {
+  return {
+    programAddress: params.programAddress,
+    accounts: [
+      { address: params.vault, role: AccountRole.WRITABLE },
+      { address: params.authority.address, role: AccountRole.READONLY_SIGNER, signer: params.authority },
+    ],
+    data: new Uint8Array([5, params.paused ? 1 : 0]),
+  };
+}
+
+export function closeVaultInstruction(params: {
+  programAddress: Address;
+  vault: Address;
+  vaultAta: Address;
+  rentPayer: Address;
+  authority: TransactionSigner;
+  destination: Address;
+}): SignedInstruction {
+  return {
+    programAddress: params.programAddress,
+    accounts: [
+      { address: params.vault, role: AccountRole.WRITABLE },
+      { address: params.vaultAta, role: AccountRole.WRITABLE },
+      { address: params.rentPayer, role: AccountRole.WRITABLE },
+      { address: params.authority.address, role: AccountRole.READONLY_SIGNER, signer: params.authority },
+      { address: params.destination, role: AccountRole.WRITABLE },
+      { address: TOKEN_PROGRAM_ADDRESS, role: AccountRole.READONLY },
+      { address: SYSTEM_PROGRAM_ADDRESS, role: AccountRole.READONLY },
+    ],
+    data: new Uint8Array([6]),
   };
 }

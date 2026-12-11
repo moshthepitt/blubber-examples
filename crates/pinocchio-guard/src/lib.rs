@@ -7,7 +7,8 @@
 //! to your handler: signers, stored authorities, PDAs, duplicate accounts,
 //! CPI program IDs, SPL Token accounts, and exact instruction parsing.
 //!
-//! To copy one example into its own repo, copy this file as `src/guard.rs`.
+//! To copy one example into its own repo, copy this file as `src/guard.rs`
+//! (drop `#![no_std]`, and for SPL Token examples remove `#[cfg(feature = "spl-token")]`).
 
 #![no_std]
 #![forbid(unsafe_code)]

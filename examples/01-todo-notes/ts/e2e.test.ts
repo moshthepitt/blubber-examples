@@ -23,6 +23,7 @@ import {
   markTaskDoneInstruction,
   pruneCompletedInstruction,
   setArchivedInstruction,
+  updateTaskInstruction,
 } from './client.ts';
 import {
   Board,
@@ -140,6 +141,24 @@ describe('01-todo-notes live LiteSVM E2E', () => {
     const fetched = await fetchBoard(client, boardPda, { programAddress: PROGRAM_ID });
     assert.equal(fetched.data.title, 'Launch Checklist');
     assert.equal(fetched.data.tasks.length, 2);
+    assert.equal(fetched.data.tasks[0]?.due_at, 1_800_000_000n);
+    assert.equal(fetched.data.tasks[0]?.tag, 'ci');
+    assert.equal(fetched.data.tasks[1]?.due_at, null);
+    assert.equal(fetched.data.tasks[1]?.tag, null);
+
+    // Reject out-of-range / NaN integers before serialization.
+    assert.throws(
+      () =>
+        updateTaskInstruction({
+          programAddress: PROGRAM_ID,
+          board: boardPda,
+          owner,
+          payer: owner,
+          index: Number.NaN,
+          status: { kind: 'open' },
+        }),
+      RangeError,
+    );
 
     const raw = client.svm.getAccount(boardPda);
     assert.equal(raw.exists, true);
@@ -164,7 +183,44 @@ describe('01-todo-notes live LiteSVM E2E', () => {
     assert.equal(prefixes.length, 1);
     assert.equal(prefixes[0]?.data.next_id, 2);
 
-    // Mark task 0 done and prune.
+    // Exercise UpdateTask with Blocked status + body edit + tag set/clear, then mark Done and prune.
+    await send(
+      updateTaskInstruction({
+        programAddress: PROGRAM_ID,
+        board: boardPda,
+        owner,
+        payer: owner,
+        index: 1,
+        status: { kind: 'blocked', reasonCode: 404, blockedBy: owner.address },
+        body: 'Publish crates and examples',
+        tag: { kind: 'set', value: 'urgent' },
+      }),
+    );
+    const afterBlocked = await fetchBoard(client, boardPda, { programAddress: PROGRAM_ID });
+    assert.deepEqual(afterBlocked.data.tasks[1]?.status, {
+      __kind: 'Blocked',
+      reason_code: 404,
+      blocked_by: owner.address,
+    });
+    assert.equal(afterBlocked.data.tasks[1]?.body, 'Publish crates and examples');
+    assert.equal(afterBlocked.data.tasks[1]?.tag, 'urgent');
+
+    await send(
+      updateTaskInstruction({
+        programAddress: PROGRAM_ID,
+        board: boardPda,
+        owner,
+        payer: owner,
+        index: 1,
+        status: { kind: 'open' },
+        tag: { kind: 'clear' },
+      }),
+    );
+    const afterClear = await fetchBoard(client, boardPda, { programAddress: PROGRAM_ID });
+    assert.deepEqual(afterClear.data.tasks[1]?.status, { __kind: 'Open' });
+    assert.equal(afterClear.data.tasks[1]?.tag, null);
+
+    // Mark task 0 done, verify decoded Done timestamp, then prune.
     await send(
       markTaskDoneInstruction({
         programAddress: PROGRAM_ID,
@@ -175,6 +231,11 @@ describe('01-todo-notes live LiteSVM E2E', () => {
         completedAt: 1_800_000_500n,
       }),
     );
+    const afterDone = await fetchBoard(client, boardPda, { programAddress: PROGRAM_ID });
+    assert.deepEqual(afterDone.data.tasks[0]?.status, {
+      __kind: 'Done',
+      completed_at: 1_800_000_500n,
+    });
     const boardBeforePrune = client.svm.getAccount(boardPda);
     assert.equal(boardBeforePrune.exists, true);
     const lenBeforePrune = boardBeforePrune.data.length;
@@ -192,7 +253,7 @@ describe('01-todo-notes live LiteSVM E2E', () => {
 
     const afterPrune = await fetchBoard(client, boardPda, { programAddress: PROGRAM_ID });
     assert.equal(afterPrune.data.tasks.length, 1);
-    assert.equal(afterPrune.data.tasks[0]?.body, 'Publish crates');
+    assert.equal(afterPrune.data.tasks[0]?.body, 'Publish crates and examples');
 
     // Archive and close cleanly.
     await send(

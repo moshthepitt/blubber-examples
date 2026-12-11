@@ -21,8 +21,11 @@ import {
   findCurvePda,
   findGlobalPda,
   findSolVaultPda,
+  graduateInstruction,
   initGlobalInstruction,
   launchCurveInstruction,
+  setPresaleCapInstruction,
+  updateMetadataInstruction,
 } from './client.ts';
 import {
   AccountsRegistry,
@@ -81,7 +84,7 @@ describe('03-launchpad live LiteSVM E2E', () => {
       ? `compiled SBF binary not found at ${SO_PATH} (run scripts/sbf-stack-check.sh)`
       : false;
 
-  it('launches curve, executes 0-heap buy, streams fixed-prefix reserves, and fetches via AccountsRegistry', { skip: skipReason }, async () => {
+  it('runs full 6-instruction launchpad lifecycle: global, curve + feeSplits, presale add/remove, buy, metadata, Raydium & CustomDex graduation, and AccountsRegistry', { skip: skipReason }, async () => {
     assert.ok(existsSync(SO_PATH), `REQUIRE_SBF=1 but missing ${SO_PATH}`);
     const client = createClient().use(litesvmConnection());
     client.svm.addProgramFromFile(PROGRAM_ID, SO_PATH);
@@ -89,16 +92,26 @@ describe('03-launchpad live LiteSVM E2E', () => {
     const admin = await generateKeyPairSigner();
     const creator = await generateKeyPairSigner();
     const buyer = await generateKeyPairSigner();
+    const attacker = await generateKeyPairSigner();
     const feeVault = await generateKeyPairSigner();
+    const pool = await generateKeyPairSigner();
     const mint = await generateKeyPairSigner();
+    const mint2 = await generateKeyPairSigner();
     client.svm.airdrop(admin.address, lamports(10_000_000_000n));
     client.svm.airdrop(creator.address, lamports(10_000_000_000n));
     client.svm.airdrop(buyer.address, lamports(10_000_000_000n));
+    client.svm.airdrop(attacker.address, lamports(5_000_000_000n));
     client.svm.airdrop(feeVault.address, lamports(1_000_000n));
 
     const globalPda = await findGlobalPda(PROGRAM_ID);
     const curvePda = await findCurvePda(mint.address, PROGRAM_ID);
     const solVaultPda = await findSolVaultPda(mint.address, PROGRAM_ID);
+    const curve2Pda = await findCurvePda(mint2.address, PROGRAM_ID);
+    const solVault2Pda = await findSolVaultPda(mint2.address, PROGRAM_ID);
+
+    const clock = client.svm.getClock();
+    clock.unixTimestamp = 1_800_000_000n;
+    client.svm.setClock(clock);
 
     const send = async (signer: TransactionSigner, ix: Instruction): Promise<void> => {
       const tx = await pipe(
@@ -124,9 +137,48 @@ describe('03-launchpad live LiteSVM E2E', () => {
         defaultFeeBps: 100,
         initialVirtualSol: 30_000_000_000n,
         initialVirtualTokens: 1_000_000_000_000n,
-        graduationSolThreshold: 85_000_000_000n,
+        graduationSolThreshold: 1_000_000_000n,
         protocolName: 'BlubberPump',
       }),
+    );
+
+    // Reject out-of-range integers before serialization.
+    assert.throws(
+      () =>
+        setPresaleCapInstruction({
+          programAddress: PROGRAM_ID,
+          curve: curvePda,
+          creator,
+          buyer: buyer.address,
+          maxSol: -1n,
+        }),
+      RangeError,
+    );
+    assert.throws(
+      () =>
+        setPresaleCapInstruction({
+          programAddress: PROGRAM_ID,
+          curve: curvePda,
+          creator,
+          buyer: buyer.address,
+          maxSol: 1n << 64n,
+        }),
+      RangeError,
+    );
+    assert.throws(
+      () =>
+        initGlobalInstruction({
+          programAddress: PROGRAM_ID,
+          global: globalPda,
+          admin,
+          feeVault: feeVault.address,
+          defaultFeeBps: 65_536,
+          initialVirtualSol: 1n,
+          initialVirtualTokens: 1n,
+          graduationSolThreshold: 1n,
+          protocolName: 'Bad',
+        }),
+      RangeError,
     );
 
     await send(
@@ -135,17 +187,84 @@ describe('03-launchpad live LiteSVM E2E', () => {
         programAddress: PROGRAM_ID,
         global: globalPda,
         curve: curvePda,
+        solVault: solVaultPda,
         mint,
         creator,
         name: 'Blubber Cat',
         symbol: 'BCAT',
         uri: 'https://example.com/bcat.json',
+        feeSplits: [
+          { recipient: creator.address, shareBps: 7_500 },
+          { recipient: feeVault.address, shareBps: 2_500 },
+        ],
+      }),
+    );
+
+    const solVaultAfterLaunch = client.svm.getAccount(solVaultPda);
+    assert.equal(solVaultAfterLaunch.exists, true);
+    const solVaultRentFloor = solVaultAfterLaunch.lamports;
+    assert.ok(solVaultRentFloor > 0n, 'launchCurve must prefund solVault to rent-exempt floor');
+
+    // Exercise SetPresaleCap: add buyer -> attacker rejected -> remove with maxSol=0 -> re-add.
+    await send(
+      creator,
+      setPresaleCapInstruction({
+        programAddress: PROGRAM_ID,
+        curve: curvePda,
+        creator,
+        buyer: buyer.address,
+        maxSol: 2_000_000_000n,
+      }),
+    );
+    await assert.rejects(
+      send(
+        attacker,
+        buyInstruction({
+          programAddress: PROGRAM_ID,
+          global: globalPda,
+          curve: curvePda,
+          solVault: solVaultPda,
+          buyer: attacker,
+          feeVault: feeVault.address,
+          solIn: 100_000_000n,
+          minTokensOut: 1n,
+        }),
+      ),
+      /custom program error: 0x3008/,
+    );
+    const curveWithPresale = client.svm.getAccount(curvePda);
+    assert.equal(curveWithPresale.exists, true);
+    await send(
+      creator,
+      setPresaleCapInstruction({
+        programAddress: PROGRAM_ID,
+        curve: curvePda,
+        creator,
+        buyer: buyer.address,
+        maxSol: 0n,
+      }),
+    );
+    const curveAfterRemove = client.svm.getAccount(curvePda);
+    assert.equal(curveAfterRemove.exists, true);
+    assert.ok(curveAfterRemove.data.length < curveWithPresale.data.length);
+    client.svm.expireBlockhash();
+    await send(
+      creator,
+      setPresaleCapInstruction({
+        programAddress: PROGRAM_ID,
+        curve: curvePda,
+        creator,
+        buyer: buyer.address,
+        maxSol: 2_000_000_000n,
       }),
     );
 
     const curveBeforeBuy = client.svm.getAccount(curvePda);
     assert.equal(curveBeforeBuy.exists, true);
+    const feeBeforeBuy = client.svm.getAccount(feeVault.address);
+    assert.equal(feeBeforeBuy.exists, true);
 
+    // First small buy (< 890,880 lamports) proves `solVault` started rent-exempt.
     await send(
       buyer,
       buyInstruction({
@@ -155,7 +274,22 @@ describe('03-launchpad live LiteSVM E2E', () => {
         solVault: solVaultPda,
         buyer,
         feeVault: feeVault.address,
-        solIn: 1_000_000_000n,
+        solIn: 500_000n,
+        minTokensOut: 1n,
+      }),
+    );
+
+    // Buy 1.05 SOL (total net > 1 SOL graduation threshold -> sets complete = true).
+    await send(
+      buyer,
+      buyInstruction({
+        programAddress: PROGRAM_ID,
+        global: globalPda,
+        curve: curvePda,
+        solVault: solVaultPda,
+        buyer,
+        feeVault: feeVault.address,
+        solIn: 1_050_000_000n,
         minTokensOut: 1n,
       }),
     );
@@ -169,26 +303,144 @@ describe('03-launchpad live LiteSVM E2E', () => {
     );
     const solVaultAfterBuy = client.svm.getAccount(solVaultPda);
     assert.equal(solVaultAfterBuy.exists, true);
-    assert.equal(solVaultAfterBuy.lamports, 990_000_000n);
+    assert.equal(solVaultAfterBuy.lamports, solVaultRentFloor + 495_000n + 1_039_500_000n);
+    const feeAfterBuy = client.svm.getAccount(feeVault.address);
+    assert.equal(feeAfterBuy.exists, true);
+    assert.equal(feeAfterBuy.lamports, feeBeforeBuy.lamports + 5_000n + 10_500_000n);
 
     // 1. Stream fixed-prefix reserves only (no metadata tail transferred).
-    const prefixes = await fetchProgramCurveFixedPrefixes(client, PROGRAM_ID, {
-      where: { complete: false },
-    });
-    assert.equal(prefixes.length, 1);
-    assert.equal(prefixes[0]?.data.real_sol_reserves, 990_000_000n);
-    assert.equal(prefixes[0]?.data.virtual_sol_reserves, 30_990_000_000n);
     const completedPrefixes = await fetchProgramCurveFixedPrefixes(client, PROGRAM_ID, {
       where: { complete: true },
     });
-    assert.equal(completedPrefixes.length, 0);
+    assert.equal(completedPrefixes.length, 1);
+    assert.equal(completedPrefixes[0]?.data.real_sol_reserves, 1_039_995_000n);
+    assert.equal(completedPrefixes[0]?.data.virtual_sol_reserves, 31_039_995_000n);
+    const activePrefixes = await fetchProgramCurveFixedPrefixes(client, PROGRAM_ID, {
+      where: { complete: false },
+    });
+    assert.equal(activePrefixes.length, 0);
 
-    // 2. Full account fetch + multi-account AccountsRegistry scan.
+    // 2. Update metadata URI (first with tag: null, then pushing 'graduated'), then graduate to CustomDex.
+    await send(
+      creator,
+      updateMetadataInstruction({
+        programAddress: PROGRAM_ID,
+        curve: curvePda,
+        creator,
+        uri: 'https://arweave.net/bcat-v1.json',
+        tag: null,
+      }),
+    );
+    await send(
+      creator,
+      updateMetadataInstruction({
+        programAddress: PROGRAM_ID,
+        curve: curvePda,
+        creator,
+        uri: 'https://arweave.net/bcat-v2.json',
+        tag: 'graduated',
+      }),
+    );
+    await send(
+      creator,
+      graduateInstruction({
+        programAddress: PROGRAM_ID,
+        curve: curvePda,
+        creator,
+        target: { kind: 'customDex', label: 'meteora-dlmm', pool: pool.address },
+      }),
+    );
+    await assert.rejects(
+      send(
+        creator,
+        graduateInstruction({
+          programAddress: PROGRAM_ID,
+          curve: curvePda,
+          creator,
+          target: { kind: 'raydium', pool: pool.address },
+        }),
+      ),
+      /custom program error: 0x3009/,
+    );
+    await assert.rejects(
+      send(
+        creator,
+        updateMetadataInstruction({
+          programAddress: PROGRAM_ID,
+          curve: curvePda,
+          creator,
+          uri: 'https://evil.example/hijack.json',
+          tag: null,
+        }),
+      ),
+      /custom program error: 0x3009/,
+    );
+
     const full = await fetchCurve(client, curvePda, { programAddress: PROGRAM_ID });
     assert.equal(full.data.symbol, 'BCAT');
+    assert.equal(full.data.uri, 'https://arweave.net/bcat-v2.json');
+    assert.deepEqual(full.data.tags, ['graduated']);
+    assert.deepEqual(full.data.fee_splits, [
+      { recipient: creator.address, share_bps: 7_500 },
+      { recipient: feeVault.address, share_bps: 2_500 },
+    ]);
+    assert.equal(full.data.presale_allowlist.length, 0);
+    assert.equal(full.data.graduation_ts, 1_800_000_000n);
+    assert.deepEqual(full.data.graduation_target, {
+      __kind: 'CustomDex',
+      label: 'meteora-dlmm',
+      pool: pool.address,
+    });
 
+    // 3. Launch a second curve, buy to threshold, and graduate to Raydium.
+    await send(
+      creator,
+      launchCurveInstruction({
+        programAddress: PROGRAM_ID,
+        global: globalPda,
+        curve: curve2Pda,
+        solVault: solVault2Pda,
+        mint: mint2,
+        creator,
+        name: 'Blubber Dog',
+        symbol: 'BDOG',
+        uri: 'https://example.com/bdog.json',
+      }),
+    );
+    await send(
+      buyer,
+      buyInstruction({
+        programAddress: PROGRAM_ID,
+        global: globalPda,
+        curve: curve2Pda,
+        solVault: solVault2Pda,
+        buyer,
+        feeVault: feeVault.address,
+        solIn: 1_050_000_000n,
+        minTokensOut: 1n,
+      }),
+    );
+    await send(
+      creator,
+      graduateInstruction({
+        programAddress: PROGRAM_ID,
+        curve: curve2Pda,
+        creator,
+        target: { kind: 'raydium', pool: pool.address },
+      }),
+    );
+    const full2 = await fetchCurve(client, curve2Pda, { programAddress: PROGRAM_ID });
+    assert.deepEqual(full2.data.graduation_target, {
+      __kind: 'Raydium',
+      pool: pool.address,
+    });
+
+    // 4. Multi-account AccountsRegistry scan returns GlobalConfig + both Curves.
     const allAccounts = await fetchProgramAccountsRegistry(client, PROGRAM_ID);
     const namespaces = allAccounts.map((a) => a.namespace).sort();
-    assert.deepEqual(namespaces, [Curve.namespace, GlobalConfig.namespace].sort());
+    assert.deepEqual(
+      namespaces,
+      [Curve.namespace, Curve.namespace, GlobalConfig.namespace].sort(),
+    );
   });
 });

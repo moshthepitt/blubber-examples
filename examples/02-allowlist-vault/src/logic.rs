@@ -81,6 +81,8 @@ pub fn plan_upsert_quota(
                 &&& quota_inv(next_quota)
                 &&& next_totals.total_claimed == totals.total_claimed
                 &&& next_quota.max_amount == new_max
+                &&& next_quota.has_expiry == has_expiry
+                &&& next_quota.expires_at == expires_at
                 &&& match existing {
                     Some(old) => {
                         &&& next_quota.claimed == old.claimed
@@ -96,7 +98,19 @@ pub fn plan_upsert_quota(
                     },
                 }
             },
-            Err(_) => true,
+            Err(AccountingError::BelowClaimed) => match existing {
+                Some(old) => new_max < old.claimed,
+                None => false,
+            },
+            Err(AccountingError::Overflow) => match existing {
+                Some(old) => {
+                    new_max >= old.claimed
+                        && (totals.total_allocated as int) - quota_remaining(old)
+                            + ((new_max - old.claimed) as int) > u64::MAX as int
+                },
+                None => (totals.total_allocated as int) + (new_max as int) > u64::MAX as int,
+            },
+            Err(_) => false,
         },
 {
     match existing {
@@ -169,11 +183,24 @@ pub fn plan_claim(
                 &&& quota_inv(next_quota)
                 &&& next_quota.claimed == quota.claimed + amount
                 &&& next_quota.max_amount == quota.max_amount
+                &&& next_quota.has_expiry == quota.has_expiry
+                &&& next_quota.expires_at == quota.expires_at
                 &&& next_totals.total_allocated == totals.total_allocated
                 &&& next_totals.total_claimed == totals.total_claimed + amount
                 &&& vault_outstanding(next_totals) == vault_outstanding(totals) - (amount as int)
             },
-            Err(_) => true,
+            Err(AccountingError::VaultPaused) => paused,
+            Err(AccountingError::ZeroAmount) => !paused && amount == 0,
+            Err(AccountingError::QuotaExpired) => {
+                !paused && amount > 0 && quota.has_expiry && now > quota.expires_at
+            },
+            Err(AccountingError::ExceedsQuota) => {
+                !paused
+                    && amount > 0
+                    && (!quota.has_expiry || now <= quota.expires_at)
+                    && (amount as int) > quota_remaining(quota)
+            },
+            Err(_) => false,
         },
 {
     if paused {
@@ -231,7 +258,7 @@ pub fn plan_revoke_quota(
                 &&& vault_outstanding(next_totals)
                     == vault_outstanding(totals) - quota_remaining(quota)
             },
-            Err(_) => true,
+            Err(_) => false,
         },
 {
     let unclaimed = quota.max_amount - quota.claimed;
@@ -267,31 +294,40 @@ pub fn can_close_vault(
         && totals.total_allocated == totals.total_claimed
 }
 
-/// Full-step check: starting from an empty vault, allocating `cap`, claiming
-/// `amt <= cap`, and revoking the rest leaves zero outstanding allowance and
-/// `total_claimed == amt`.
-pub proof fn lemma_lifecycle_conservation(cap: u64, amt: u64)
+/// End-to-end Verus verification calling the actual executable transitions:
+/// allocate `cap`, claim `amt` (`0 < amt <= cap`), revoke the remaining quota,
+/// and confirm `can_close_vault` returns `true` with `total_claimed == amt`.
+#[cfg(verus_only)]
+pub fn verify_lifecycle_conservation(cap: u64, amt: u64)
     requires
-        amt <= cap,
+        0 < amt && amt <= cap,
 {
     let t0 = VaultTotals { total_allocated: 0, total_claimed: 0 };
-    assert(vault_inv(t0));
-    assert(vault_outstanding(t0) == 0);
-
-    let t1 = VaultTotals { total_allocated: cap, total_claimed: 0 };
-    let q1 = QuotaState { max_amount: cap, claimed: 0, has_expiry: false, expires_at: 0 };
-    assert(vault_inv(t1) && quota_inv(q1));
-    assert(vault_outstanding(t1) == cap as int);
-
-    let t2 = VaultTotals { total_allocated: cap, total_claimed: amt };
-    let q2 = QuotaState { max_amount: cap, claimed: amt, has_expiry: false, expires_at: 0 };
-    assert(vault_inv(t2) && quota_inv(q2));
-    assert(vault_outstanding(t2) == (cap - amt) as int);
-    assert(quota_remaining(q2) == (cap - amt) as int);
-
-    let t3 = VaultTotals { total_allocated: amt, total_claimed: amt };
-    assert(vault_inv(t3));
+    let (t1, q1) = match plan_upsert_quota(t0, None, cap, false, 0) {
+        Ok(pair) => pair,
+        Err(_) => {
+            assert(false);
+            return;
+        },
+    };
+    let (t2, q2) = match plan_claim(t1, q1, amt, 0, false) {
+        Ok(pair) => pair,
+        Err(_) => {
+            assert(false);
+            return;
+        },
+    };
+    let t3 = match plan_revoke_quota(t2, q2) {
+        Ok(t) => t,
+        Err(_) => {
+            assert(false);
+            return;
+        },
+    };
+    assert(t3.total_claimed == amt);
     assert(vault_outstanding(t3) == 0);
+    let closable = can_close_vault(t3, 0, 0);
+    assert(closable);
 }
 
 } // verus!

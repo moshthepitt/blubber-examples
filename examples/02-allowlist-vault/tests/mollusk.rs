@@ -352,7 +352,21 @@ fn full_vault_lifecycle_with_spl_token_cpi_pda_payer_and_purge() {
     assert_eq!(view.try_total_allocated().unwrap(), 1_000);
     assert_eq!(view.try_total_claimed().unwrap(), 1_000);
 
-    // 5. Revoke Alice's completed entry and close the empty vault, reclaiming vault + ATA + rent_payer SOL.
+    // 5. Revoke Alice's completed entry and verify RevokeQuota also works with a 0-lamport rent_payer.
+    let revoke_zero_rp = vec![
+        (vault_key, vault_acct.clone()),
+        (AUTHORITY, system_account(1_000_000)),
+        (rp_key, Account::default()),
+    ];
+    mollusk.process_and_validate_instruction(
+        &ix_revoke(vault_key, AUTHORITY, rp_key, ALICE),
+        &revoke_zero_rp,
+        &[
+            Check::success(),
+            Check::account(&rp_key).lamports(0).build(),
+        ],
+    );
+
     let revoke_accts = vec![
         (vault_key, vault_acct.clone()),
         (AUTHORITY, system_account(1_000_000)),

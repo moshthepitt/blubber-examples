@@ -61,6 +61,7 @@ fn ix_init_global(global: Pubkey, admin: Pubkey, payer: Pubkey) -> Instruction {
 fn ix_launch_curve(
     global: Pubkey,
     curve: Pubkey,
+    sol_vault: Pubkey,
     mint: Pubkey,
     creator: Pubkey,
     payer: Pubkey,
@@ -80,6 +81,7 @@ fn ix_launch_curve(
         accounts: vec![
             AccountMeta::new_readonly(global, false),
             AccountMeta::new(curve, false),
+            AccountMeta::new(sol_vault, false),
             AccountMeta::new_readonly(mint, true),
             AccountMeta::new_readonly(creator, true),
             AccountMeta::new(payer, true),
@@ -229,11 +231,12 @@ fn full_launchpad_lifecycle_presale_buy_metadata_and_graduation() {
         "BlubberPump"
     );
 
-    // 2. LaunchCurve with collaborator fee split.
+    // 2. LaunchCurve with collaborator fee split (also prefunds `sol_vault` to rent-exempt floor).
     let res = mollusk.process_and_validate_instruction(
         &ix_launch_curve(
             global_key,
             curve_key,
+            sol_vault_key,
             MINT,
             CREATOR,
             CREATOR,
@@ -242,6 +245,7 @@ fn full_launchpad_lifecycle_presale_buy_metadata_and_graduation() {
         &[
             (global_key, global_acct.clone()),
             (curve_key, Account::default()),
+            (sol_vault_key, Account::default()),
             (MINT, Account::default()),
             (CREATOR, system_account(20_000_000)),
             mollusk_svm::program::keyed_account_for_system_program(),
@@ -249,6 +253,9 @@ fn full_launchpad_lifecycle_presale_buy_metadata_and_graduation() {
         &[Check::success()],
     );
     let mut curve_acct = res.get_account(&curve_key).unwrap().clone();
+    let sol_vault_acct = res.get_account(&sol_vault_key).unwrap().clone();
+    let sol_vault_rent_floor = sol_vault_acct.lamports;
+    assert!(sol_vault_rent_floor > 0);
     let mut creator_acct = res.get_account(&CREATOR).unwrap().clone();
 
     // 3. Configure presale allowlist cap for BUYER (2 SOL), verify removal via max_sol=0
@@ -328,10 +335,34 @@ fn full_launchpad_lifecycle_presale_buy_metadata_and_graduation() {
         0,
     );
 
-    // 5. BUYER buys 1.05 SOL (net > 1 SOL threshold -> triggers `complete = true`).
-    // Net SOL goes to `sol_vault`, never co-mingled with `curve`'s rent balance.
+    // 5. First tiny buy (500,000 lamports < 890,880 rent floor) succeeds because `sol_vault` is prefunded,
+    // followed by 1.05 SOL buy crossing graduation threshold.
     let fee_before = 1_000_000u64;
     let curve_lamports_before_buy = curve_acct.lamports;
+    let tiny = mollusk.process_and_validate_instruction(
+        &ix_buy(
+            global_key,
+            curve_key,
+            sol_vault_key,
+            BUYER,
+            FEE_VAULT,
+            500_000,
+            1,
+        ),
+        &[
+            (global_key, global_acct.clone()),
+            (curve_key, curve_acct.clone()),
+            (sol_vault_key, sol_vault_acct),
+            (BUYER, system_account(5_000_000_000)),
+            (FEE_VAULT, system_account(fee_before)),
+            mollusk_svm::program::keyed_account_for_system_program(),
+        ],
+        &[Check::success(), Check::inner_instruction_count(2)],
+    );
+    curve_acct = tiny.get_account(&curve_key).unwrap().clone();
+    let sol_vault_after_tiny = tiny.get_account(&sol_vault_key).unwrap().clone();
+    let fee_after_tiny = tiny.get_account(&FEE_VAULT).unwrap().clone();
+
     let res = mollusk.process_and_validate_instruction(
         &ix_buy(
             global_key,
@@ -345,9 +376,9 @@ fn full_launchpad_lifecycle_presale_buy_metadata_and_graduation() {
         &[
             (global_key, global_acct.clone()),
             (curve_key, curve_acct.clone()),
-            (sol_vault_key, Account::default()),
+            (sol_vault_key, sol_vault_after_tiny),
             (BUYER, system_account(5_000_000_000)),
-            (FEE_VAULT, system_account(fee_before)),
+            (FEE_VAULT, fee_after_tiny),
             mollusk_svm::program::keyed_account_for_system_program(),
         ],
         &[Check::success(), Check::inner_instruction_count(2)],
@@ -355,7 +386,10 @@ fn full_launchpad_lifecycle_presale_buy_metadata_and_graduation() {
     curve_acct = res.get_account(&curve_key).unwrap().clone();
     let sol_vault_acct = res.get_account(&sol_vault_key).unwrap().clone();
     assert_eq!(curve_acct.lamports, curve_lamports_before_buy);
-    assert_eq!(sol_vault_acct.lamports, 1_039_500_000);
+    assert_eq!(
+        sol_vault_acct.lamports,
+        sol_vault_rent_floor + 495_000 + 1_039_500_000
+    );
     assert!(res.get_account(&FEE_VAULT).unwrap().lamports > fee_before);
     assert!(Curve::load(&curve_acct.data)
         .unwrap()
@@ -415,10 +449,21 @@ fn full_launchpad_lifecycle_presale_buy_metadata_and_graduation() {
         other => panic!("expected CustomDex graduation target, got {other:?}"),
     }
 
-    // 8. Re-graduation is rejected cleanly.
+    // 8. Re-graduation and post-graduation metadata updates are rejected cleanly.
     assert_rejected_atomically(
         &mollusk,
         &ix_graduate_raydium(curve_key, CREATOR, CREATOR, POOL),
+        &[
+            (curve_key, final_curve.clone()),
+            (CREATOR, final_creator.clone()),
+            mollusk_svm::program::keyed_account_for_system_program(),
+        ],
+        ProgramError::from(LaunchpadError::AlreadyGraduated),
+        0,
+    );
+    assert_rejected_atomically(
+        &mollusk,
+        &ix_update_metadata(curve_key, CREATOR, CREATOR, "https://evil.example", None),
         &[
             (curve_key, final_curve),
             (CREATOR, final_creator),
@@ -452,10 +497,19 @@ fn graduates_to_raydium_target() {
         .unwrap()
         .clone();
     let launched = mollusk.process_and_validate_instruction(
-        &ix_launch_curve(global_key, curve_key, mint2, CREATOR, CREATOR, &[]),
+        &ix_launch_curve(
+            global_key,
+            curve_key,
+            sol_vault_key,
+            mint2,
+            CREATOR,
+            CREATOR,
+            &[],
+        ),
         &[
             (global_key, global_acct.clone()),
             (curve_key, Account::default()),
+            (sol_vault_key, Account::default()),
             (mint2, Account::default()),
             (CREATOR, system_account(20_000_000)),
             mollusk_svm::program::keyed_account_for_system_program(),
@@ -463,6 +517,7 @@ fn graduates_to_raydium_target() {
         &[Check::success()],
     );
     let curve_acct = launched.get_account(&curve_key).unwrap().clone();
+    let sol_vault_acct = launched.get_account(&sol_vault_key).unwrap().clone();
     let creator_acct = launched.get_account(&CREATOR).unwrap().clone();
 
     let bought = mollusk.process_and_validate_instruction(
@@ -478,7 +533,7 @@ fn graduates_to_raydium_target() {
         &[
             (global_key, global_acct),
             (curve_key, curve_acct),
-            (sol_vault_key, Account::default()),
+            (sol_vault_key, sol_vault_acct),
             (BUYER, system_account(5_000_000_000)),
             (FEE_VAULT, system_account(1_000_000)),
             mollusk_svm::program::keyed_account_for_system_program(),
@@ -527,15 +582,23 @@ mod exploits {
         let global_acct = res.get_account(&global_key).unwrap().clone();
 
         // 0. Unsigned mint on LaunchCurve rejected (blocks PDA squatting).
-        let mut unsigned_launch =
-            ix_launch_curve(global_key, curve_key, MINT, CREATOR, CREATOR, &[]);
-        unsigned_launch.accounts[2].is_signer = false;
+        let mut unsigned_launch = ix_launch_curve(
+            global_key,
+            curve_key,
+            sol_vault_key,
+            MINT,
+            CREATOR,
+            CREATOR,
+            &[],
+        );
+        unsigned_launch.accounts[3].is_signer = false;
         assert_rejected_atomically(
             &mollusk,
             &unsigned_launch,
             &[
                 (global_key, global_acct.clone()),
                 (curve_key, Account::default()),
+                (sol_vault_key, Account::default()),
                 (MINT, Account::default()),
                 (CREATOR, system_account(20_000_000)),
                 mollusk_svm::program::keyed_account_for_system_program(),
@@ -545,10 +608,19 @@ mod exploits {
         );
 
         let res = mollusk.process_and_validate_instruction(
-            &ix_launch_curve(global_key, curve_key, MINT, CREATOR, CREATOR, &[]),
+            &ix_launch_curve(
+                global_key,
+                curve_key,
+                sol_vault_key,
+                MINT,
+                CREATOR,
+                CREATOR,
+                &[],
+            ),
             &[
                 (global_key, global_acct.clone()),
                 (curve_key, Account::default()),
+                (sol_vault_key, Account::default()),
                 (MINT, Account::default()),
                 (CREATOR, system_account(20_000_000)),
                 mollusk_svm::program::keyed_account_for_system_program(),
@@ -689,12 +761,22 @@ mod exploits {
         // 5. Non-canonical PDA bump rejected on LaunchCurve.
         let other_mint = Pubkey::new_from_array([0x39; 32]);
         let (bad_curve, _) = find_non_canonical_pda(&[CURVE_SEED, other_mint.as_ref()], &PROGRAM);
+        let (other_sol_vault, _) = sol_vault_pda(&other_mint);
         assert_rejected_atomically(
             &mollusk,
-            &ix_launch_curve(global_key, bad_curve, other_mint, CREATOR, CREATOR, &[]),
+            &ix_launch_curve(
+                global_key,
+                bad_curve,
+                other_sol_vault,
+                other_mint,
+                CREATOR,
+                CREATOR,
+                &[],
+            ),
             &[
                 (global_key, global_acct),
                 (bad_curve, Account::default()),
+                (other_sol_vault, Account::default()),
                 (other_mint, Account::default()),
                 (CREATOR, system_account(20_000_000)),
                 mollusk_svm::program::keyed_account_for_system_program(),

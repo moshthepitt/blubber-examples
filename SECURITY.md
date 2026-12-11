@@ -48,8 +48,8 @@ Every example's `tests/mollusk.rs` has an `exploits` module that checks both the
 | Layer | Tool | What it checks |
 | --- | --- | --- |
 | Blubber storage core (`blubber-core`) | Verus (`--no-cheating`), Kani, Miri, fuzzing | Byte layout, bounds, UTF-8, sorted maps and no UB (see [`ASSURANCE.md`](https://github.com/moshthepitt/blubber/blob/main/ASSURANCE.md)) |
-| `02-allowlist-vault/src/logic.rs` | Verus (`--no-cheating`) | `total_claimed <= total_allocated`, `claimed <= max_amount`, exact totals across upsert, claim and revoke, close safety, and no `u64` overflow |
-| `01-todo-notes` and `03-launchpad` math | `proptest` | Next task ID overflow, headroom sizing, and `virtual_sol * virtual_tokens` never shrinking on buys |
+| `02-allowlist-vault/src/logic.rs` | Verus (`--no-cheating`) | Single-step transition invariants under the vault/quota preconditions: `total_claimed <= total_allocated`, `claimed <= max_amount`, exact totals and expiry preservation across upsert, claim and revoke, close safety, and no `u64` overflow |
+| `01-todo-notes`, `02-allowlist-vault` and `03-launchpad` properties | `proptest` | Next task ID overflow, headroom sizing, multi-entry map conservation (`sum(quota_remaining) == vault_outstanding`), and `virtual_sol * virtual_tokens` never shrinking on buys |
 | Rust and TypeScript schema match | `xtask codegen --check`, `assert_ts_contract`, `.assertContract()` | Exact discriminator and minimum account length match between `rustc` and `ts/schema.ts` |
 | Entrypoints, PDAs, CPIs, rent and runtime | Mollusk and `@solana/kit-plugin-litesvm` | Outside Verus; tested against the compiled `.so` binaries |
 

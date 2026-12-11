@@ -12,11 +12,11 @@ All three programs forbid `unsafe`, run without a heap allocator (`no_allocator!
 | --- | --- | --- |
 | [`examples/01-todo-notes`](examples/01-todo-notes/src/lib.rs) | Per-owner task board | Growing and editing strings and task lists in place, padded enums, `Option<Str>` vs `FixedOption<i64>`, pruning tasks with `try_retain` and `shrink_to_fit`, refunding rent, filtering accounts with `where:`, and safe account closing |
 | [`examples/02-allowlist-vault`](examples/02-allowlist-vault/src/lib.rs) | SPL Token allowlist and claim vault | Storing per-user quotas in one `Map<Address, QuotaEntry>`, reserving spare bytes up front, paying rent growth from a PDA, creating the vault token account with `CreateIdempotent`, SPL Token CPIs, and verifying `src/logic.rs` directly with Verus |
-| [`examples/03-launchpad`](examples/03-launchpad/src/lib.rs) | Bonding-curve token launchpad and Rust indexer | Keeping swap reserves in the fixed part of the account so clients can stream prices over RPC with `dataSlice`, growing tags and fee splits in the same account, switching to a variable enum on graduation, decoding multiple account types with `AccountsRegistry`, and decoding raw bytes in Rust ([`indexer/`](examples/03-launchpad/indexer/src/lib.rs)) |
+| [`examples/03-launchpad`](examples/03-launchpad/src/lib.rs) | Bonding-curve token launchpad and Rust indexer | Keeping swap reserves in the fixed part of the account so clients can stream prices over RPC with `dataSlice`, holding buyer SOL in a separate vault PDA, storing fee splits and growing tags and a presale allowlist in the same account, switching to a variable enum on graduation, decoding multiple account types with `AccountsRegistry`, and decoding raw bytes in Rust ([`indexer/`](examples/03-launchpad/indexer/src/lib.rs)) |
 
 ## Shared helpers
 
-- [`crates/pinocchio-guard`](crates/pinocchio-guard/src/lib.rs): single-file `#![no_std]` crate with explicit checks for signers, stored authorities, PDAs, duplicate accounts, CPI program IDs, SPL Token accounts, and exact instruction parsing. To copy one example into its own repo, copy this file as `src/guard.rs`.
+- [`crates/pinocchio-guard`](crates/pinocchio-guard/src/lib.rs): single-file `#![no_std]` crate with explicit checks for signers, stored authorities, PDAs, duplicate accounts, CPI program IDs, SPL Token accounts, and exact instruction parsing. To copy one example into its own repo, copy this file as `src/guard.rs` (drop `#![no_std]`, and for SPL Token examples remove `#[cfg(feature = "spl-token")]`).
 - [`crates/test-support`](crates/test-support/src/lib.rs): host-only test helpers for Mollusk.
 - [`xtask`](xtask/src/main.rs): runs `blubber-codegen` using the version pinned in `Cargo.lock` (`cargo run -p xtask -- codegen [--check]`).
 
@@ -51,7 +51,7 @@ REQUIRE_SBF=1 npm test
 
 ### 4. Verus proof for `02-allowlist-vault`
 
-Checks the exact Rust accounting functions in [`examples/02-allowlist-vault/src/logic.rs`](examples/02-allowlist-vault/src/logic.rs) that compile into the SBF binary (`8 verified, 0 errors`, with no `assume` or `admit`):
+Needs Verus `0.2026.10.18.7d82994` and Rust toolchain `1.99.1` (`rustup toolchain install 1.99.1`). Checks the exact Rust accounting functions in [`examples/02-allowlist-vault/src/logic.rs`](examples/02-allowlist-vault/src/logic.rs) that compile into the SBF binary (`8 verified, 0 errors`, with no `assume` or `admit`):
 
 ```bash
 verus --crate-type=lib --no-cheating examples/02-allowlist-vault/src/logic.rs

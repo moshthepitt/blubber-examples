@@ -445,34 +445,36 @@ fn ix_revoke_quota(
     require_distinct(vault, authority)?;
     require_distinct(vault, rent_payer)?;
 
-    VaultConfig::with_edit_options(
-        vault,
-        program_id,
-        EditOptions::new(Funding::Prepaid).with_refund(rent_payer),
-        |v| {
-            verify_vault_and_rent_payer(
-                v,
-                &authority_addr,
-                &vault_addr,
-                Some(&rent_payer_addr),
-                program_id,
-            )?;
-            let entry = v
-                .quotas()
-                .try_get(&beneficiary)?
-                .ok_or(ProgramError::from(VaultError::QuotaNotFound))?;
-            let totals = VaultTotals {
-                total_allocated: v.try_total_allocated()?,
-                total_claimed: v.try_total_claimed()?,
-            };
-            let next_totals = logic::plan_revoke_quota(totals, to_quota_state(entry))
-                .map_err(map_accounting_err)?;
-            v.total_allocated_mut().set(next_totals.total_allocated)?;
-            v.quotas_mut().remove(&beneficiary)?;
-            v.shrink_to_fit()?;
-            Ok(())
-        },
-    )?;
+    // Only refund freed rent into `rent_payer` if it is already rent-exempt;
+    // otherwise a small shrink (< 890,880 lamports) into a 0-lamport PDA fails runtime rent checks.
+    let mut opts = EditOptions::new(Funding::Prepaid);
+    if rent_payer.lamports() > 0 {
+        opts = opts.with_refund(rent_payer);
+    }
+
+    VaultConfig::with_edit_options(vault, program_id, opts, |v| {
+        verify_vault_and_rent_payer(
+            v,
+            &authority_addr,
+            &vault_addr,
+            Some(&rent_payer_addr),
+            program_id,
+        )?;
+        let entry = v
+            .quotas()
+            .try_get(&beneficiary)?
+            .ok_or(ProgramError::from(VaultError::QuotaNotFound))?;
+        let totals = VaultTotals {
+            total_allocated: v.try_total_allocated()?,
+            total_claimed: v.try_total_claimed()?,
+        };
+        let next_totals =
+            logic::plan_revoke_quota(totals, to_quota_state(entry)).map_err(map_accounting_err)?;
+        v.total_allocated_mut().set(next_totals.total_allocated)?;
+        v.quotas_mut().remove(&beneficiary)?;
+        v.shrink_to_fit()?;
+        Ok(())
+    })?;
     Ok(())
 }
 
@@ -494,37 +496,39 @@ fn ix_purge_expired(
     require_distinct(vault, rent_payer)?;
     let now = Clock::get()?.unix_timestamp;
 
-    VaultConfig::with_edit_options(
-        vault,
-        program_id,
-        EditOptions::new(Funding::Prepaid).with_refund(rent_payer),
-        |v| {
-            verify_vault_and_rent_payer(
-                v,
-                &authority_addr,
-                &vault_addr,
-                Some(&rent_payer_addr),
-                program_id,
-            )?;
-            let mut totals = VaultTotals {
-                total_allocated: v.try_total_allocated()?,
-                total_claimed: v.try_total_claimed()?,
-            };
-            v.quotas_mut().try_retain(|_, entry| {
-                let expired = entry.expires_at.into_inner().is_some_and(|ts| now > ts);
-                if expired {
-                    totals = logic::plan_revoke_quota(totals, to_quota_state(entry))
-                        .map_err(map_accounting_err)?;
-                    Ok(false)
-                } else {
-                    Ok(true)
-                }
-            })?;
-            v.total_allocated_mut().set(totals.total_allocated)?;
-            v.shrink_to_fit()?;
-            Ok(())
-        },
-    )?;
+    // Only refund freed rent into `rent_payer` if it is already rent-exempt;
+    // otherwise a small shrink (< 890,880 lamports) into a 0-lamport PDA fails runtime rent checks.
+    let mut opts = EditOptions::new(Funding::Prepaid);
+    if rent_payer.lamports() > 0 {
+        opts = opts.with_refund(rent_payer);
+    }
+
+    VaultConfig::with_edit_options(vault, program_id, opts, |v| {
+        verify_vault_and_rent_payer(
+            v,
+            &authority_addr,
+            &vault_addr,
+            Some(&rent_payer_addr),
+            program_id,
+        )?;
+        let mut totals = VaultTotals {
+            total_allocated: v.try_total_allocated()?,
+            total_claimed: v.try_total_claimed()?,
+        };
+        v.quotas_mut().try_retain(|_, entry| {
+            let expired = entry.expires_at.into_inner().is_some_and(|ts| now > ts);
+            if expired {
+                totals = logic::plan_revoke_quota(totals, to_quota_state(entry))
+                    .map_err(map_accounting_err)?;
+                Ok(false)
+            } else {
+                Ok(true)
+            }
+        })?;
+        v.total_allocated_mut().set(totals.total_allocated)?;
+        v.shrink_to_fit()?;
+        Ok(())
+    })?;
     Ok(())
 }
 

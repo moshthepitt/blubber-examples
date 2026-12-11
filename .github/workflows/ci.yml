@@ -42,21 +42,24 @@ jobs:
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            ~/.local/share/blubber-agave
+            ~/.local/share/blubber-agave-cache
             ~/.cache/solana/${{ env.PLATFORM_TOOLS_VERSION }}
-          key: sbf-${{ runner.os }}-${{ runner.arch }}-${{ env.AGAVE_VERSION }}-${{ env.PLATFORM_TOOLS_VERSION }}
+          key: sbf-archive-${{ runner.os }}-${{ runner.arch }}-${{ env.AGAVE_VERSION }}-${{ env.PLATFORM_TOOLS_VERSION }}
       - name: Install pinned SBF tools
         run: |
-          agave="$HOME/.local/share/blubber-agave"
-          if [[ ! -x "$agave/solana-release/bin/cargo-build-sbf" ]]; then
-            mkdir -p "$agave"
-            archive="$RUNNER_TEMP/agave.tar.bz2"
+          cache="$HOME/.local/share/blubber-agave-cache"
+          archive="$cache/solana-release-${AGAVE_VERSION}.tar.bz2"
+          if [[ ! -f "$archive" ]]; then
+            mkdir -p "$cache"
             release="https://github.com/anza-xyz/agave/releases/download/$AGAVE_VERSION"
             curl --fail --location --silent --show-error \
               "$release/solana-release-x86_64-unknown-linux-gnu.tar.bz2" -o "$archive"
-            echo "c839ba629d10edd5f99af68807dc25948fce62cd5176b56ad13e23f7562ef4f2  $archive" | sha256sum -c
-            tar -xjf "$archive" -C "$agave"
           fi
+          echo "c839ba629d10edd5f99af68807dc25948fce62cd5176b56ad13e23f7562ef4f2  $archive" | sha256sum -c
+          agave="$RUNNER_TEMP/blubber-agave"
+          rm -rf "$agave"
+          mkdir -p "$agave"
+          tar -xjf "$archive" -C "$agave"
           echo "$agave/solana-release/bin" >> "$GITHUB_PATH"
           "$agave/solana-release/bin/cargo-build-sbf" --tools-version "$PLATFORM_TOOLS_VERSION" --install-only
       - name: Build all examples (SBF v0 stack-frame gate)
@@ -134,4 +137,7 @@ jobs:
           unzip -q "$archive" -d "$verus_dir"
           echo "$verus_dir/verus-x86-linux" >> "$GITHUB_PATH"
       - name: Verify 02-allowlist-vault/src/logic.rs directly with Verus
-        run: verus --crate-type=lib --no-cheating examples/02-allowlist-vault/src/logic.rs
+        run: |
+          out=$(verus --crate-type=lib --no-cheating examples/02-allowlist-vault/src/logic.rs)
+          printf '%s\n' "$out"
+          grep -Eq 'verification results:: [1-9][0-9]* verified, 0 errors' <<<"$out"

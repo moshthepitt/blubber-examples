@@ -20,10 +20,14 @@ import {
 import { litesvmConnection } from '@solana/kit-plugin-litesvm';
 import {
   claimInstruction,
+  closeVaultInstruction,
   findAta,
   findRentPayerPda,
   findVaultPda,
   initVaultInstruction,
+  purgeExpiredInstruction,
+  revokeQuotaInstruction,
+  setPausedInstruction,
   TOKEN_PROGRAM_ADDRESS,
   upsertQuotaInstruction,
 } from './client.ts';
@@ -88,7 +92,7 @@ describe('02-allowlist-vault live LiteSVM E2E', () => {
       ? `compiled SBF binary not found at ${SO_PATH} (run scripts/sbf-stack-check.sh)`
       : false;
 
-  it('initializes vault + ATA, upserts quota with PDA payer, claims via SPL Token CPI, and filters via where:', { skip: skipReason }, async () => {
+  it('runs full 7-instruction vault lifecycle: init, PDA-paid upsert, pause/unpause, claim, purge, revoke, and close', { skip: skipReason }, async () => {
     assert.ok(existsSync(SO_PATH), `REQUIRE_SBF=1 but missing ${SO_PATH}`);
     const client = createClient().use(litesvmConnection());
     client.svm.addProgramFromFile(PROGRAM_ID, SO_PATH);
@@ -176,7 +180,35 @@ describe('02-allowlist-vault live LiteSVM E2E', () => {
       }),
     );
 
-    // Insert 4 more beneficiaries so entry #5 crosses the 256-byte initial reserve
+    // Reject out-of-range bigints before serialization.
+    assert.throws(
+      () =>
+        upsertQuotaInstruction({
+          programAddress: PROGRAM_ID,
+          vault: vaultPda,
+          authority,
+          rentPayer: rentPayerPda,
+          beneficiary: alice.address,
+          maxAmount: -1n,
+          expiresAt: null,
+        }),
+      RangeError,
+    );
+    assert.throws(
+      () =>
+        upsertQuotaInstruction({
+          programAddress: PROGRAM_ID,
+          vault: vaultPda,
+          authority,
+          rentPayer: rentPayerPda,
+          beneficiary: alice.address,
+          maxAmount: 100n,
+          expiresAt: 1n << 63n,
+        }),
+      RangeError,
+    );
+
+    // Insert 4 more beneficiaries with expiry=1_500 so entry #5 crosses the 256-byte reserve
     // and triggers the signed `PdaPayer` System CPI from `rentPayerPda`.
     for (let i = 0; i < 4; i++) {
       const extra = await generateKeyPairSigner();
@@ -189,10 +221,41 @@ describe('02-allowlist-vault live LiteSVM E2E', () => {
           rentPayer: rentPayerPda,
           beneficiary: extra.address,
           maxAmount: 100n,
-          expiresAt: null,
+          expiresAt: 1_500n,
         }),
       );
     }
+    // Also exercise `expiresAt: null` update on Alice (re-upsert with no expiry -> then restore expiry).
+    await send(
+      authority,
+      upsertQuotaInstruction({
+        programAddress: PROGRAM_ID,
+        vault: vaultPda,
+        authority,
+        rentPayer: rentPayerPda,
+        beneficiary: alice.address,
+        maxAmount: 1_000n,
+        expiresAt: null,
+      }),
+    );
+    const aliceNoExpiry = await fetchVaultConfig(client, vaultPda, { programAddress: PROGRAM_ID });
+    assert.equal(
+      aliceNoExpiry.data.quotas.find(([k]) => k === alice.address)?.[1].expires_at,
+      null,
+    );
+    client.svm.expireBlockhash();
+    await send(
+      authority,
+      upsertQuotaInstruction({
+        programAddress: PROGRAM_ID,
+        vault: vaultPda,
+        authority,
+        rentPayer: rentPayerPda,
+        beneficiary: alice.address,
+        maxAmount: 1_000n,
+        expiresAt: 2_000_000_000n,
+      }),
+    );
 
     const rentPayerAfter = client.svm.getAccount(rentPayerPda);
     assert.equal(rentPayerAfter.exists, true);
@@ -201,6 +264,49 @@ describe('02-allowlist-vault live LiteSVM E2E', () => {
       '5th quota insert must cross 256B reserve and draw growth rent from rentPayerPda',
     );
 
+    // Pause -> verify where: filter flips and claim is rejected -> unpause.
+    await send(
+      authority,
+      setPausedInstruction({
+        programAddress: PROGRAM_ID,
+        vault: vaultPda,
+        authority,
+        paused: true,
+      }),
+    );
+    const pausedVaults = await fetchProgramVaultConfigs(client, PROGRAM_ID, {
+      where: { mint: mint.address, paused: true },
+    });
+    assert.equal(pausedVaults.length, 1);
+    const unpausedWhilePaused = await fetchProgramVaultConfigs(client, PROGRAM_ID, {
+      where: { mint: mint.address, paused: false },
+    });
+    assert.equal(unpausedWhilePaused.length, 0);
+    await assert.rejects(
+      send(
+        alice,
+        claimInstruction({
+          programAddress: PROGRAM_ID,
+          vault: vaultPda,
+          beneficiary: alice,
+          vaultAta,
+          beneficiaryAta: aliceAta,
+          amount: 100n,
+        }),
+      ),
+      /custom program error: 0x2001/,
+    );
+    await send(
+      authority,
+      setPausedInstruction({
+        programAddress: PROGRAM_ID,
+        vault: vaultPda,
+        authority,
+        paused: false,
+      }),
+    );
+
+    // Claim all 1,000 tokens via SPL Token CPI (draining vaultAta to 0 tokens).
     await send(
       alice,
       claimInstruction({
@@ -209,26 +315,22 @@ describe('02-allowlist-vault live LiteSVM E2E', () => {
         beneficiary: alice,
         vaultAta,
         beneficiaryAta: aliceAta,
-        amount: 600n,
+        amount: 1_000n,
       }),
     );
 
     const fetched = await fetchVaultConfig(client, vaultPda, { programAddress: PROGRAM_ID });
     assert.equal(fetched.data.total_allocated, 1_400n);
-    assert.equal(fetched.data.total_claimed, 600n);
+    assert.equal(fetched.data.total_claimed, 1_000n);
     assert.equal(fetched.data.quotas.length, 5);
     const aliceEntry = fetched.data.quotas.find(([k]) => k === alice.address)?.[1];
-    assert.equal(aliceEntry?.claimed, 600n);
+    assert.equal(aliceEntry?.claimed, 1_000n);
     assert.equal(aliceEntry?.expires_at, 2_000_000_000n);
 
     const activeVaults = await fetchProgramVaultConfigs(client, PROGRAM_ID, {
       where: { mint: mint.address, paused: false },
     });
     assert.equal(activeVaults.length, 1);
-    const pausedVaults = await fetchProgramVaultConfigs(client, PROGRAM_ID, {
-      where: { mint: mint.address, paused: true },
-    });
-    assert.equal(pausedVaults.length, 0);
 
     const rawAliceAta = client.svm.getAccount(aliceAta);
     assert.equal(rawAliceAta.exists, true);
@@ -237,6 +339,62 @@ describe('02-allowlist-vault live LiteSVM E2E', () => {
       rawAliceAta.data.byteOffset,
       rawAliceAta.data.byteLength,
     ).getBigUint64(64, true);
-    assert.equal(aliceBal, 600n);
+    assert.equal(aliceBal, 1_000n);
+
+    // Advance LiteSVM clock past 1_500 and purge all 4 expired quotas (shrink + rent refund).
+    const clock = client.svm.getClock();
+    clock.unixTimestamp = 2_000n;
+    client.svm.setClock(clock);
+    const vaultBeforePurge = client.svm.getAccount(vaultPda);
+    assert.equal(vaultBeforePurge.exists, true);
+    const rpBeforePurge = client.svm.getAccount(rentPayerPda);
+    assert.equal(rpBeforePurge.exists, true);
+
+    await send(
+      authority,
+      purgeExpiredInstruction({
+        programAddress: PROGRAM_ID,
+        vault: vaultPda,
+        authority,
+        rentPayer: rentPayerPda,
+      }),
+    );
+
+    const vaultAfterPurge = client.svm.getAccount(vaultPda);
+    const rpAfterPurge = client.svm.getAccount(rentPayerPda);
+    assert.equal(vaultAfterPurge.exists, true);
+    assert.equal(rpAfterPurge.exists, true);
+    assert.ok(vaultAfterPurge.data.length < vaultBeforePurge.data.length);
+    assert.ok(rpAfterPurge.lamports > rpBeforePurge.lamports);
+
+    const afterPurge = await fetchVaultConfig(client, vaultPda, { programAddress: PROGRAM_ID });
+    assert.equal(afterPurge.data.quotas.length, 1);
+    assert.equal(afterPurge.data.total_allocated, 1_000n);
+
+    // Revoke Alice's fully-claimed quota and close the vault, ATA, and rentPayer PDA.
+    await send(
+      authority,
+      revokeQuotaInstruction({
+        programAddress: PROGRAM_ID,
+        vault: vaultPda,
+        authority,
+        rentPayer: rentPayerPda,
+        beneficiary: alice.address,
+      }),
+    );
+    await send(
+      authority,
+      closeVaultInstruction({
+        programAddress: PROGRAM_ID,
+        vault: vaultPda,
+        vaultAta,
+        rentPayer: rentPayerPda,
+        authority,
+        destination: authority.address,
+      }),
+    );
+    assert.equal(client.svm.getAccount(vaultPda).exists, false);
+    assert.equal(client.svm.getAccount(vaultAta).exists, false);
+    assert.equal(client.svm.getAccount(rentPayerPda).exists, false);
   });
 });

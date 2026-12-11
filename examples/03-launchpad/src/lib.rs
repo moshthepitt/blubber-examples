@@ -20,7 +20,7 @@ pub use state::{
 use blubber::pinocchio::{CreateOptions, EditOptions, Funding, Headroom};
 use blubber::pinocchio_sdk::{
     error::ProgramError,
-    sysvars::{clock::Clock, Sysvar},
+    sysvars::{clock::Clock, rent::Rent, Sysvar},
     AccountView, Address, ProgramResult,
 };
 use blubber::{ErrorKind, FixedOption};
@@ -159,17 +159,12 @@ fn ix_init_global(
 }
 
 #[inline(never)]
-fn find_sol_vault_bump(mint: &Address, program_id: &Address) -> u8 {
-    Address::find_program_address(&[SOL_VAULT_SEED, mint.as_ref()], program_id).1
-}
-
-#[inline(never)]
 fn ix_launch_curve(
     program_id: &Address,
     accounts: &mut [AccountView],
     payload: &[u8],
 ) -> ProgramResult {
-    let [global, curve, mint, creator, payer, system_program] = accounts else {
+    let [global, curve, sol_vault, mint, creator, payer, system_program] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
     let (name, rest) = take_str(payload, logic::MAX_NAME_BYTES)?;
@@ -203,9 +198,13 @@ fn ix_launch_curve(
     let mint_addr = *require_signer(mint)?;
     let global_addr = *global.address();
     require_distinct(curve, global)?;
+    require_distinct(curve, sol_vault)?;
     require_distinct(curve, creator)?;
     require_distinct(curve, mint)?;
     require_distinct(global, mint)?;
+    require_distinct(global, sol_vault)?;
+    require_distinct(sol_vault, payer)?;
+    require_program(system_program, &pinocchio_system::ID)?;
 
     // Read launch defaults from GlobalConfig (verified canonical PDA).
     let (v_sol, v_tok, fee_bps) = GlobalConfig::with_read(global, program_id, |g| {
@@ -222,7 +221,8 @@ fn ix_launch_curve(
     })?;
 
     let bump = require_canonical_pda(curve, &[CURVE_SEED, mint_addr.as_ref()], program_id)?;
-    let sol_vault_bump = find_sol_vault_bump(&mint_addr, program_id);
+    let sol_vault_bump =
+        require_canonical_pda(sol_vault, &[SOL_VAULT_SEED, mint_addr.as_ref()], program_id)?;
     let bump_slice = [bump];
     let curve_seeds: [&[u8]; 3] = [CURVE_SEED, mint_addr.as_ref(), &bump_slice];
 
@@ -255,6 +255,17 @@ fn ix_launch_curve(
             graduation_target: GraduationTargetInit::Pending,
         },
     )?;
+
+    // Fund `sol_vault` up to the 0-byte rent-exempt floor so even tiny first buys succeed.
+    let min_rent = Rent::get()?.try_minimum_balance(0)?;
+    if sol_vault.lamports() < min_rent {
+        Transfer {
+            from: payer,
+            to: sol_vault,
+            lamports: min_rent - sol_vault.lamports(),
+        }
+        .invoke()?;
+    }
     Ok(())
 }
 
@@ -272,35 +283,36 @@ fn ix_set_presale_cap(
     require_eof(rest)?;
 
     let creator_addr = *require_signer(creator)?;
+    let _ = require_signer(payer)?;
     let curve_addr = *curve.address();
     require_distinct(curve, creator)?;
+    require_program(system_program, &pinocchio_system::ID)?;
 
     // Setting `max_sol == 0` removes the buyer (and shrinks with a rent refund)
     // so the creator can revoke entries or re-open public trading.
     if max_sol == 0 {
-        Curve::with_edit_options(
-            curve,
-            program_id,
-            EditOptions::new(Funding::Prepaid).with_refund(payer),
-            |c| {
-                require_authority(c.try_creator()?, &creator_addr)?;
-                let mint = c.try_mint()?;
-                let bump = [c.try_bump()?];
-                require_pda_address_with_bump(
-                    &curve_addr,
-                    &[CURVE_SEED, mint.as_ref(), &bump],
-                    program_id,
-                )?;
-                if c.try_complete()? {
-                    return Err(ProgramError::from(LaunchpadError::CurveComplete).into());
-                }
-                if c.presale_allowlist().try_get(&buyer)?.is_some() {
-                    c.presale_allowlist_mut().remove(&buyer)?;
-                    c.shrink_to_fit()?;
-                }
-                Ok(())
-            },
-        )?;
+        let mut opts = EditOptions::new(Funding::Prepaid);
+        if payer.lamports() > 0 {
+            opts = opts.with_refund(payer);
+        }
+        Curve::with_edit_options(curve, program_id, opts, |c| {
+            require_authority(c.try_creator()?, &creator_addr)?;
+            let mint = c.try_mint()?;
+            let bump = [c.try_bump()?];
+            require_pda_address_with_bump(
+                &curve_addr,
+                &[CURVE_SEED, mint.as_ref(), &bump],
+                program_id,
+            )?;
+            if c.try_complete()? {
+                return Err(ProgramError::from(LaunchpadError::CurveComplete).into());
+            }
+            if c.presale_allowlist().try_get(&buyer)?.is_some() {
+                c.presale_allowlist_mut().remove(&buyer)?;
+                c.shrink_to_fit()?;
+            }
+            Ok(())
+        })?;
         return Ok(());
     }
 
@@ -475,6 +487,11 @@ fn ix_update_metadata(
                 &[CURVE_SEED, mint.as_ref(), &bump],
                 program_id,
             )?;
+            if c.try_graduation_ts()?.is_some()
+                || !matches!(c.try_graduation_target()?, GraduationTargetRef::Pending)
+            {
+                return Err(ProgramError::from(LaunchpadError::AlreadyGraduated).into());
+            }
             c.uri_mut().set(new_uri)?;
             if let Some(tag) = new_tag {
                 c.tags_mut().push(tag)?;
