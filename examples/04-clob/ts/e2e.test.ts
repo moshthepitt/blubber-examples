@@ -247,7 +247,19 @@ describe('04-clob live LiteSVM E2E', () => {
     client.svm.airdrop(bob.address, lamports(5_000_000_000n));
     client.svm.airdrop(charlie.address, lamports(5_000_000_000n));
 
-    const [marketPda] = await findMarketPda(authority.address, baseMint.address, quoteMint.address, PROGRAM_ID);
+    const marketParams = {
+      baseLotSize: 100n,
+      quoteLotSize: 1n,
+      tickSize: 10n,
+      takerFeeBps: 25,
+    };
+    const [marketPda] = await findMarketPda(
+      authority.address,
+      baseMint.address,
+      quoteMint.address,
+      marketParams,
+      PROGRAM_ID,
+    );
     const [bidsPda] = await findBidsPda(marketPda, PROGRAM_ID);
     const [asksPda] = await findAsksPda(marketPda, PROGRAM_ID);
     const [seatsPda] = await findSeatsPda(marketPda, PROGRAM_ID);
@@ -648,6 +660,7 @@ describe('04-clob live LiteSVM E2E', () => {
         side: Side.Bid,
         limitPriceTicks: 108n,
         baseLots: 5n,
+        maxInAtoms: 5_414n,
         minOutAtoms: 500n,
       }),
     );
@@ -658,6 +671,30 @@ describe('04-clob live LiteSVM E2E', () => {
     assert.equal(charlieQuoteAfterBuy.exists, true);
     assert.equal(readSplTokenBalance(charlieBaseAfterBuy.data), 5_500n);
     assert.equal(readSplTokenBalance(charlieQuoteAfterBuy.data), 1_000_000n - 5_414n);
+
+    // Ask swap with maxInAtoms too tight (299 < 300) must reject with SlippageExceeded (0x400d).
+    await assert.rejects(
+      send(
+        charlie,
+        swapInstruction({
+          programAddress: PROGRAM_ID,
+          market: marketPda,
+          oppositeBook: bidsPda,
+          seats: seatsPda,
+          taker: charlie,
+          takerBaseAta: charlieBaseAta,
+          takerQuoteAta: charlieQuoteAta,
+          baseVault,
+          quoteVault,
+          side: Side.Ask,
+          limitPriceTicks: 100n,
+          baseLots: 3n,
+          maxInAtoms: 299n,
+          minOutAtoms: 2_992n,
+        }),
+      ),
+      /custom program error: 0x400d/,
+    );
 
     // Ask swap: Charlie sells 3 lots at 100 into Alice's resting Bid (10 -> 7 lots remaining).
     // Quote = 3 * 100 * 10 = 3,000; fee = ceil(3,000 * 25 / 10,000) = 8 -> sends 300 base, gets 2,992 quote.
@@ -676,6 +713,7 @@ describe('04-clob live LiteSVM E2E', () => {
         side: Side.Ask,
         limitPriceTicks: 100n,
         baseLots: 3n,
+        maxInAtoms: 300n,
         minOutAtoms: 2_992n,
       }),
     );
@@ -886,23 +924,33 @@ describe('04-clob live LiteSVM E2E', () => {
     assert.equal(readSplTokenBalance(rawBaseVaultEnd.data), 0n);
     assert.equal(readSplTokenBalance(rawQuoteVaultEnd.data), 0n);
 
-    // 14. CloseSeat for Alice and Bob.
+    // 14. CloseSeat: Alice closes her own seat, then authority pauses and evicts Bob's empty seat.
     await send(
       alice,
       closeSeatInstruction({
         programAddress: PROGRAM_ID,
         market: marketPda,
         seats: seatsPda,
-        trader: alice,
+        signer: alice,
       }),
     );
     await send(
-      bob,
+      authority,
+      setPausedInstruction({
+        programAddress: PROGRAM_ID,
+        market: marketPda,
+        authority,
+        paused: true,
+      }),
+    );
+    await send(
+      authority,
       closeSeatInstruction({
         programAddress: PROGRAM_ID,
         market: marketPda,
         seats: seatsPda,
-        trader: bob,
+        signer: authority,
+        seatOwner: bob.address,
       }),
     );
 

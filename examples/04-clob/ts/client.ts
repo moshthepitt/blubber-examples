@@ -139,10 +139,32 @@ export function decodeAskKey(key: bigint): DecodedOrderKey {
   };
 }
 
+export interface MarketSeedParams {
+  readonly baseLotSize: bigint;
+  readonly quoteLotSize: bigint;
+  readonly tickSize: bigint;
+  readonly takerFeeBps: number;
+}
+
+/**
+ * Pack immutable market parameters into the 26-byte seed component matching
+ * `blubber_example_clob::market_params_seed` bit-for-bit.
+ */
+export function encodeMarketParamsSeed(params: MarketSeedParams): Uint8Array {
+  const out = new Uint8Array(26);
+  const dv = new DataView(out.buffer);
+  dv.setBigUint64(0, assertU64(params.baseLotSize, 'baseLotSize'), true);
+  dv.setBigUint64(8, assertU64(params.quoteLotSize, 'quoteLotSize'), true);
+  dv.setBigUint64(16, assertU64(params.tickSize, 'tickSize'), true);
+  dv.setUint16(24, assertU16(params.takerFeeBps, 'takerFeeBps'), true);
+  return out;
+}
+
 export async function findMarketPda(
   authority: Address,
   baseMint: Address,
   quoteMint: Address,
+  params: MarketSeedParams,
   programAddress: Address,
 ): Promise<readonly [Address, number]> {
   const [pda, bump] = await getProgramDerivedAddress({
@@ -152,6 +174,7 @@ export async function findMarketPda(
       addrEnc.encode(authority),
       addrEnc.encode(baseMint),
       addrEnc.encode(quoteMint),
+      encodeMarketParamsSeed(params),
     ],
   });
   return [pda, bump];
@@ -464,18 +487,20 @@ export function swapInstruction(params: {
   side: Side;
   limitPriceTicks: bigint;
   baseLots: bigint;
+  maxInAtoms: bigint;
   minOutAtoms: bigint;
   maxFills?: number;
 }): SignedInstruction {
   const maxFills = assertU8(params.maxFills ?? MAX_FILLS_PER_IX, 'maxFills');
-  const data = new Uint8Array(1 + 1 + 8 + 8 + 8 + 1);
+  const data = new Uint8Array(1 + 1 + 8 + 8 + 8 + 8 + 1);
   const dv = new DataView(data.buffer);
   data[0] = 7;
   data[1] = assertU8(params.side, 'side');
   dv.setBigUint64(2, assertU64(params.limitPriceTicks, 'limitPriceTicks'), true);
   dv.setBigUint64(10, assertU64(params.baseLots, 'baseLots'), true);
-  dv.setBigUint64(18, assertU64(params.minOutAtoms, 'minOutAtoms'), true);
-  data[26] = maxFills;
+  dv.setBigUint64(18, assertU64(params.maxInAtoms, 'maxInAtoms'), true);
+  dv.setBigUint64(26, assertU64(params.minOutAtoms, 'minOutAtoms'), true);
+  data[34] = maxFills;
 
   return {
     programAddress: params.programAddress,
@@ -515,21 +540,32 @@ export function reclaimRentInstruction(params: {
   };
 }
 
-/** Opcode 9: `CloseSeat`. */
+/**
+ * Opcode 9: `CloseSeat`.
+ * Seat owners can close their own empty seat at any time (`seatOwner` defaults to `signer.address`).
+ * The market authority can pass another empty `seatOwner` while the market is paused to evict
+ * abandoned seats before `CloseMarket`.
+ */
 export function closeSeatInstruction(params: {
   programAddress: Address;
   market: Address;
   seats: Address;
-  trader: TransactionSigner;
+  signer: TransactionSigner;
+  seatOwner?: Address;
 }): SignedInstruction {
+  const seatOwner = params.seatOwner ?? params.signer.address;
+  const data = new Uint8Array(1 + 32);
+  data[0] = 9;
+  data.set(addrEnc.encode(seatOwner), 1);
+
   return {
     programAddress: params.programAddress,
     accounts: [
       { address: params.market, role: AccountRole.WRITABLE },
       { address: params.seats, role: AccountRole.WRITABLE },
-      { address: params.trader.address, role: AccountRole.READONLY_SIGNER, signer: params.trader },
+      { address: params.signer.address, role: AccountRole.READONLY_SIGNER, signer: params.signer },
     ],
-    data: new Uint8Array([9]),
+    data,
   };
 }
 

@@ -10,9 +10,9 @@ use blubber_example_clob::logic::{
     SEAT_SPARE_BYTES,
 };
 use blubber_example_clob::{
-    AsksBook, AsksBookInit, BidsBook, BidsBookInit, ClobError, MarketHeader, MarketHeaderInit,
-    OrderSlot, OrderType, SeatBalance, Seats, SeatsInit, SelfTradeBehavior, ASKS_SEED, BIDS_SEED,
-    MARKET_SEED, SEATS_SEED,
+    market_params_seed, AsksBook, AsksBookInit, BidsBook, BidsBookInit, ClobError, MarketHeader,
+    MarketHeaderInit, OrderSlot, OrderType, SeatBalance, Seats, SeatsInit, SelfTradeBehavior,
+    ASKS_SEED, BIDS_SEED, MARKET_SEED, SEATS_SEED,
 };
 use mollusk_svm::result::Check;
 use mollusk_svm::Mollusk;
@@ -50,15 +50,41 @@ const QUOTE_LOT_SIZE: u64 = 1;
 const TICK_SIZE: u64 = 1;
 const TAKER_FEE_BPS: u16 = 10; // 0.10%
 
-fn market_pda(authority: &Pubkey, base_mint: &Pubkey, quote_mint: &Pubkey) -> (Pubkey, u8) {
+fn default_params_seed() -> [u8; 26] {
+    market_params_seed(BASE_LOT_SIZE, QUOTE_LOT_SIZE, TICK_SIZE, TAKER_FEE_BPS)
+}
+
+fn market_pda_with_params(
+    authority: &Pubkey,
+    base_mint: &Pubkey,
+    quote_mint: &Pubkey,
+    base_lot_size: u64,
+    quote_lot_size: u64,
+    tick_size: u64,
+    taker_fee_bps: u16,
+) -> (Pubkey, u8) {
+    let params_seed = market_params_seed(base_lot_size, quote_lot_size, tick_size, taker_fee_bps);
     Pubkey::find_program_address(
         &[
             MARKET_SEED,
             authority.as_ref(),
             base_mint.as_ref(),
             quote_mint.as_ref(),
+            &params_seed,
         ],
         &PROGRAM,
+    )
+}
+
+fn market_pda(authority: &Pubkey, base_mint: &Pubkey, quote_mint: &Pubkey) -> (Pubkey, u8) {
+    market_pda_with_params(
+        authority,
+        base_mint,
+        quote_mint,
+        BASE_LOT_SIZE,
+        QUOTE_LOT_SIZE,
+        TICK_SIZE,
+        TAKER_FEE_BPS,
     )
 }
 
@@ -412,12 +438,14 @@ fn ix_swap(
     taker_side: Side,
     limit_price_ticks: u64,
     base_lots: u64,
+    max_in_atoms: u64,
     min_out_atoms: u64,
     max_fills: u8,
 ) -> Instruction {
     let mut data = vec![7, side_u8(taker_side)];
     data.extend_from_slice(&limit_price_ticks.to_le_bytes());
     data.extend_from_slice(&base_lots.to_le_bytes());
+    data.extend_from_slice(&max_in_atoms.to_le_bytes());
     data.extend_from_slice(&min_out_atoms.to_le_bytes());
     data.push(max_fills);
     Instruction {
@@ -456,16 +484,27 @@ fn ix_reclaim_rent(
     }
 }
 
-fn ix_close_seat(market: Pubkey, seats: Pubkey, trader: Pubkey) -> Instruction {
+fn ix_close_seat_for(
+    market: Pubkey,
+    seats: Pubkey,
+    signer: Pubkey,
+    seat_owner: Pubkey,
+) -> Instruction {
+    let mut data = vec![9];
+    data.extend_from_slice(seat_owner.as_ref());
     Instruction {
         program_id: PROGRAM,
         accounts: vec![
             AccountMeta::new(market, false),
             AccountMeta::new(seats, false),
-            AccountMeta::new_readonly(trader, true),
+            AccountMeta::new_readonly(signer, true),
         ],
-        data: vec![9],
+        data,
     }
+}
+
+fn ix_close_seat(market: Pubkey, seats: Pubkey, trader: Pubkey) -> Instruction {
+    ix_close_seat_for(market, seats, trader, trader)
 }
 
 fn ix_withdraw_fees(
@@ -941,6 +980,7 @@ impl LiveMarket {
         taker_side: Side,
         limit_price_ticks: u64,
         base_lots: u64,
+        max_in_atoms: u64,
         min_out_atoms: u64,
         max_fills: u8,
     ) {
@@ -960,6 +1000,7 @@ impl LiveMarket {
             taker_side,
             limit_price_ticks,
             base_lots,
+            max_in_atoms,
             min_out_atoms,
             max_fills,
         );
@@ -1324,6 +1365,7 @@ fn full_13_instruction_clob_sbf_lifecycle() {
         Side::Bid,
         102,
         5,
+        511,
         5_000,
         4,
     );
@@ -1343,6 +1385,7 @@ fn full_13_instruction_clob_sbf_lifecycle() {
         Side::Ask,
         99,
         5,
+        5_000,
         494,
         4,
     );
@@ -1552,6 +1595,7 @@ fn full_13_instruction_clob_sbf_lifecycle() {
             Side::Bid,
             200,
             1,
+            u64::MAX,
             1,
             1,
         ),
@@ -2063,12 +2107,14 @@ fn adversarial_exploit_suite_rejects_every_attack_atomically() {
     // -------------------------------------------------------------------------
     // 4. Non-canonical PDA bump & decoy non-ATA vault rejected.
     // -------------------------------------------------------------------------
+    let params_seed = default_params_seed();
     let (bad_m, _) = find_non_canonical_pda(
         &[
             MARKET_SEED,
             AUTHORITY.as_ref(),
             BASE_MINT.as_ref(),
             OTHER_MINT.as_ref(),
+            &params_seed,
         ],
         &PROGRAM,
     );
@@ -2503,6 +2549,7 @@ fn adversarial_exploit_suite_rejects_every_attack_atomically() {
             Side::Ask,
             100,
             1,
+            u64::MAX,
             1,
             4,
         ),
@@ -2522,7 +2569,7 @@ fn adversarial_exploit_suite_rejects_every_attack_atomically() {
     );
 
     // -------------------------------------------------------------------------
-    // 9. Swap SlippageExceeded rejection (0 fills & min_out_atoms too high).
+    // 9. Swap SlippageExceeded rejection (0 fills, min_out_atoms, max_in_atoms).
     // -------------------------------------------------------------------------
     assert_rejected_atomically(
         &m.mollusk,
@@ -2538,6 +2585,7 @@ fn adversarial_exploit_suite_rejects_every_attack_atomically() {
             Side::Bid,
             104, // below best ask 105 -> 0 fills
             1,
+            u64::MAX,
             1,
             4,
         ),
@@ -2569,7 +2617,41 @@ fn adversarial_exploit_suite_rejects_every_attack_atomically() {
             Side::Bid,
             105,
             5,
+            u64::MAX,
             5_001, // actual output is 5_000 base atoms < 5_001
+            4,
+        ),
+        &[
+            (m.market, m.market_acct.clone()),
+            (m.asks, m.asks_acct.clone()),
+            (m.seats, m.seats_acct.clone()),
+            (SWAPPER, system_account(10_000_000)),
+            (swapper_base_ata, swapper_base.clone()),
+            (swapper_quote_ata, swapper_quote.clone()),
+            (m.base_vault, m.base_vault_acct.clone()),
+            (m.quote_vault, m.quote_vault_acct.clone()),
+            mollusk_token::keyed_account(),
+        ],
+        ClobError::SlippageExceeded.into(),
+        0,
+    );
+    // max_in_atoms too tight: 5 lots @ 105 = 525 quote + 1 fee = 526 > 525 -> SlippageExceeded.
+    assert_rejected_atomically(
+        &m.mollusk,
+        &ix_swap(
+            m.market,
+            m.asks,
+            m.seats,
+            SWAPPER,
+            swapper_base_ata,
+            swapper_quote_ata,
+            m.base_vault,
+            m.quote_vault,
+            Side::Bid,
+            105,
+            5,
+            525, // actual input is 526 quote atoms > 525
+            5_000,
             4,
         ),
         &[
@@ -2586,6 +2668,18 @@ fn adversarial_exploit_suite_rejects_every_attack_atomically() {
         ClobError::SlippageExceeded.into(),
         0,
     );
+    // Changing immutable market parameters yields a distinct MarketHeader PDA.
+    let (default_pda, _) = market_pda(&AUTHORITY, &BASE_MINT, &QUOTE_MINT);
+    let (higher_fee_pda, _) = market_pda_with_params(
+        &AUTHORITY,
+        &BASE_MINT,
+        &QUOTE_MINT,
+        BASE_LOT_SIZE,
+        QUOTE_LOT_SIZE,
+        TICK_SIZE,
+        TAKER_FEE_BPS + 50,
+    );
+    assert_ne!(default_pda, higher_fee_pda);
 
     // -------------------------------------------------------------------------
     // 10. ReclaimRent below threshold rejection (strict hysteresis).
@@ -3278,6 +3372,140 @@ fn close_market_sweeps_unsolicited_vault_dust_closes_vaults_and_blocks_closed_ac
     );
 }
 
+#[test]
+fn close_seat_eviction_and_zero_dust_close_market_work_cleanly() {
+    let mut m = LiveMarket::create();
+
+    // Stranger (ATTACKER) opens an empty seat and Alice opens a funded seat.
+    m.open_seat(ATTACKER);
+    m.open_seat(ALICE);
+    let alice_base_ata = derive_ata(&ALICE, &BASE_MINT);
+    let alice_quote_ata = derive_ata(&ALICE, &QUOTE_MINT);
+    let mut alice_base = spl_token_account(&BASE_MINT, &ALICE, 10_000);
+    let mut alice_quote = spl_token_account(&QUOTE_MINT, &ALICE, 10_000);
+    m.deposit(
+        ALICE,
+        alice_base_ata,
+        &mut alice_base,
+        alice_quote_ata,
+        &mut alice_quote,
+        5_000,
+        0,
+    );
+
+    // While unpaused, authority CANNOT evict another user's empty seat (Unauthorized).
+    assert_rejected_atomically(
+        &m.mollusk,
+        &ix_close_seat_for(m.market, m.seats, AUTHORITY, ATTACKER),
+        &[
+            (m.market, m.market_acct.clone()),
+            (m.seats, m.seats_acct.clone()),
+            (AUTHORITY, system_account(10_000_000)),
+        ],
+        Error::from(ErrorKind::Unauthorized).into(),
+        0,
+    );
+
+    // Pause the market for wind-down.
+    m.set_paused(true);
+
+    // Non-authority stranger still CANNOT evict someone else's empty seat while paused.
+    assert_rejected_atomically(
+        &m.mollusk,
+        &ix_close_seat_for(m.market, m.seats, BOB, ATTACKER),
+        &[
+            (m.market, m.market_acct.clone()),
+            (m.seats, m.seats_acct.clone()),
+            (BOB, system_account(10_000_000)),
+        ],
+        Error::from(ErrorKind::Unauthorized).into(),
+        0,
+    );
+
+    // Paused authority CANNOT evict Alice's funded seat (InsufficientFunds).
+    assert_rejected_atomically(
+        &m.mollusk,
+        &ix_close_seat_for(m.market, m.seats, AUTHORITY, ALICE),
+        &[
+            (m.market, m.market_acct.clone()),
+            (m.seats, m.seats_acct.clone()),
+            (AUTHORITY, system_account(10_000_000)),
+        ],
+        ClobError::InsufficientFunds.into(),
+        0,
+    );
+
+    // Paused authority CAN evict ATTACKER's abandoned empty seat so it cannot DoS CloseMarket.
+    let res = m.mollusk.process_and_validate_instruction(
+        &ix_close_seat_for(m.market, m.seats, AUTHORITY, ATTACKER),
+        &[
+            (m.market, m.market_acct.clone()),
+            (m.seats, m.seats_acct.clone()),
+            (AUTHORITY, system_account(10_000_000)),
+        ],
+        &[Check::success()],
+    );
+    m.market_acct = res.get_account(&m.market).unwrap().clone();
+    m.seats_acct = res.get_account(&m.seats).unwrap().clone();
+    m.assert_invariants();
+
+    // Alice withdraws and closes her own seat while paused.
+    m.withdraw(
+        ALICE,
+        alice_base_ata,
+        &mut alice_base,
+        alice_quote_ata,
+        &mut alice_quote,
+        5_000,
+        0,
+    );
+    m.close_seat(ALICE);
+
+    // CloseMarket with 0 vault dust succeeds even if authority_base_ata is frozen and
+    // authority_quote_ata is uninitialized (dummy non-token account).
+    let frozen_base_ata = derive_ata(&AUTHORITY, &BASE_MINT);
+    let frozen_base = spl_token_account_with_state(&BASE_MINT, &AUTHORITY, 0, true); // Frozen
+    let uninit_quote_ata = derive_ata(&AUTHORITY, &QUOTE_MINT);
+    let res = m.mollusk.process_and_validate_instruction(
+        &ix_close_market(
+            m.market,
+            m.bids,
+            m.asks,
+            m.seats,
+            m.base_vault,
+            m.quote_vault,
+            frozen_base_ata,
+            uninit_quote_ata,
+            AUTHORITY,
+            RECIPIENT,
+        ),
+        &[
+            (m.market, m.market_acct.clone()),
+            (m.bids, m.bids_acct.clone()),
+            (m.asks, m.asks_acct.clone()),
+            (m.seats, m.seats_acct.clone()),
+            (m.base_vault, m.base_vault_acct.clone()),
+            (m.quote_vault, m.quote_vault_acct.clone()),
+            (frozen_base_ata, frozen_base),
+            (uninit_quote_ata, Account::default()),
+            (AUTHORITY, system_account(10_000_000)),
+            (RECIPIENT, system_account(1_000_000)),
+            mollusk_token::keyed_account(),
+        ],
+        &[Check::success()],
+    );
+    for pk in [
+        m.market,
+        m.bids,
+        m.asks,
+        m.seats,
+        m.base_vault,
+        m.quote_vault,
+    ] {
+        assert_eq!(res.get_account(&pk).unwrap().lamports, 0);
+    }
+}
+
 // =============================================================================
 // Live SBF v3 CU Benchmark Harness (N = 500, N = 2,048, N = 10,000)
 // =============================================================================
@@ -3841,6 +4069,7 @@ fn sbf_v3_clob_cu_benchmarks() {
                     Side::Bid,
                     fx.best_ask_price,
                     10,
+                    u64::MAX,
                     10_000,
                     1,
                 ),

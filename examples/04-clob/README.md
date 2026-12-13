@@ -9,13 +9,13 @@ The program forbids `unsafe` (`#![forbid(unsafe_code)]`), runs without a heap al
 Every mutable collection sits as the sole variable-width field of its own static PDA. That layout triggers Blubber v0.4.0's `Offset::Tail` fast paths (`pop_last_n`, `extend_sorted`, `remove_sorted`, and in-place `FixedMapMut` via `get_mut` / `get_two_mut`), minimising byte movement and avoiding realloc churn with pre-reserved spare capacity (`BOOK_SPARE_BYTES = 2,048`, `SEAT_SPARE_BYTES = 1,024`).
 
 ```text
-                 +-----------------------------------------------------+
-                 | MarketHeader PDA                                    |
-                 | seeds: ["market", authority, base_mint, quote_mint] |
-                 | fixed prefix (249 B): config, bumps, vaults,        |
-                 |   lot/tick/fee, next_seq, totals                    |
-                 | trailing variable field: label (Str)                |
-                 +------+------------+------------+------------+-------+
+                 +-------------------------------------------------------------------+
+                 | MarketHeader PDA                                                  |
+                 | seeds: ["market", authority, base_mint, quote_mint, params_seed]  |
+                 | fixed prefix (249 B): config, bumps, vaults,                      |
+                 |   lot/tick/fee, next_seq, totals                                  |
+                 | trailing variable field: label (Str)                              |
+                 +------+------------+------------+------------+---------------------+
                         |            |            |            |
           +-------------+            |            |            +-------------+
           |                          |            |                          |
@@ -49,11 +49,11 @@ Blubber maps store entries in ascending key order, so placing the best price and
 | Post many resting orders from one seat | Exceeding the per-seat open-order cap | Each seat is capped at `MAX_OPEN_ORDERS_PER_SEAT = 128` simultaneous resting orders; exceeding it fails with `MaxOpenOrdersExceeded` (`0x4013`). |
 | Cancel multiple orders in `BatchUpdate` | Passing `cancelKeys` unsorted or with duplicates | `cancelKeys` must be strictly ascending `u128` keys (at most `MAX_BATCH_OPS = 16`); unsorted keys fail with `InvalidBatch` (`0x4010`). |
 | Requote near the spread with `BatchUpdate` | Expecting `BatchUpdate` to cross and fill resting orders | `BatchUpdate` is PostOnly; any posted price crossing the opposite BBO aborts with `PostOnlyWouldCross` (`0x400A`). |
-| Execute a one-shot taker trade | Opening a `Seats` entry for an aggregator or retail wallet | Use `Swap` (opcode `7`): settles directly against the SPL vaults with no seat entry, and aborts on self-trade. |
-| Pause the market in an emergency | Assuming `SetPaused(true)` freezes user withdrawals | Pausing blocks `OpenSeat`, `Deposit`, `PlaceOrder`, `BatchUpdate`, and `Swap`, while `CancelOrder`, `Withdraw`, and `CloseSeat` stay open so trader funds are never trapped. |
+| Execute a one-shot taker trade | Opening a `Seats` entry for an aggregator or retail wallet | Use `Swap` (opcode `7`): settles directly against the SPL vaults with no seat entry, enforces both `max_in_atoms` and `min_out_atoms` bounds, and aborts on self-trade. |
+| Pause the market in an emergency | Assuming `SetPaused(true)` freezes user withdrawals | Pausing blocks `OpenSeat`, `Deposit`, `PlaceOrder`, `BatchUpdate`, and `Swap`, while `CancelOrder`, `Withdraw`, and `CloseSeat` stay open so trader funds are never trapped (and the authority can evict abandoned empty seats while paused). |
 | Shrink sparse book or seat accounts | Calling `ReclaimRent` before spare capacity reaches 4,096 bytes | `ReclaimRent` enforces strict rent hysteresis (`spare >= 4,096` bytes, no override flag) and returns `BelowReclaimThreshold` (`0x4011`) below threshold. |
 | Collect accrued taker fees | Passing a third-party quote token account to `WithdrawFees` | `fee_destination_ata` must be an SPL Token account for `quote_mint` owned by `market.authority`. |
-| Close a market | Calling `CloseMarket` while seats, orders, custody totals, or fees remain | All orders must be cancelled, all trader funds withdrawn, all fees withdrawn, and all seats closed; `CloseMarket` then sweeps any unsolicited vault dust to `authority`'s ATAs, closes both SPL Token vaults, and closes all 4 Blubber PDAs. |
+| Close a market | Calling `CloseMarket` while seats, orders, custody totals, or fees remain | All orders must be cancelled, all trader funds withdrawn, all fees withdrawn, and all seats closed (authority can pause and evict abandoned empty seats via `CloseSeat`); `CloseMarket` then sweeps any unsolicited vault dust to `authority`'s ATAs (only validating an ATA when its vault holds dust > 0), closes both SPL Token vaults, and closes all 4 Blubber PDAs. |
 | Read BBO or one order off-chain | Decoding the entire `BidsBook` or `AsksBook` to inspect one key | Use `viewBlubberAccount` (`blubber-client/kit`) or `viewAccount` (`blubber-client/view`) for O(1) `.last()` BBO reads and O(log N) `MapView.get(orderKey)` lookups on raw wire bytes. |
 | Poll market config and counters | Fetching trailing `label` bytes on every RPC poll | Use `fetchAllMarketHeaderFixedPrefixes` / `fetchProgramMarketHeaderFixedPrefixes` to stream fixed-prefix fields via RPC `dataSlice`. |
 
@@ -68,12 +68,12 @@ Blubber maps store entries in ascending key order, so placing the best price and
 | `4` | `PlaceOrder` | `trader` | `market`, `bids`, `asks`, `seats`, `trader`, System | Matches up to 16 fills against the opposite book tail (`Limit`, `PostOnly`, `ImmediateOrCancel`, `FillOrKill`), settles seats in one pass, and posts any non-crossing remainder (never resting across unconsumed opposite liquidity). |
 | `5` | `CancelOrder` | `trader` | `market`, `book`, `seats`, `trader` | Removes one resting order via `remove_sorted(&[key])` and unlocks locked funds (allowed while paused). |
 | `6` | `BatchUpdate` | `trader` | `market`, `own_book`, `opposite_book`, `seats`, `trader`, System | Atomic PostOnly market-maker requote: batch-cancels up to 16 sorted keys and inserts up to 16 new orders via `extend_sorted` in one book edit. |
-| `7` | `Swap` | `taker` | `market`, `opposite_book`, `seats`, `taker`, taker ATAs, vault ATAs, Token | Crankless wallet-to-wallet IOC swap with slippage guard (`min_out_atoms`); requires no `Seats` entry for the taker. |
+| `7` | `Swap` | `taker` | `market`, `opposite_book`, `seats`, `taker`, taker ATAs, vault ATAs, Token | Crankless wallet-to-wallet IOC swap with two-sided slippage guard (`max_in_atoms` and `min_out_atoms`); requires no `Seats` entry for the taker. |
 | `8` | `ReclaimRent` | `authority` | `market`, `target`, `authority`, `recipient` | Calls `shrink_to_fit()` on `BidsBook`, `AsksBook`, or `Seats` once spare bytes reach 4,096 B and refunds freed rent lamports to `recipient`. |
-| `9` | `CloseSeat` | `trader` | `market`, `seats`, `trader` | Removes a zero-balance, zero-open-order seat from `Seats` (allowed while paused). |
+| `9` | `CloseSeat` | `signer` (`seat_owner` or paused `authority`) | `market`, `seats`, `signer` | Removes a zero-balance, zero-open-order seat from `Seats` (self-close allowed any time; authority eviction of abandoned empty seats allowed while paused). |
 | `10` | `WithdrawFees` | `authority` | `market`, `authority`, `quote_vault`, `fee_destination_ata`, Token | Transfers accrued `collected_quote_fees` from `quote_vault` to `authority`'s quote ATA. |
 | `11` | `SetPaused` | `authority` | `market`, `authority` | Toggles `paused` in `MarketHeader`. |
-| `12` | `CloseMarket` | `authority` | `market`, `bids`, `asks`, `seats`, `base_vault`, `quote_vault`, `authority_base_ata`, `authority_quote_ata`, `authority`, `recipient`, Token | Verifies zero orders, seats, fees, and custody totals, sweeps any unsolicited vault dust to `authority`'s ATAs, closes both SPL Token vaults, and closes all 4 Blubber PDAs, refunding rent to `recipient`. |
+| `12` | `CloseMarket` | `authority` | `market`, `bids`, `asks`, `seats`, `base_vault`, `quote_vault`, `authority_base_ata`, `authority_quote_ata`, `authority`, `recipient`, Token | Verifies zero orders, seats, fees, and custody totals, sweeps any unsolicited vault dust > 0 to `authority`'s ATAs, closes both SPL Token vaults, and closes all 4 Blubber PDAs, refunding rent to `recipient`. |
 
 ### Custom Error Codes (`ClobError`)
 
@@ -108,14 +108,14 @@ Measured against the compiled `blubber_example_clob.so` (`v3` target, 0 stack-fr
 | --- | ---: | ---: | ---: |
 | `OpenSeat` | 5,529 | 5,529 | 5,529 |
 | `Deposit` (single-leg quote, incl. SPL CPI) | 10,695 | 10,695 | 10,695 |
-| `Withdraw` (single-leg quote, incl. SPL CPI) | 10,717 | 10,717 | 10,717 |
+| `Withdraw` (single-leg quote, incl. SPL CPI) | 10,729 | 10,729 | 10,729 |
 | `PlaceOrder` Limit BBO (tail append) | 8,732 | 8,732 | 8,732 |
 | `PlaceOrder` Limit Mid (mid-book insert) | 9,678 | 10,078 | 11,399 |
 | `CancelOrder` BBO (`remove_sorted(&[key])`) | 6,764 | 7,058 | 7,254 |
 | `CancelOrder` Mid (`remove_sorted(&[key])`) | 6,201 | 6,399 | 7,417 |
 | `PlaceOrder` IOC 1-fill | 9,468 | 9,468 | 9,468 |
 | `PlaceOrder` IOC 10-fill BBO sweep (`pop_last_n(10)`) | 21,707 | 21,707 | 21,707 |
-| `Swap` wallet-to-wallet 1-fill (incl. 2 SPL Token CPIs) | 16,026 | 16,026 | 16,026 |
+| `Swap` wallet-to-wallet 1-fill (incl. 2 SPL Token CPIs) | 16,055 | 16,055 | 16,055 |
 | `BatchUpdate` 10-cancel + 10-post at BBO | 25,871 | 26,490 | 27,428 |
 | `BatchUpdate` 10-cancel + 10-post spread | 36,405 | 43,747 | 49,276 |
 | `ReclaimRent` (`shrink_to_fit`, 8 KiB reclaimed) | 2,645 | 2,645 | 2,645 |

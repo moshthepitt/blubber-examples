@@ -37,8 +37,8 @@ use blubber::{Entry, ErrorKind, MapMut, MapRef};
 use pinocchio_associated_token_account::instructions::CreateIdempotent;
 use pinocchio_guard::{
     require_authority, require_canonical_pda, require_distinct, require_eof, require_program,
-    require_signer, require_spl_token_account, require_spl_token_vault_ata, take_bool, take_str,
-    take_u128, take_u16, take_u64, take_u8,
+    require_signer, require_spl_token_account, require_spl_token_vault_ata, take_address,
+    take_bool, take_str, take_u128, take_u16, take_u64, take_u8,
 };
 use pinocchio_token::instructions::{CloseAccount as SplCloseAccount, Transfer as SplTransfer};
 
@@ -52,6 +52,23 @@ pub const MARKET_SEED: &[u8] = b"market";
 pub const BIDS_SEED: &[u8] = b"bids";
 pub const ASKS_SEED: &[u8] = b"asks";
 pub const SEATS_SEED: &[u8] = b"seats";
+
+/// Pack immutable market parameters into the 26-byte seed component bound into
+/// the `MarketHeader` PDA so a closed market cannot be recreated at the same
+/// address with altered lot, tick or fee rules.
+pub fn market_params_seed(
+    base_lot_size: u64,
+    quote_lot_size: u64,
+    tick_size: u64,
+    taker_fee_bps: u16,
+) -> [u8; 26] {
+    let mut out = [0u8; 26];
+    out[0..8].copy_from_slice(&base_lot_size.to_le_bytes());
+    out[8..16].copy_from_slice(&quote_lot_size.to_le_bytes());
+    out[16..24].copy_from_slice(&tick_size.to_le_bytes());
+    out[24..26].copy_from_slice(&taker_fee_bps.to_le_bytes());
+    out
+}
 
 #[cfg(target_os = "solana")]
 blubber::pinocchio_sdk::program_entrypoint!(process_instruction, 16);
@@ -344,12 +361,19 @@ fn transfer_from_vault(
     snap: &MarketSnapshot,
     amount: u64,
 ) -> ProgramResult {
+    let params_seed = market_params_seed(
+        snap.params.base_lot_size,
+        snap.params.quote_lot_size,
+        snap.params.tick_size,
+        snap.params.taker_fee_bps,
+    );
     let bump_slice = [snap.bump];
     let seeds = [
         Seed::from(MARKET_SEED),
         Seed::from(snap.authority.as_ref()),
         Seed::from(snap.base_mint.as_ref()),
         Seed::from(snap.quote_mint.as_ref()),
+        Seed::from(&params_seed),
         Seed::from(&bump_slice),
     ];
     let signer = Signer::from(&seeds);
@@ -364,12 +388,19 @@ fn close_vault_account(
     market: &AccountView,
     snap: &MarketSnapshot,
 ) -> ProgramResult {
+    let params_seed = market_params_seed(
+        snap.params.base_lot_size,
+        snap.params.quote_lot_size,
+        snap.params.tick_size,
+        snap.params.taker_fee_bps,
+    );
     let bump_slice = [snap.bump];
     let seeds = [
         Seed::from(MARKET_SEED),
         Seed::from(snap.authority.as_ref()),
         Seed::from(snap.base_mint.as_ref()),
         Seed::from(snap.quote_mint.as_ref()),
+        Seed::from(&params_seed),
         Seed::from(&bump_slice),
     ];
     let signer = Signer::from(&seeds);
@@ -561,7 +592,9 @@ fn ix_create_market(
     require_all_distinct(&[market, bids, asks, seats])?;
     require_distinct(base_vault, quote_vault)?;
 
-    // Scope market PDA by authority so nobody can front-run or squat a token pair.
+    // Scope market PDA by authority and immutable market params so nobody can
+    // front-run a token pair or close-and-recreate at the same address with altered rules.
+    let params_seed = market_params_seed(base_lot_size, quote_lot_size, tick_size, taker_fee_bps);
     let market_addr = *market.address();
     let bump = require_canonical_pda(
         market,
@@ -570,6 +603,7 @@ fn ix_create_market(
             authority_addr.as_ref(),
             base_mint_addr.as_ref(),
             quote_mint_addr.as_ref(),
+            &params_seed,
         ],
         program_id,
     )?;
@@ -686,12 +720,14 @@ fn create_market_pdas(
     label: &str,
 ) -> ProgramResult {
     let market_addr = *market.address();
+    let params_seed = market_params_seed(base_lot_size, quote_lot_size, tick_size, taker_fee_bps);
     let market_bump_slice = [bump];
-    let market_seeds: [&[u8]; 5] = [
+    let market_seeds: [&[u8]; 6] = [
         MARKET_SEED,
         authority.as_ref(),
         base_mint.as_ref(),
         quote_mint.as_ref(),
+        &params_seed,
         &market_bump_slice,
     ];
     MarketHeader::create_with_options(
@@ -1720,6 +1756,7 @@ fn ix_swap(program_id: &Address, accounts: &mut [AccountView], payload: &[u8]) -
     let (side_b, rest) = take_u8(payload)?;
     let (limit_price_ticks, rest) = take_u64(rest)?;
     let (base_lots, rest) = take_u64(rest)?;
+    let (max_in_atoms, rest) = take_u64(rest)?;
     let (min_out_atoms, rest) = take_u64(rest)?;
     let (max_fills_u8, rest) = take_u8(rest)?;
     require_eof(rest)?;
@@ -1790,7 +1827,7 @@ fn ix_swap(program_id: &Address, accounts: &mut [AccountView], payload: &[u8]) -
         snap.params,
         snap.totals,
     )?;
-    if taker_out < min_out_atoms {
+    if taker_in > max_in_atoms || taker_out < min_out_atoms {
         return Err(ClobError::SlippageExceeded.into());
     }
 
@@ -1940,23 +1977,32 @@ fn ix_close_seat(
     accounts: &mut [AccountView],
     payload: &[u8],
 ) -> ProgramResult {
-    let [market, seats, trader] = accounts else {
+    let [market, seats, signer] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
-    require_eof(payload)?;
-    let trader_addr = *require_signer(trader)?;
+    let (seat_owner, rest) = take_address(payload)?;
+    require_eof(rest)?;
+    let signer_addr = *require_signer(signer)?;
     require_distinct(market, seats)?;
 
-    // Closing an empty seat stays allowed even while paused.
     let market_addr = *market.address();
     let snap = load_market_snapshot(market, program_id)?;
 
-    let keys = [trader_addr];
+    // Seat owners can always close their own empty seat (even while paused).
+    // The market authority can evict abandoned empty seats only while paused so
+    // empty seats cannot permanently grief `CloseMarket`.
+    let is_self = address_eq(&signer_addr, &seat_owner);
+    let is_paused_authority = snap.paused && address_eq(&signer_addr, &snap.authority);
+    if !is_self && !is_paused_authority {
+        return Err(blubber::Error::from(ErrorKind::Unauthorized).into());
+    }
+
+    let keys = [seat_owner];
     Seats::with_edit(seats, program_id, Funding::Prepaid, |s| {
         require_belongs_to_market(s.try_market()?, &market_addr)?;
         let cur = s
             .entries()
-            .try_get(&trader_addr)?
+            .try_get(&seat_owner)?
             .ok_or(ProgramError::from(ClobError::SeatNotFound))?;
         logic::check_seat_closeable(to_seat_state(cur)).map_err(map_logic_err)?;
         let removed = s.entries_mut().remove_sorted(&keys)?;
@@ -2063,10 +2109,15 @@ fn ix_close_market(
 
     let authority_addr = *require_signer(authority)?;
     require_program(token_program, &pinocchio_token::ID)?;
-    require_all_distinct(&[market, bids, asks, seats, recipient])?;
-    require_distinct(base_vault, quote_vault)?;
-    require_distinct(base_vault, authority_base_ata)?;
-    require_distinct(quote_vault, authority_quote_ata)?;
+    require_all_distinct(&[
+        market,
+        bids,
+        asks,
+        seats,
+        base_vault,
+        quote_vault,
+        recipient,
+    ])?;
 
     let market_addr = *market.address();
     let snap = load_market_snapshot(market, program_id)?;
@@ -2089,8 +2140,14 @@ fn ix_close_market(
         &snap.quote_mint,
         &market_addr,
     )?;
-    let _ = require_spl_token_account(authority_base_ata, &snap.base_mint, &authority_addr)?;
-    let _ = require_spl_token_account(authority_quote_ata, &snap.quote_mint, &authority_addr)?;
+    if base_dust > 0 {
+        require_distinct(base_vault, authority_base_ata)?;
+        let _ = require_spl_token_account(authority_base_ata, &snap.base_mint, &authority_addr)?;
+    }
+    if quote_dust > 0 {
+        require_distinct(quote_vault, authority_quote_ata)?;
+        let _ = require_spl_token_account(authority_quote_ata, &snap.quote_mint, &authority_addr)?;
+    }
 
     read_book(bids, &market_addr, program_id, Side::Bid, |orders| {
         if !orders.try_is_empty()? {
