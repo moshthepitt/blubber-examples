@@ -25,6 +25,10 @@ const EXAMPLES: &[(&str, &str)] = &[
         "examples/03-launchpad/src/state.rs",
         "examples/03-launchpad/ts/schema.ts",
     ),
+    (
+        "examples/04-clob/src/state.rs",
+        "examples/04-clob/ts/schema.ts",
+    ),
 ];
 
 fn repo_root() -> PathBuf {

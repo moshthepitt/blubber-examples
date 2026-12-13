@@ -171,6 +171,12 @@ pub fn take_u64(input: &[u8]) -> Result<(u64, &[u8]), ProgramError> {
 }
 
 #[inline(always)]
+pub fn take_u128(input: &[u8]) -> Result<(u128, &[u8]), ProgramError> {
+    let (bytes, rest) = take_array::<16>(input)?;
+    Ok((u128::from_le_bytes(bytes), rest))
+}
+
+#[inline(always)]
 pub fn take_i64(input: &[u8]) -> Result<(i64, &[u8]), ProgramError> {
     let (bytes, rest) = take_array::<8>(input)?;
     Ok((i64::from_le_bytes(bytes), rest))
@@ -291,5 +297,12 @@ mod tests {
         assert!(take_bool(&[2]).is_err());
         // Invalid UTF-8 rejected.
         assert!(take_str(&[2, 0, 0xff, 0xfe], 10).is_err());
+        // u128 round-trip and short-slice rejection.
+        let wide = 0x0123_4567_89ab_cdef_fedc_ba98_7654_3210u128;
+        let wide_bytes = wide.to_le_bytes();
+        let (parsed, rest) = take_u128(&wide_bytes).unwrap();
+        assert_eq!(parsed, wide);
+        assert!(require_eof(rest).is_ok());
+        assert!(take_u128(&[0u8; 15]).is_err());
     }
 }

@@ -411,6 +411,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "blubber-example-clob"
+version = "0.1.0"
+dependencies = [
+ "blubber",
+ "blubber-codegen",
+ "mollusk-svm",
+ "mollusk-svm-programs-token",
+ "pinocchio-associated-token-account",
+ "pinocchio-guard",
+ "pinocchio-system",
+ "pinocchio-token",
+ "proptest",
+ "solana-account",
+ "solana-instruction 4.0.0",
+ "solana-pubkey 4.4.0",
+ "solana-sdk-ids",
+ "test-support",
+ "vstd",
+]
+
+[[package]]
 name = "blubber-example-launchpad"
 version = "0.1.0"
 dependencies = [
@@ -3488,6 +3509,7 @@ version = "0.1.0"
 dependencies = [
  "blubber",
  "mollusk-svm",
+ "mollusk-svm-programs-token",
  "solana-account",
  "solana-instruction 4.0.0",
  "solana-program-runtime",

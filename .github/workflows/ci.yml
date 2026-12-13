@@ -24,7 +24,7 @@ jobs:
       - name: Check minimum Rust on program libraries
         run: |
           rustup toolchain install 1.89.0 --profile minimal
-          cargo +1.89.0 check --locked --lib -p pinocchio-guard -p blubber-example-todo-notes -p blubber-example-allowlist-vault -p blubber-example-launchpad
+          cargo +1.89.0 check --locked --lib -p pinocchio-guard -p blubber-example-todo-notes -p blubber-example-allowlist-vault -p blubber-example-launchpad -p blubber-example-clob
 
   sbf-and-mollusk:
     runs-on: ubuntu-latest
@@ -139,5 +139,10 @@ jobs:
       - name: Verify 02-allowlist-vault/src/logic.rs directly with Verus
         run: |
           out=$(verus --crate-type=lib --no-cheating examples/02-allowlist-vault/src/logic.rs)
+          printf '%s\n' "$out"
+          grep -Eq 'verification results:: [1-9][0-9]* verified, 0 errors' <<<"$out"
+      - name: Verify 04-clob/src/logic.rs directly with Verus
+        run: |
+          out=$(verus --crate-type=lib --no-cheating examples/04-clob/src/logic.rs)
           printf '%s\n' "$out"
           grep -Eq 'verification results:: [1-9][0-9]* verified, 0 errors' <<<"$out"

@@ -14,6 +14,10 @@ use solana_account::Account;
 use solana_instruction::{AccountMeta, Instruction};
 use solana_pubkey::Pubkey;
 use solana_sdk_ids::system_program::ID as SYSTEM;
+use test_support::spl::{
+    add_token_programs, ata_program_id, derive_ata as derive_ata_with_bump, spl_mint_account,
+    spl_token_account_with_state as spl_token_account, token_balance, token_program_id,
+};
 use test_support::{
     assert_rejected_atomically, find_non_canonical_pda, mollusk_for, system_account,
 };
@@ -28,14 +32,6 @@ const MINT: Pubkey = Pubkey::new_from_array([0x27; 32]);
 const OTHER_MINT: Pubkey = Pubkey::new_from_array([0x28; 32]);
 const FAKE_TOKEN_PROG: Pubkey = Pubkey::new_from_array([0x29; 32]);
 
-fn token_program_id() -> Pubkey {
-    Pubkey::new_from_array(pinocchio_token::ID.to_bytes())
-}
-
-fn ata_program_id() -> Pubkey {
-    Pubkey::new_from_array(pinocchio_associated_token_account::ID.to_bytes())
-}
-
 fn vault_pda(authority: &Pubkey, mint: &Pubkey) -> (Pubkey, u8) {
     Pubkey::find_program_address(&[VAULT_SEED, authority.as_ref(), mint.as_ref()], &PROGRAM)
 }
@@ -45,40 +41,12 @@ fn rent_payer_pda(vault: &Pubkey) -> (Pubkey, u8) {
 }
 
 fn derive_ata(wallet: &Pubkey, mint: &Pubkey) -> Pubkey {
-    let token = token_program_id();
-    let ata = ata_program_id();
-    Pubkey::find_program_address(&[wallet.as_ref(), token.as_ref(), mint.as_ref()], &ata).0
-}
-
-/// Build an initialized SPL Token Mint (82 bytes) without pulling spl-token-interface.
-fn spl_mint_account(mint_authority: &Pubkey, supply: u64, decimals: u8) -> Account {
-    let mut data = vec![0u8; 82];
-    data[0..4].copy_from_slice(&1u32.to_le_bytes()); // COption::Some(mint_authority)
-    data[4..36].copy_from_slice(mint_authority.as_ref());
-    data[36..44].copy_from_slice(&supply.to_le_bytes());
-    data[44] = decimals;
-    data[45] = 1; // is_initialized = true
-    Account::new_with_data(2_000_000, data, &token_program_id())
-}
-
-/// Build an initialized SPL Token Account (165 bytes).
-fn spl_token_account(mint: &Pubkey, owner: &Pubkey, amount: u64, frozen: bool) -> Account {
-    let mut data = vec![0u8; 165];
-    data[0..32].copy_from_slice(mint.as_ref());
-    data[32..64].copy_from_slice(owner.as_ref());
-    data[64..72].copy_from_slice(&amount.to_le_bytes());
-    data[108] = if frozen { 2 } else { 1 }; // AccountState::Initialized / Frozen
-    Account::new_with_data(2_500_000, data, &token_program_id())
-}
-
-fn token_balance(acct: &Account) -> u64 {
-    u64::from_le_bytes(acct.data[64..72].try_into().unwrap())
+    derive_ata_with_bump(wallet, mint).0
 }
 
 fn setup_mollusk() -> Mollusk {
     let mut mollusk = mollusk_for(&PROGRAM, "blubber_example_allowlist_vault");
-    mollusk_token::add_program(&mut mollusk);
-    mollusk_ata::add_program(&mut mollusk);
+    add_token_programs(&mut mollusk);
     mollusk.sysvars_mut().clock.unix_timestamp = 1_000;
     mollusk
 }

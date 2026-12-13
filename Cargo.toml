@@ -8,6 +8,7 @@ members = [
     "examples/02-allowlist-vault",
     "examples/03-launchpad",
     "examples/03-launchpad/indexer",
+    "examples/04-clob",
 ]
 
 [workspace.package]
