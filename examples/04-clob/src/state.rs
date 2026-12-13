@@ -1,6 +1,6 @@
 //! On-chain account schemas for `04-clob`.
 //!
-//! Architecture: Pure Option A on Blubber v0.4.0 — four static PDAs:
+//! Architecture: Pure Option A on Blubber v0.4.0 - four static PDAs:
 //! - [`MarketHeader`]: market config, vault addresses, sequence counter, totals and label.
 //! - [`BidsBook`]: sole-variable-field `Map<u128, OrderSlot>` with best bid at the tail.
 //! - [`AsksBook`]: sole-variable-field `Map<u128, OrderSlot>` with best ask at the tail.

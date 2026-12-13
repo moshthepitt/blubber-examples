@@ -7,7 +7,8 @@ use std::collections::BTreeMap;
 
 use blubber::{Address, SliceStore};
 use blubber_example_clob::logic::{
-    self, LogicError, MarketParams, MarketTotals, SeatState, Side, BPS_DENOM, MAX_TAKER_FEE_BPS,
+    self, LogicError, MarketParams, MarketTotals, SeatState, Side, BPS_DENOM,
+    MAX_OPEN_ORDERS_PER_SEAT, MAX_TAKER_FEE_BPS,
 };
 use blubber_example_clob::{
     AsksBook, AsksBookInit, BidsBook, BidsBookInit, MarketHeader, MarketHeaderInit, OrderSlot,
@@ -203,6 +204,35 @@ fn host_slice_store_roundtrip_all_four_accounts_and_fixed_prefix() {
         Some(alice_bal)
     );
     assert_eq!(seats_view.entries().try_get(&bob).unwrap(), Some(bob_bal));
+}
+
+#[test]
+fn plan_lock_order_enforces_max_open_orders_per_seat() {
+    let params = MarketParams {
+        base_lot_size: 1_000,
+        quote_lot_size: 1,
+        tick_size: 1,
+        taker_fee_bps: 10,
+    };
+    for side in [Side::Bid, Side::Ask] {
+        let seat_at_limit_minus_one = SeatState {
+            base_free: 1_000_000,
+            base_locked: 0,
+            quote_free: 1_000_000,
+            quote_locked: 0,
+            open_orders: MAX_OPEN_ORDERS_PER_SEAT - 1,
+        };
+        let next = logic::plan_lock_order(seat_at_limit_minus_one, side, 1, 100, params)
+            .expect("order #128 should be allowed");
+        assert_eq!(next.open_orders, MAX_OPEN_ORDERS_PER_SEAT);
+
+        let rejected = logic::plan_lock_order(next, side, 1, 100, params);
+        assert_eq!(rejected, Err(LogicError::MaxOpenOrdersExceeded));
+        assert_eq!(
+            logic::plan_lock_order(next, side.opposite(), 1, 100, params),
+            Err(LogicError::MaxOpenOrdersExceeded)
+        );
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -451,10 +481,7 @@ proptest! {
                             book.remove(idx);
                         }
                     } else {
-                        let taker_side = match order.side {
-                            Side::Bid => Side::Ask,
-                            Side::Ask => Side::Bid,
-                        };
+                        let taker_side = order.side.opposite();
                         let maker_s = seats[&order.maker];
                         let taker_s = seats[&taker];
                         if let Ok((next_m, next_tk, next_t)) = logic::plan_fill_distinct(
@@ -507,10 +534,7 @@ proptest! {
                     let order = book[idx].clone();
                     let actual_fill = fill_lots.min(order.base_lots);
                     let fully_filled = actual_fill == order.base_lots;
-                    let taker_side = match order.side {
-                        Side::Bid => Side::Ask,
-                        Side::Ask => Side::Bid,
-                    };
+                    let taker_side = order.side.opposite();
                     let maker_s = seats[&order.maker];
                     if let Ok(step) = logic::plan_wallet_swap_fill(
                         maker_s,
@@ -570,6 +594,35 @@ proptest! {
                 quote_vault
             );
             prop_assert_eq!(sum_open_orders as usize, book.len());
+            for s in seats.values() {
+                prop_assert!(s.open_orders <= MAX_OPEN_ORDERS_PER_SEAT);
+            }
         }
+    }
+
+    #[test]
+    fn max_open_orders_per_seat_cap_never_exceeded(
+        side in arb_side(),
+        open_orders in MAX_OPEN_ORDERS_PER_SEAT..=u64::MAX,
+        base_lots in 1u64..100,
+        price_ticks in 1u64..100,
+    ) {
+        let params = MarketParams {
+            base_lot_size: 100,
+            quote_lot_size: 1,
+            tick_size: 1,
+            taker_fee_bps: 10,
+        };
+        let seat = SeatState {
+            base_free: u64::MAX / 4,
+            base_locked: 0,
+            quote_free: u64::MAX / 4,
+            quote_locked: 0,
+            open_orders,
+        };
+        prop_assert_eq!(
+            logic::plan_lock_order(seat, side, base_lots, price_ticks, params),
+            Err(LogicError::MaxOpenOrdersExceeded)
+        );
     }
 }

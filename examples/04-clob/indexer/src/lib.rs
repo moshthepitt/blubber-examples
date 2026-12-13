@@ -5,8 +5,8 @@
 
 #![forbid(unsafe_code)]
 
-use blubber::Address;
-use blubber_example_clob::{logic, AsksBook, BidsBook, MarketHeader, Seats};
+use blubber::{Address, MapRef};
+use blubber_example_clob::{logic, AsksBook, BidsBook, MarketHeader, OrderSlot, Seats};
 
 /// Best resting price level (price in ticks and size in base lots) at top of book.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -103,6 +103,20 @@ pub fn decode_market_fixed_prefix(
     }))
 }
 
+/// Decode the O(1) top-of-book entry from the tail of a `BidsBook` or `AsksBook` map.
+fn decode_top_of_book(
+    side: logic::Side,
+    orders: MapRef<'_, u128, OrderSlot>,
+) -> Result<Option<TopOfBook>, blubber::Error> {
+    Ok(orders.try_last_key_value()?.map(|(key, slot)| {
+        let (price_ticks, _) = logic::decode_order_key(side, key);
+        TopOfBook {
+            price_ticks,
+            base_lots: slot.base_lots,
+        }
+    }))
+}
+
 /// Decode raw account bytes from Yellowstone gRPC, Carbon or Vixen by matching
 /// the 8-byte Blubber discriminator across all four CLOB account schemas.
 pub fn decode_clob_account(data: &[u8]) -> Result<Option<IndexedAccount>, blubber::Error> {
@@ -135,17 +149,7 @@ pub fn decode_clob_account(data: &[u8]) -> Result<Option<IndexedAccount>, blubbe
     if disc == BidsBook::DISCRIMINATOR {
         let b = BidsBook::load(data)?;
         let orders = b.orders();
-        let best_bid = orders
-            .try_iter()
-            .next_back()
-            .transpose()?
-            .map(|(key, slot)| {
-                let (price_ticks, _) = logic::decode_bid_key(key);
-                TopOfBook {
-                    price_ticks,
-                    base_lots: slot.base_lots,
-                }
-            });
+        let best_bid = decode_top_of_book(logic::Side::Bid, orders)?;
         return Ok(Some(IndexedAccount::BidsBook {
             market: b.try_market()?,
             order_count: u32::try_from(orders.try_len()?).unwrap_or(u32::MAX),
@@ -155,17 +159,7 @@ pub fn decode_clob_account(data: &[u8]) -> Result<Option<IndexedAccount>, blubbe
     if disc == AsksBook::DISCRIMINATOR {
         let a = AsksBook::load(data)?;
         let orders = a.orders();
-        let best_ask = orders
-            .try_iter()
-            .next_back()
-            .transpose()?
-            .map(|(key, slot)| {
-                let (price_ticks, _) = logic::decode_ask_key(key);
-                TopOfBook {
-                    price_ticks,
-                    base_lots: slot.base_lots,
-                }
-            });
+        let best_ask = decode_top_of_book(logic::Side::Ask, orders)?;
         return Ok(Some(IndexedAccount::AsksBook {
             market: a.try_market()?,
             order_count: u32::try_from(orders.try_len()?).unwrap_or(u32::MAX),

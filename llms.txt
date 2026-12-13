@@ -27,7 +27,7 @@
 5. Include the bump byte as the last slice when passing PDA seeds to `.with_pda_seeds(...)` or `PdaPayer`.
 6. Call `shrink_to_fit()` inside the edit closure whenever you expect `.with_refund(...)` to return rent lamports.
 7. Mark non-trivial instruction handlers `#[inline(never)]` and run `bash scripts/sbf-stack-check.sh v3` to catch 4,096-byte SBF stack overflows.
-8. After editing `examples/02-allowlist-vault/src/logic.rs` or `examples/04-clob/src/logic.rs`, re-run `verus --crate-type=lib --no-cheating` on the edited file.
+8. After editing `examples/02-allowlist-vault/src/logic.rs` or `examples/04-clob/src/logic.rs`, re-run `verus --crate-type=lib --no-cheating` on the edited file (Verus requires Rust toolchain `1.99.1`).
 
 ## Verify commands
 
@@ -38,6 +38,7 @@ cargo run -p xtask -- codegen --check
 bash scripts/sbf-stack-check.sh v3
 SBF_OUT_DIR="$PWD/target/sbf-out" cargo test --workspace --features sbf-tests --locked
 REQUIRE_SBF=1 npm test
+# Verus proofs (needs Rust 1.99.1)
 verus --crate-type=lib --no-cheating examples/02-allowlist-vault/src/logic.rs
 verus --crate-type=lib --no-cheating examples/04-clob/src/logic.rs
 ```

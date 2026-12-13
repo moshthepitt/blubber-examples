@@ -234,6 +234,7 @@ describe('04-clob live LiteSVM E2E', () => {
     client.svm.addProgramFromFile(PROGRAM_ID, SO_PATH);
 
     const authority = await generateKeyPairSigner();
+    const rentRecipient = await generateKeyPairSigner();
     const alice = await generateKeyPairSigner();
     const bob = await generateKeyPairSigner();
     const charlie = await generateKeyPairSigner();
@@ -241,11 +242,12 @@ describe('04-clob live LiteSVM E2E', () => {
     const quoteMint = await generateKeyPairSigner();
 
     client.svm.airdrop(authority.address, lamports(10_000_000_000n));
+    client.svm.airdrop(rentRecipient.address, lamports(1_000_000n));
     client.svm.airdrop(alice.address, lamports(5_000_000_000n));
     client.svm.airdrop(bob.address, lamports(5_000_000_000n));
     client.svm.airdrop(charlie.address, lamports(5_000_000_000n));
 
-    const [marketPda] = await findMarketPda(baseMint.address, quoteMint.address, PROGRAM_ID);
+    const [marketPda] = await findMarketPda(authority.address, baseMint.address, quoteMint.address, PROGRAM_ID);
     const [bidsPda] = await findBidsPda(marketPda, PROGRAM_ID);
     const [asksPda] = await findAsksPda(marketPda, PROGRAM_ID);
     const [seatsPda] = await findSeatsPda(marketPda, PROGRAM_ID);
@@ -259,6 +261,7 @@ describe('04-clob live LiteSVM E2E', () => {
     const bobQuoteAta = await findAta(bob.address, quoteMint.address);
     const charlieBaseAta = await findAta(charlie.address, baseMint.address);
     const charlieQuoteAta = await findAta(charlie.address, quoteMint.address);
+    const authorityBaseAta = await findAta(authority.address, baseMint.address);
     const authorityQuoteAta = await findAta(authority.address, quoteMint.address);
 
     const seedMint = (mintAddr: Address): void => {
@@ -290,6 +293,7 @@ describe('04-clob live LiteSVM E2E', () => {
     seedAta(bobQuoteAta, quoteMint.address, bob.address, 1_000_000n);
     seedAta(charlieBaseAta, baseMint.address, charlie.address, 5_000n);
     seedAta(charlieQuoteAta, quoteMint.address, charlie.address, 1_000_000n);
+    seedAta(authorityBaseAta, baseMint.address, authority.address, 0n);
     seedAta(authorityQuoteAta, quoteMint.address, authority.address, 0n);
 
     const send = async (feePayer: TransactionSigner, ix: Instruction): Promise<void> => {
@@ -690,40 +694,94 @@ describe('04-clob live LiteSVM E2E', () => {
       undefined,
     );
 
-    // 10. ReclaimRent: force=false rejects below 4,096B hysteresis threshold (0x4011); force=true shrinks & refunds.
+    // 10. ReclaimRent: rejects below 4,096 B hysteresis threshold (0x4011), then succeeds once spare >= 4,096 B.
     await assert.rejects(
       send(
         authority,
         reclaimRentInstruction({
           programAddress: PROGRAM_ID,
           market: marketPda,
-          target: asksPda,
+          target: bidsPda,
           authority,
-          recipient: authority.address,
-          targetKind: ReclaimTarget.Asks,
-          force: false,
+          recipient: rentRecipient.address,
+          targetKind: ReclaimTarget.Bids,
         }),
       ),
       /custom program error: 0x4011/,
     );
-    const asksBeforeReclaim = client.svm.getAccount(asksPda);
-    assert.equal(asksBeforeReclaim.exists, true);
+
+    // Grow BidsBook past 4,096 B spare by posting 64 temporary bids (4 batches of 16) and cancelling them.
+    const tempBidBatches: bigint[][] = [];
+    let nextTempSeq = 6n;
+    for (let batch = 0; batch < 4; batch++) {
+      const postOrders = [];
+      const keys: bigint[] = [];
+      for (let i = 0; i < 16; i++) {
+        const seq = nextTempSeq++;
+        postOrders.push({ priceTicks: 50n, baseLots: 1n, clientOrderId: 1_000n + seq });
+        keys.push(encodeBidKey(50n, seq));
+      }
+      keys.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+      tempBidBatches.push(keys);
+      await send(
+        alice,
+        batchUpdateInstruction({
+          programAddress: PROGRAM_ID,
+          market: marketPda,
+          ownBook: bidsPda,
+          oppositeBook: asksPda,
+          seats: seatsPda,
+          trader: alice,
+          side: Side.Bid,
+          cancelKeys: [],
+          postOrders,
+        }),
+      );
+    }
+    for (const cancelKeys of tempBidBatches) {
+      await send(
+        alice,
+        batchUpdateInstruction({
+          programAddress: PROGRAM_ID,
+          market: marketPda,
+          ownBook: bidsPda,
+          oppositeBook: asksPda,
+          seats: seatsPda,
+          trader: alice,
+          side: Side.Bid,
+          cancelKeys,
+          postOrders: [],
+        }),
+      );
+    }
+
+    const bidsBeforeReclaim = client.svm.getAccount(bidsPda);
+    const recipientBeforeReclaim = client.svm.getAccount(rentRecipient.address);
+    assert.equal(bidsBeforeReclaim.exists, true);
+    assert.equal(recipientBeforeReclaim.exists, true);
+    // Expire blockhash so the identical ReclaimRent transaction gets a fresh signature.
+    client.svm.expireBlockhash();
     await send(
       authority,
       reclaimRentInstruction({
         programAddress: PROGRAM_ID,
         market: marketPda,
-        target: asksPda,
+        target: bidsPda,
         authority,
-        recipient: authority.address,
-        targetKind: ReclaimTarget.Asks,
-        force: true,
+        recipient: rentRecipient.address,
+        targetKind: ReclaimTarget.Bids,
       }),
     );
-    const asksAfterReclaim = client.svm.getAccount(asksPda);
-    assert.equal(asksAfterReclaim.exists, true);
-    assert.ok(asksAfterReclaim.data.length < asksBeforeReclaim.data.length);
-    assert.ok(asksAfterReclaim.lamports < asksBeforeReclaim.lamports);
+    const bidsAfterReclaim = client.svm.getAccount(bidsPda);
+    const recipientAfterReclaim = client.svm.getAccount(rentRecipient.address);
+    assert.equal(bidsAfterReclaim.exists, true);
+    assert.equal(recipientAfterReclaim.exists, true);
+    assert.ok(bidsAfterReclaim.data.length < bidsBeforeReclaim.data.length);
+    assert.ok(bidsAfterReclaim.lamports < bidsBeforeReclaim.lamports);
+    assert.equal(
+      recipientAfterReclaim.lamports - recipientBeforeReclaim.lamports,
+      bidsBeforeReclaim.lamports - bidsAfterReclaim.lamports,
+    );
 
     // 11. WithdrawFees: authority collects all 49 quote fee atoms (16 + 11 + 14 + 8).
     await send(
@@ -774,9 +832,18 @@ describe('04-clob live LiteSVM E2E', () => {
     const aliceSeat = seatsView.data.get('entries').get(alice.address);
     const bobSeat = seatsView.data.get('entries').get(bob.address);
     assert.ok(aliceSeat !== undefined && bobSeat !== undefined);
+    // Exact final balances:
+    // Alice: base = 5,000 + 600 + 400 + 300 = 6,300;
+    //        quote = 500,000 - 6,316 - 4,211 - 3,000 = 486,473.
+    // Bob:   base = 5,000 - 600 - 400 - 500 = 3,500;
+    //        quote = 500,000 + 6,300 + 4,200 + 5,400 = 515,900.
+    assert.equal(aliceSeat.get('base_free'), 6_300n);
+    assert.equal(aliceSeat.get('quote_free'), 486_473n);
     assert.equal(aliceSeat.get('base_locked'), 0n);
     assert.equal(aliceSeat.get('quote_locked'), 0n);
     assert.equal(aliceSeat.get('open_orders'), 0n);
+    assert.equal(bobSeat.get('base_free'), 3_500n);
+    assert.equal(bobSeat.get('quote_free'), 515_900n);
     assert.equal(bobSeat.get('base_locked'), 0n);
     assert.equal(bobSeat.get('quote_locked'), 0n);
     assert.equal(bobSeat.get('open_orders'), 0n);
@@ -839,7 +906,24 @@ describe('04-clob live LiteSVM E2E', () => {
       }),
     );
 
-    // 15. CloseMarket: closes all 4 Blubber PDAs and refunds rent to authority.
+    // 15. CloseMarket: sweeps unsolicited vault dust to authority ATAs, closes both SPL vaults and all 4 PDAs.
+    client.svm.setAccount({
+      address: baseVault,
+      data: makeSplTokenAccountData(baseMint.address, marketPda, 77n),
+      executable: false,
+      lamports: rawBaseVaultEnd.lamports,
+      programAddress: TOKEN_PROGRAM_ADDRESS,
+      space: 165n,
+    });
+    client.svm.setAccount({
+      address: quoteVault,
+      data: makeSplTokenAccountData(quoteMint.address, marketPda, 33n),
+      executable: false,
+      lamports: rawQuoteVaultEnd.lamports,
+      programAddress: TOKEN_PROGRAM_ADDRESS,
+      space: 165n,
+    });
+
     await send(
       authority,
       closeMarketInstruction({
@@ -848,10 +932,27 @@ describe('04-clob live LiteSVM E2E', () => {
         bids: bidsPda,
         asks: asksPda,
         seats: seatsPda,
+        baseVault,
+        quoteVault,
+        authorityBaseAta,
+        authorityQuoteAta,
         authority,
         recipient: authority.address,
       }),
     );
+
+    const authBaseAfterClose = client.svm.getAccount(authorityBaseAta);
+    const authQuoteAfterClose = client.svm.getAccount(authorityQuoteAta);
+    assert.equal(authBaseAfterClose.exists, true);
+    assert.equal(authQuoteAfterClose.exists, true);
+    assert.equal(readSplTokenBalance(authBaseAfterClose.data), 77n);
+    assert.equal(readSplTokenBalance(authQuoteAfterClose.data), 49n + 33n);
+
+    const closedBaseVault = client.svm.getAccount(baseVault);
+    const closedQuoteVault = client.svm.getAccount(quoteVault);
+    assert.ok(!closedBaseVault.exists || closedBaseVault.lamports === 0n);
+    assert.ok(!closedQuoteVault.exists || closedQuoteVault.lamports === 0n);
+
     assert.equal(client.svm.getAccount(marketPda).exists, false);
     assert.equal(client.svm.getAccount(bidsPda).exists, false);
     assert.equal(client.svm.getAccount(asksPda).exists, false);

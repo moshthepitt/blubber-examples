@@ -20,6 +20,8 @@ export const MAX_TAKER_FEE_BPS = 1_000;
 export const MAX_LABEL_BYTES = 32;
 export const MAX_FILLS_PER_IX = 16;
 export const MAX_BATCH_OPS = 16;
+export const MAX_OPEN_ORDERS_PER_SEAT = 128;
+export const RECLAIM_SPARE_THRESHOLD = 4_096;
 
 export const Side = {
   Bid: 0,
@@ -138,13 +140,19 @@ export function decodeAskKey(key: bigint): DecodedOrderKey {
 }
 
 export async function findMarketPda(
+  authority: Address,
   baseMint: Address,
   quoteMint: Address,
   programAddress: Address,
 ): Promise<readonly [Address, number]> {
   const [pda, bump] = await getProgramDerivedAddress({
     programAddress,
-    seeds: [enc.encode('market'), addrEnc.encode(baseMint), addrEnc.encode(quoteMint)],
+    seeds: [
+      enc.encode('market'),
+      addrEnc.encode(authority),
+      addrEnc.encode(baseMint),
+      addrEnc.encode(quoteMint),
+    ],
   });
   return [pda, bump];
 }
@@ -264,8 +272,7 @@ export function openSeatInstruction(params: {
   };
 }
 
-/** Opcode 2: `Deposit`. */
-export function depositInstruction(params: {
+export interface VaultTransferParams {
   programAddress: Address;
   market: Address;
   seats: Address;
@@ -276,10 +283,12 @@ export function depositInstruction(params: {
   quoteVault: Address;
   baseAmount: bigint;
   quoteAmount: bigint;
-}): SignedInstruction {
+}
+
+function vaultTransferInstruction(opcode: 2 | 3, params: VaultTransferParams): SignedInstruction {
   const data = new Uint8Array(1 + 8 + 8);
   const dv = new DataView(data.buffer);
-  data[0] = 2;
+  data[0] = opcode;
   dv.setBigUint64(1, assertU64(params.baseAmount, 'baseAmount'), true);
   dv.setBigUint64(9, assertU64(params.quoteAmount, 'quoteAmount'), true);
 
@@ -299,39 +308,14 @@ export function depositInstruction(params: {
   };
 }
 
-/** Opcode 3: `Withdraw`. */
-export function withdrawInstruction(params: {
-  programAddress: Address;
-  market: Address;
-  seats: Address;
-  trader: TransactionSigner;
-  traderBaseAta: Address;
-  traderQuoteAta: Address;
-  baseVault: Address;
-  quoteVault: Address;
-  baseAmount: bigint;
-  quoteAmount: bigint;
-}): SignedInstruction {
-  const data = new Uint8Array(1 + 8 + 8);
-  const dv = new DataView(data.buffer);
-  data[0] = 3;
-  dv.setBigUint64(1, assertU64(params.baseAmount, 'baseAmount'), true);
-  dv.setBigUint64(9, assertU64(params.quoteAmount, 'quoteAmount'), true);
+/** Opcode 2: `Deposit`. */
+export function depositInstruction(params: VaultTransferParams): SignedInstruction {
+  return vaultTransferInstruction(2, params);
+}
 
-  return {
-    programAddress: params.programAddress,
-    accounts: [
-      { address: params.market, role: AccountRole.WRITABLE },
-      { address: params.seats, role: AccountRole.WRITABLE },
-      { address: params.trader.address, role: AccountRole.READONLY_SIGNER, signer: params.trader },
-      { address: params.traderBaseAta, role: AccountRole.WRITABLE },
-      { address: params.traderQuoteAta, role: AccountRole.WRITABLE },
-      { address: params.baseVault, role: AccountRole.WRITABLE },
-      { address: params.quoteVault, role: AccountRole.WRITABLE },
-      { address: TOKEN_PROGRAM_ADDRESS, role: AccountRole.READONLY },
-    ],
-    data,
-  };
+/** Opcode 3: `Withdraw`. */
+export function withdrawInstruction(params: VaultTransferParams): SignedInstruction {
+  return vaultTransferInstruction(3, params);
 }
 
 /** Opcode 4: `PlaceOrder` (`Limit` / `PostOnly` / `ImmediateOrCancel` / `FillOrKill`). */
@@ -518,7 +502,6 @@ export function reclaimRentInstruction(params: {
   authority: TransactionSigner;
   recipient: Address;
   targetKind: ReclaimTarget;
-  force: boolean;
 }): SignedInstruction {
   return {
     programAddress: params.programAddress,
@@ -528,7 +511,7 @@ export function reclaimRentInstruction(params: {
       { address: params.authority.address, role: AccountRole.READONLY_SIGNER, signer: params.authority },
       { address: params.recipient, role: AccountRole.WRITABLE },
     ],
-    data: new Uint8Array([8, assertU8(params.targetKind, 'targetKind'), params.force ? 1 : 0]),
+    data: new Uint8Array([8, assertU8(params.targetKind, 'targetKind')]),
   };
 }
 
@@ -593,13 +576,17 @@ export function setPausedInstruction(params: {
   };
 }
 
-/** Opcode 12: `CloseMarket`. */
+/** Opcode 12: `CloseMarket`. Sweeps any unsolicited vault dust, closes both SPL vaults, and closes all 4 PDAs. */
 export function closeMarketInstruction(params: {
   programAddress: Address;
   market: Address;
   bids: Address;
   asks: Address;
   seats: Address;
+  baseVault: Address;
+  quoteVault: Address;
+  authorityBaseAta: Address;
+  authorityQuoteAta: Address;
   authority: TransactionSigner;
   recipient: Address;
 }): SignedInstruction {
@@ -610,8 +597,13 @@ export function closeMarketInstruction(params: {
       { address: params.bids, role: AccountRole.WRITABLE },
       { address: params.asks, role: AccountRole.WRITABLE },
       { address: params.seats, role: AccountRole.WRITABLE },
+      { address: params.baseVault, role: AccountRole.WRITABLE },
+      { address: params.quoteVault, role: AccountRole.WRITABLE },
+      { address: params.authorityBaseAta, role: AccountRole.WRITABLE },
+      { address: params.authorityQuoteAta, role: AccountRole.WRITABLE },
       { address: params.authority.address, role: AccountRole.READONLY_SIGNER, signer: params.authority },
       { address: params.recipient, role: AccountRole.WRITABLE },
+      { address: TOKEN_PROGRAM_ADDRESS, role: AccountRole.READONLY },
     ],
     data: new Uint8Array([12]),
   };

@@ -17,9 +17,15 @@ pub const MAX_LABEL_BYTES: usize = 32;
 pub const MAX_FILLS_PER_IX: usize = 16;
 /// Maximum cancels or posts in one `BatchUpdate` requote instruction.
 pub const MAX_BATCH_OPS: usize = 16;
-/// Default spare bytes maintained in each book PDA to avoid resize/CPI churn.
+/// Maximum simultaneous resting orders allowed per trader seat.
+pub const MAX_OPEN_ORDERS_PER_SEAT: u64 = 128;
+/// Encoded size of one `Map<u128, OrderSlot>` entry (16 B key + 48 B value).
+pub const ORDER_ENTRY_BYTES: usize = 64;
+/// Encoded size of one `Map<Address, SeatBalance>` entry (32 B key + 40 B value).
+pub const SEAT_ENTRY_BYTES: usize = 72;
+/// Initial spare bytes pre-allocated in each book PDA on `CreateMarket`.
 pub const BOOK_SPARE_BYTES: u32 = 2_048;
-/// Default spare bytes maintained in the seats PDA.
+/// Initial spare bytes pre-allocated in the seats PDA on `CreateMarket`.
 pub const SEAT_SPARE_BYTES: u32 = 1_024;
 /// Hysteresis threshold above which `ReclaimRent` shrinks an account to exact fit.
 pub const RECLAIM_SPARE_THRESHOLD: usize = 4_096;
@@ -29,6 +35,22 @@ pub const RECLAIM_SPARE_THRESHOLD: usize = 4_096;
 pub enum Side {
     Bid,
     Ask,
+}
+
+impl Side {
+    /// Return the opposite side of the book.
+    pub fn opposite(self) -> (opp: Side)
+        ensures
+            match self {
+                Side::Bid => opp == Side::Ask,
+                Side::Ask => opp == Side::Bid,
+            },
+    {
+        match self {
+            Side::Bid => Side::Ask,
+            Side::Ask => Side::Bid,
+        }
+    }
 }
 
 /// Errors returned by the pure CLOB accounting and matching rules.
@@ -41,6 +63,7 @@ pub enum LogicError {
     Overflow,
     OpenOrdersRemaining,
     InvalidOrderCount,
+    MaxOpenOrdersExceeded,
 }
 
 /// Pure copy of market lot, tick and fee parameters.
@@ -522,11 +545,16 @@ pub fn plan_lock_order(
                 &&& seat_base(next) == seat_base(seat)
                 &&& seat_quote(next) == seat_quote(seat)
                 &&& next.open_orders == seat.open_orders + 1
+                &&& next.open_orders <= MAX_OPEN_ORDERS_PER_SEAT
             },
+            Err(LogicError::MaxOpenOrdersExceeded) => seat.open_orders >= MAX_OPEN_ORDERS_PER_SEAT,
             Err(_) => true,
         },
 {
-    let next_open = seat.open_orders.checked_add(1).ok_or(LogicError::Overflow)?;
+    if seat.open_orders >= MAX_OPEN_ORDERS_PER_SEAT {
+        return Err(LogicError::MaxOpenOrdersExceeded);
+    }
+    let next_open = seat.open_orders + 1;
     match side {
         Side::Bid => {
             // Also validate base_atoms fits in u64 so any future fill can never overflow base accounting.
