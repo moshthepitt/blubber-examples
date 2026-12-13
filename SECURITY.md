@@ -19,7 +19,7 @@ Every call to `with_read*`, `with_edit*`, `create_with_options` and `with_close`
 
 Each instruction handler uses `pinocchio-guard` for application rules Blubber cannot infer on its own:
 
-- **Signers and authorities:** `require_signer` checks that an account signed the transaction, and `require_authority` matches that signer against the stored authority. Close handlers check both the signer and the rent refund destination.
+- **Signers and authorities:** `require_signer` checks that an account signed the transaction, and `require_authority` matches that signer against the stored authority. `01-todo-notes` and `02-allowlist-vault` close handlers pin the rent refund destination to the stored owner or authority; `04-clob`'s `CloseMarket` verifies `authority` signed and lets it direct rent to any distinct `recipient`. `04-clob` never allows the authority to cancel a trader's resting orders or withdraw their balances; authority eviction in `CloseSeat` is restricted to zero-balance, zero-order seats while paused and permanently latches `closing = true` (blocking unpause so pooled growth rent cannot be harvested cyclically).
 - **PDAs:** creation handlers derive canonical bumps with `require_canonical_pda` (`find_program_address`) and store them in the account. `01-todo-notes`, `02-allowlist-vault`, and `03-launchpad` re-verify addresses on later instructions with `require_pda_address_with_bump`. `04-clob` uses a creation-time trust boundary instead: `CreateMarket` scopes `MarketHeader` to `[b"market", authority, base_mint, quote_mint, params_seed]` (preventing both mint-pair squatting and close-and-recreate parameter swaps at the same address), checks canonical PDAs for `market`, `bids`, `asks`, `seats`, `base_vault`, and `quote_vault`, creates both SPL Token vaults via `CreateIdempotent`, validates them with `require_spl_token_vault_ata`, and stores `base_vault`/`quote_vault` in `MarketHeader` and `market` in `BidsBook`, `AsksBook`, and `Seats`. Because `CreateMarket` is the only instruction that can initialise those account types, Blubber authenticates program ownership, the 8-byte discriminator, and non-closed state on every open, and those stored addresses are immutable after creation, later `04-clob` instructions establish the same cryptographic binding by checking `stored_market == market.address()` on child PDAs and matching `vault.address()` against `MarketHeader`'s stored vault addresses alongside `require_spl_token_account` - avoiding redundant per-instruction SHA-256 PDA re-hashes on hot-path fills.
 - **Duplicate accounts:** `require_distinct` rejects passing the same account in two roles, such as source and destination token accounts, curve and fee vault, or CLOB market, books, seats, and vaults.
 - **CPI targets:** `require_program` checks both the address and executable flag before calling SPL Token, the Associated Token Account program, or the System Program.
@@ -31,7 +31,7 @@ Each instruction handler uses `pinocchio-guard` for application rules Blubber ca
 
 ## Attacks covered by the tests
 
-Every example's `tests/mollusk.rs` has an `exploits` module that checks both the exact `ProgramError` and that failed instructions leave every account untouched:
+Every example's `tests/mollusk.rs` includes an adversarial exploit suite that checks both the exact `ProgramError` and that failed instructions leave every account untouched:
 
 - Missing signer and wrong authority signer
 - Account owned by another program, wrong discriminator, or swapped account type

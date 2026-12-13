@@ -143,6 +143,7 @@ describe('04-clob off-chain codec, keys & AccountsRegistry', () => {
       base_vault_bump: 251,
       quote_vault_bump: 250,
       paused: false,
+      closing: false,
       taker_fee_bps: 25,
       base_lot_size: 100n,
       quote_lot_size: 1n,
@@ -350,6 +351,7 @@ describe('04-clob live LiteSVM E2E', () => {
     assert.equal(initialHeader.data.next_seq, 1n);
     assert.equal(initialHeader.data.taker_fee_bps, 25);
     assert.equal(initialHeader.data.paused, false);
+    assert.equal(initialHeader.data.closing, false);
 
     // Reject out-of-range builder inputs before serialization.
     assert.throws(
@@ -952,6 +954,21 @@ describe('04-clob live LiteSVM E2E', () => {
         signer: authority,
         seatOwner: bob.address,
       }),
+    );
+    // Authority eviction permanently latches closing=true and blocks SetPaused(false).
+    const headerAfterEvict = await fetchMarketHeader(client, marketPda, { programAddress: PROGRAM_ID });
+    assert.equal(headerAfterEvict.data.closing, true);
+    await assert.rejects(
+      send(
+        authority,
+        setPausedInstruction({
+          programAddress: PROGRAM_ID,
+          market: marketPda,
+          authority,
+          paused: false,
+        }),
+      ),
+      /custom program error: 0x4001/,
     );
 
     // 15. CloseMarket: sweeps unsolicited vault dust to authority ATAs, closes both SPL vaults and all 4 PDAs.

@@ -3449,6 +3449,23 @@ fn close_seat_eviction_and_zero_dust_close_market_work_cleanly() {
     m.seats_acct = res.get_account(&m.seats).unwrap().clone();
     m.assert_invariants();
 
+    // Authority eviction permanently latches `closing = true`, blocking unpause so the
+    // authority cannot cycle pause -> evict -> reclaim -> unpause to harvest seat rent.
+    assert!(MarketHeader::load(&m.market_acct.data)
+        .unwrap()
+        .try_closing()
+        .unwrap());
+    assert_rejected_atomically(
+        &m.mollusk,
+        &ix_set_paused(m.market, AUTHORITY, false),
+        &[
+            (m.market, m.market_acct.clone()),
+            (AUTHORITY, system_account(10_000_000)),
+        ],
+        ClobError::Paused.into(),
+        0,
+    );
+
     // Alice withdraws and closes her own seat while paused.
     m.withdraw(
         ALICE,
@@ -3728,6 +3745,7 @@ fn build_bench_fixture(mollusk: &Mollusk, n: usize) -> BenchFixture {
                 base_vault_bump,
                 quote_vault_bump,
                 paused: false,
+                closing: false,
                 taker_fee_bps: TAKER_FEE_BPS,
                 base_lot_size: BASE_LOT_SIZE,
                 quote_lot_size: QUOTE_LOT_SIZE,

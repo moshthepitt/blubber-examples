@@ -131,6 +131,7 @@ struct MarketSnapshot {
     quote_vault: Address,
     bump: u8,
     paused: bool,
+    closing: bool,
     params: MarketParams,
     next_seq: u64,
     totals: MarketTotals,
@@ -309,6 +310,7 @@ fn load_market_snapshot(
             quote_vault: m.try_quote_vault()?,
             bump: m.try_bump()?,
             paused: m.try_paused()?,
+            closing: m.try_closing()?,
             params: MarketParams {
                 base_lot_size: m.try_base_lot_size()?,
                 quote_lot_size: m.try_quote_lot_size()?,
@@ -751,6 +753,7 @@ fn create_market_pdas(
             base_vault_bump,
             quote_vault_bump,
             paused: false,
+            closing: false,
             taker_fee_bps,
             base_lot_size,
             quote_lot_size,
@@ -2018,6 +2021,11 @@ fn ix_close_seat(
             .checked_sub(1)
             .ok_or(ErrorKind::ArithmeticOverflow)?;
         m.active_seats_mut().set(next)?;
+        // Permanently latch wind-down mode on authority eviction so an authority
+        // cannot cycle pause -> evict -> reclaim -> unpause to harvest seat rent.
+        if !is_self && !snap.closing {
+            m.closing_mut().set(true)?;
+        }
         Ok(())
     })?;
     Ok(())
@@ -2086,6 +2094,9 @@ fn ix_set_paused(
     let authority_addr = *require_signer(authority)?;
     let snap = load_market_snapshot(market, program_id)?;
     require_authority(snap.authority, &authority_addr)?;
+    if !paused && snap.closing {
+        return Err(ClobError::Paused.into());
+    }
 
     MarketHeader::with_edit(market, program_id, Funding::Prepaid, |m| {
         m.paused_mut().set(paused)?;

@@ -57,6 +57,7 @@ fn host_slice_store_roundtrip_all_four_accounts_and_fixed_prefix() {
             base_vault_bump: 251,
             quote_vault_bump: 250,
             paused: true,
+            closing: false,
             taker_fee_bps: 25,
             base_lot_size: 1_000,
             quote_lot_size: 10,
@@ -81,6 +82,7 @@ fn host_slice_store_roundtrip_all_four_accounts_and_fixed_prefix() {
     assert_eq!(view.try_base_vault().unwrap(), base_vault);
     assert_eq!(view.try_quote_vault().unwrap(), quote_vault);
     assert!(view.try_paused().unwrap());
+    assert!(!view.try_closing().unwrap());
     assert_eq!(view.try_taker_fee_bps().unwrap(), 25);
     assert_eq!(view.try_base_lot_size().unwrap(), 1_000);
     assert_eq!(view.try_quote_lot_size().unwrap(), 10);
@@ -101,6 +103,7 @@ fn host_slice_store_roundtrip_all_four_accounts_and_fixed_prefix() {
     assert_eq!(prefix.try_base_mint().unwrap(), base_mint);
     assert_eq!(prefix.try_quote_mint().unwrap(), quote_mint);
     assert!(prefix.try_paused().unwrap());
+    assert!(!prefix.try_closing().unwrap());
     assert_eq!(prefix.try_taker_fee_bps().unwrap(), 25);
     assert_eq!(prefix.try_next_seq().unwrap(), 99);
     assert_eq!(prefix.try_collected_quote_fees().unwrap(), 1_234);

@@ -49,6 +49,7 @@ pub struct MarketHeader {
     pub base_vault_bump: u8,
     pub quote_vault_bump: u8,
     pub paused: bool,
+    pub closing: bool,
     pub taker_fee_bps: u16,
     pub base_lot_size: u64,
     pub quote_lot_size: u64,

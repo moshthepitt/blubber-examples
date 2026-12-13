@@ -66,6 +66,7 @@ export const MarketHeader = b.account('account:MarketHeader', {
   base_vault_bump: b.u8(),
   quote_vault_bump: b.u8(),
   paused: b.bool(),
+  closing: b.bool(),
   taker_fee_bps: b.u16(),
   base_lot_size: b.u64(),
   quote_lot_size: b.u64(),
@@ -79,8 +80,8 @@ export const MarketHeader = b.account('account:MarketHeader', {
   active_seats: b.u32(),
   label: b.str(),
 }).assertContract({
-  discriminatorHex: 'bd23ca50b2122b40',
-  minAccountLen: 249,
+  discriminatorHex: 'a479f277decfcab4',
+  minAccountLen: 250,
 });
 export type MarketHeaderData = Infer<typeof MarketHeader>;
 export type MarketHeaderInput = InferInput<typeof MarketHeader>;
