@@ -432,6 +432,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "blubber-example-clob-indexer"
+version = "0.1.0"
+dependencies = [
+ "blubber",
+ "blubber-example-clob",
+]
+
+[[package]]
 name = "blubber-example-launchpad"
 version = "0.1.0"
 dependencies = [

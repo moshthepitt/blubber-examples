@@ -9,6 +9,7 @@ members = [
     "examples/03-launchpad",
     "examples/03-launchpad/indexer",
     "examples/04-clob",
+    "examples/04-clob/indexer",
 ]
 
 [workspace.package]

@@ -32,5 +32,9 @@ solana-pubkey.workspace = true
 solana-sdk-ids.workspace = true
 test-support = { workspace = true, features = ["spl-token"] }
 
+[[test]]
+name = "mollusk"
+required-features = ["sbf-tests"]
+
 [lints]
 workspace = true

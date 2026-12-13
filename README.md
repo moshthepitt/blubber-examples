@@ -1,10 +1,10 @@
 # blubber-examples
 
-Three Solana programs built with [Pinocchio](https://github.com/anza-xyz/pinocchio) (`0.12`), [`blubber`](https://crates.io/crates/blubber) (`0.3`), [`blubber-codegen`](https://crates.io/crates/blubber-codegen) (`0.3.1`) and [`blubber-client`](https://www.npmjs.com/package/blubber-client) (`0.3.1`) on `@solana/kit`.
+Four Solana programs built with [Pinocchio](https://github.com/anza-xyz/pinocchio) (`0.12`), [`blubber`](https://crates.io/crates/blubber) (`0.4`), [`blubber-codegen`](https://crates.io/crates/blubber-codegen) (`0.4.0`) and [`blubber-client`](https://www.npmjs.com/package/blubber-client) (`0.4.0`) on `@solana/kit`.
 
 Pinocchio gives you direct control over account bytes with low compute cost, while Blubber lets you store growable lists, strings and maps inside one account. Because Pinocchio does not run Anchor's account checks for you, every example here wires its safety checks explicitly, generates its TypeScript client from the Rust schema, and runs security and end-to-end tests against compiled SBF binaries.
 
-All three programs forbid `unsafe`, run without a heap allocator (`no_allocator!()`), and pass a 4,096-byte SBF stack-frame check.
+All four programs forbid `unsafe`, run without a heap allocator (`no_allocator!()`), and pass a 4,096-byte SBF stack-frame check on both `v0` and `v3`.
 
 ## Examples
 
@@ -12,7 +12,8 @@ All three programs forbid `unsafe`, run without a heap allocator (`no_allocator!
 | --- | --- | --- |
 | [`examples/01-todo-notes`](examples/01-todo-notes/src/lib.rs) | Per-owner task board | Growing and editing strings and task lists in place, padded enums, `Option<Str>` vs `FixedOption<i64>`, pruning tasks with `try_retain` and `shrink_to_fit`, refunding rent, filtering accounts with `where:`, and safe account closing |
 | [`examples/02-allowlist-vault`](examples/02-allowlist-vault/src/lib.rs) | SPL Token allowlist and claim vault | Storing per-user quotas in one `Map<Address, QuotaEntry>`, reserving spare bytes up front, paying rent growth from a PDA, creating the vault token account with `CreateIdempotent`, SPL Token CPIs, and verifying `src/logic.rs` directly with Verus |
-| [`examples/03-launchpad`](examples/03-launchpad/src/lib.rs) | Bonding-curve token launchpad and Rust indexer | Keeping swap reserves in the fixed part of the account so clients can stream prices over RPC with `dataSlice`, holding buyer SOL in a separate vault PDA, storing fee splits and growing tags and a presale allowlist in the same account, switching to a variable enum on graduation, decoding multiple account types with `AccountsRegistry`, and decoding raw bytes in Rust ([`indexer/`](examples/03-launchpad/indexer/src/lib.rs)) |
+| [`examples/03-launchpad`](examples/03-launchpad/src/lib.rs) | Bonding-curve token launchpad and Rust indexer | Keeping swap reserves in the fixed part of the account so clients can stream prices over RPC with `dataSlice` (`load_fixed_prefix`), updating presale caps in place with `FixedMapMut`, holding buyer SOL in a separate vault PDA, storing fee splits and growing tags in the same account, switching to a variable enum on graduation, decoding multiple account types with `AccountsRegistry`, and decoding raw bytes in Rust ([`indexer/`](examples/03-launchpad/indexer/src/lib.rs)) |
+| [`examples/04-clob`](examples/04-clob/README.md) | Crankless Central Limit Order Book (CLOB) and Rust indexer | Four static PDAs (`MarketHeader`, `BidsBook`, `AsksBook`, `Seats`) with best-at-tail `Map<u128, OrderSlot>` books, `pop_last_n` BBO sweeps, `remove_sorted` / `extend_sorted` atomic market-maker requotes, `FixedMapMut::get_two_mut` multi-maker settlement, crankless wallet-to-wallet `Swap`, rent-hysteresis `shrink_to_fit()`, `blubber-client/view` zero-decode wire reads, Verus-verified `src/logic.rs` (`53 verified, 0 errors`), and a Rust indexer ([`indexer/`](examples/04-clob/indexer/src/lib.rs)) |
 
 ## Shared helpers
 
@@ -49,12 +50,13 @@ npm ci --ignore-scripts
 REQUIRE_SBF=1 npm test
 ```
 
-### 4. Verus proof for `02-allowlist-vault`
+### 4. Verus proofs for `02-allowlist-vault` and `04-clob`
 
-Needs Verus `0.2026.10.18.7d82994` and Rust toolchain `1.99.1` (`rustup toolchain install 1.99.1`). Checks the exact Rust accounting functions in [`examples/02-allowlist-vault/src/logic.rs`](examples/02-allowlist-vault/src/logic.rs) that compile into the SBF binary (`8 verified, 0 errors`, with no `assume` or `admit`):
+Needs Verus `0.2026.10.18.7d82994` and Rust toolchain `1.99.1` (`rustup toolchain install 1.99.1`). Checks the exact Rust accounting and matching functions that compile into the SBF binaries (with no `assume` or `admit`):
 
 ```bash
 verus --crate-type=lib --no-cheating examples/02-allowlist-vault/src/logic.rs
+verus --crate-type=lib --no-cheating examples/04-clob/src/logic.rs
 ```
 
 ## Further reading

@@ -1,0 +1,575 @@
+//! Host-only TS schema contract checks, `SliceStore` roundtrips, and stateful
+//! `proptest` conservation properties for `04-clob`.
+
+#![forbid(unsafe_code)]
+
+use std::collections::BTreeMap;
+
+use blubber::{Address, SliceStore};
+use blubber_example_clob::logic::{
+    self, LogicError, MarketParams, MarketTotals, SeatState, Side, BPS_DENOM, MAX_TAKER_FEE_BPS,
+};
+use blubber_example_clob::{
+    AsksBook, AsksBookInit, BidsBook, BidsBookInit, MarketHeader, MarketHeaderInit, OrderSlot,
+    SeatBalance, Seats, SeatsInit,
+};
+use proptest::prelude::*;
+
+#[test]
+fn generated_ts_matches_rustc_contracts() {
+    let ts = include_str!("../ts/schema.ts");
+    blubber_codegen::assert_ts_contract::<MarketHeader>(ts)
+        .expect("MarketHeader TS contract drifted from rustc");
+    blubber_codegen::assert_ts_contract::<BidsBook>(ts)
+        .expect("BidsBook TS contract drifted from rustc");
+    blubber_codegen::assert_ts_contract::<AsksBook>(ts)
+        .expect("AsksBook TS contract drifted from rustc");
+    blubber_codegen::assert_ts_contract::<Seats>(ts).expect("Seats TS contract drifted from rustc");
+}
+
+#[test]
+fn host_slice_store_roundtrip_all_four_accounts_and_fixed_prefix() {
+    let authority = Address::new_from_array([0x11; 32]);
+    let base_mint = Address::new_from_array([0x12; 32]);
+    let quote_mint = Address::new_from_array([0x13; 32]);
+    let base_vault = Address::new_from_array([0x14; 32]);
+    let quote_vault = Address::new_from_array([0x15; 32]);
+    let market = Address::new_from_array([0x16; 32]);
+    let alice = Address::new_from_array([0x17; 32]);
+    let bob = Address::new_from_array([0x18; 32]);
+
+    // 1. MarketHeader + load_fixed_prefix on truncated dataSlice.
+    let mut header_buf = vec![0u8; 512];
+    let mut store = SliceStore::new(&mut header_buf);
+    let h = MarketHeader::initialize(
+        &mut store,
+        MarketHeaderInit {
+            authority,
+            base_mint,
+            quote_mint,
+            base_vault,
+            quote_vault,
+            bump: 255,
+            bids_bump: 254,
+            asks_bump: 253,
+            seats_bump: 252,
+            base_vault_bump: 251,
+            quote_vault_bump: 250,
+            paused: true,
+            taker_fee_bps: 25,
+            base_lot_size: 1_000,
+            quote_lot_size: 10,
+            tick_size: 5,
+            next_seq: 99,
+            collected_quote_fees: 1_234,
+            total_base_locked: 50_000,
+            total_quote_locked: 900_000,
+            active_bids: 1,
+            active_asks: 1,
+            active_seats: 2,
+            label: "SOL/USDC-PERP",
+        },
+    )
+    .unwrap();
+    let header_len = h.commit().unwrap().used_len as usize;
+
+    let view = MarketHeader::load(&header_buf[..header_len]).unwrap();
+    assert_eq!(view.try_authority().unwrap(), authority);
+    assert_eq!(view.try_base_mint().unwrap(), base_mint);
+    assert_eq!(view.try_quote_mint().unwrap(), quote_mint);
+    assert_eq!(view.try_base_vault().unwrap(), base_vault);
+    assert_eq!(view.try_quote_vault().unwrap(), quote_vault);
+    assert!(view.try_paused().unwrap());
+    assert_eq!(view.try_taker_fee_bps().unwrap(), 25);
+    assert_eq!(view.try_base_lot_size().unwrap(), 1_000);
+    assert_eq!(view.try_quote_lot_size().unwrap(), 10);
+    assert_eq!(view.try_tick_size().unwrap(), 5);
+    assert_eq!(view.try_next_seq().unwrap(), 99);
+    assert_eq!(view.try_collected_quote_fees().unwrap(), 1_234);
+    assert_eq!(view.try_total_base_locked().unwrap(), 50_000);
+    assert_eq!(view.try_total_quote_locked().unwrap(), 900_000);
+    assert_eq!(view.try_active_bids().unwrap(), 1);
+    assert_eq!(view.try_active_asks().unwrap(), 1);
+    assert_eq!(view.try_active_seats().unwrap(), 2);
+    assert_eq!(view.try_label().unwrap(), "SOL/USDC-PERP");
+
+    let prefix =
+        MarketHeader::load_fixed_prefix(&header_buf[..MarketHeader::FIXED_PREFIX_LEN as usize])
+            .unwrap();
+    assert_eq!(prefix.try_authority().unwrap(), authority);
+    assert_eq!(prefix.try_base_mint().unwrap(), base_mint);
+    assert_eq!(prefix.try_quote_mint().unwrap(), quote_mint);
+    assert!(prefix.try_paused().unwrap());
+    assert_eq!(prefix.try_taker_fee_bps().unwrap(), 25);
+    assert_eq!(prefix.try_next_seq().unwrap(), 99);
+    assert_eq!(prefix.try_collected_quote_fees().unwrap(), 1_234);
+    assert_eq!(prefix.try_total_base_locked().unwrap(), 50_000);
+    assert_eq!(prefix.try_total_quote_locked().unwrap(), 900_000);
+    assert_eq!(prefix.try_active_bids().unwrap(), 1);
+    assert_eq!(prefix.try_active_asks().unwrap(), 1);
+    assert_eq!(prefix.try_active_seats().unwrap(), 2);
+
+    // 2. BidsBook roundtrip.
+    let mut bids_buf = vec![0u8; 1024];
+    let mut store = SliceStore::new(&mut bids_buf);
+    let mut bids = BidsBook::initialize(
+        &mut store,
+        BidsBookInit {
+            market,
+            bump: 254,
+            orders: &[],
+        },
+    )
+    .unwrap();
+    let bid_key = logic::encode_bid_key(100, 1);
+    let bid_slot = OrderSlot {
+        maker: alice,
+        base_lots: 10,
+        client_order_id: 777,
+    };
+    bids.orders_mut().insert(bid_key, bid_slot).unwrap();
+    let bids_len = bids.commit().unwrap().used_len as usize;
+    let bids_view = BidsBook::load(&bids_buf[..bids_len]).unwrap();
+    assert_eq!(bids_view.try_market().unwrap(), market);
+    assert_eq!(bids_view.try_bump().unwrap(), 254);
+    assert_eq!(
+        bids_view.orders().try_get(&bid_key).unwrap(),
+        Some(bid_slot)
+    );
+
+    // 3. AsksBook roundtrip.
+    let mut asks_buf = vec![0u8; 1024];
+    let mut store = SliceStore::new(&mut asks_buf);
+    let mut asks = AsksBook::initialize(
+        &mut store,
+        AsksBookInit {
+            market,
+            bump: 253,
+            orders: &[],
+        },
+    )
+    .unwrap();
+    let ask_key = logic::encode_ask_key(102, 2);
+    let ask_slot = OrderSlot {
+        maker: bob,
+        base_lots: 7,
+        client_order_id: 888,
+    };
+    asks.orders_mut().insert(ask_key, ask_slot).unwrap();
+    let asks_len = asks.commit().unwrap().used_len as usize;
+    let asks_view = AsksBook::load(&asks_buf[..asks_len]).unwrap();
+    assert_eq!(asks_view.try_market().unwrap(), market);
+    assert_eq!(asks_view.try_bump().unwrap(), 253);
+    assert_eq!(
+        asks_view.orders().try_get(&ask_key).unwrap(),
+        Some(ask_slot)
+    );
+
+    // 4. Seats roundtrip (including in-place FixedMapMut update).
+    let mut seats_buf = vec![0u8; 1024];
+    let mut store = SliceStore::new(&mut seats_buf);
+    let mut seats = Seats::initialize(
+        &mut store,
+        SeatsInit {
+            market,
+            bump: 252,
+            entries: &[],
+        },
+    )
+    .unwrap();
+    let alice_bal = SeatBalance {
+        base_free: 100,
+        base_locked: 20,
+        quote_free: 5_000,
+        quote_locked: 1_000,
+        open_orders: 1,
+    };
+    let bob_bal = SeatBalance {
+        base_free: 300,
+        base_locked: 70,
+        quote_free: 0,
+        quote_locked: 0,
+        open_orders: 1,
+    };
+    seats.entries_mut().insert(alice, alice_bal).unwrap();
+    seats.entries_mut().insert(bob, bob_bal).unwrap();
+    let seats_len = seats.commit().unwrap().used_len as usize;
+    let seats_view = Seats::load(&seats_buf[..seats_len]).unwrap();
+    assert_eq!(seats_view.try_market().unwrap(), market);
+    assert_eq!(seats_view.try_bump().unwrap(), 252);
+    assert_eq!(seats_view.entries().try_len().unwrap(), 2);
+    assert_eq!(
+        seats_view.entries().try_get(&alice).unwrap(),
+        Some(alice_bal)
+    );
+    assert_eq!(seats_view.entries().try_get(&bob).unwrap(), Some(bob_bal));
+}
+
+#[derive(Debug, Clone)]
+struct RestingOrder {
+    maker: u8,
+    side: Side,
+    price_ticks: u64,
+    base_lots: u64,
+}
+
+#[derive(Debug, Clone)]
+enum ClobOp {
+    Deposit {
+        trader: u8,
+        base: u64,
+        quote: u64,
+    },
+    LockOrder {
+        trader: u8,
+        side: Side,
+        price_ticks: u64,
+        base_lots: u64,
+    },
+    FillOrder {
+        order_idx: usize,
+        taker: u8,
+        fill_lots: u64,
+    },
+    CancelOrder {
+        order_idx: usize,
+    },
+    WalletSwap {
+        order_idx: usize,
+        fill_lots: u64,
+    },
+    Withdraw {
+        trader: u8,
+        base: u64,
+        quote: u64,
+    },
+}
+
+fn arb_side() -> impl Strategy<Value = Side> {
+    prop_oneof![Just(Side::Bid), Just(Side::Ask)]
+}
+
+fn arb_op() -> impl Strategy<Value = ClobOp> {
+    prop_oneof![
+        (0u8..5, 0u64..50_000, 0u64..500_000).prop_map(|(trader, base, quote)| ClobOp::Deposit {
+            trader,
+            base,
+            quote
+        }),
+        (0u8..5, arb_side(), 1u64..200, 1u64..20).prop_map(
+            |(trader, side, price_ticks, base_lots)| ClobOp::LockOrder {
+                trader,
+                side,
+                price_ticks,
+                base_lots
+            }
+        ),
+        (0usize..16, 0u8..5, 1u64..20).prop_map(|(order_idx, taker, fill_lots)| {
+            ClobOp::FillOrder {
+                order_idx,
+                taker,
+                fill_lots,
+            }
+        }),
+        (0usize..16).prop_map(|order_idx| ClobOp::CancelOrder { order_idx }),
+        (0usize..16, 1u64..20).prop_map(|(order_idx, fill_lots)| ClobOp::WalletSwap {
+            order_idx,
+            fill_lots
+        }),
+        (0u8..5, 0u64..50_000, 0u64..500_000).prop_map(|(trader, base, quote)| ClobOp::Withdraw {
+            trader,
+            base,
+            quote
+        }),
+    ]
+}
+
+proptest! {
+    #[test]
+    fn price_time_keys_are_bijective_and_strictly_ordered(
+        p1 in any::<u64>(),
+        s1 in any::<u64>(),
+        p2 in any::<u64>(),
+        s2 in any::<u64>(),
+    ) {
+        // Bijectivity for both sides.
+        let bid_k1 = logic::encode_bid_key(p1, s1);
+        prop_assert_eq!(logic::decode_bid_key(bid_k1), (p1, s1));
+        let ask_k1 = logic::encode_ask_key(p1, s1);
+        prop_assert_eq!(logic::decode_ask_key(ask_k1), (p1, s1));
+
+        // Strict price-time ordering at tail:
+        // Bids: higher price wins; equal price -> earlier seq wins.
+        let bid_k2 = logic::encode_bid_key(p2, s2);
+        let bid_better = p1 > p2 || (p1 == p2 && s1 < s2);
+        prop_assert_eq!(bid_k1 > bid_k2, bid_better);
+        prop_assert_eq!(bid_k1 == bid_k2, p1 == p2 && s1 == s2);
+
+        // Asks: lower price wins; equal price -> earlier seq wins.
+        let ask_k2 = logic::encode_ask_key(p2, s2);
+        let ask_better = p1 < p2 || (p1 == p2 && s1 < s2);
+        prop_assert_eq!(ask_k1 > ask_k2, ask_better);
+        prop_assert_eq!(ask_k1 == ask_k2, p1 == p2 && s1 == s2);
+    }
+
+    #[test]
+    fn quote_atoms_is_strictly_additive_across_split_fills(
+        a in 1u64..100_000,
+        b in 1u64..100_000,
+        price_ticks in 1u64..100_000,
+        tick_size in 1u64..500,
+        quote_lot_size in 1u64..500,
+    ) {
+        let params = MarketParams {
+            base_lot_size: 100,
+            quote_lot_size,
+            tick_size,
+            taker_fee_bps: 10,
+        };
+        let total = logic::quote_atoms(a + b, price_ticks, params);
+        let qa = logic::quote_atoms(a, price_ticks, params);
+        let qb = logic::quote_atoms(b, price_ticks, params);
+        if let Ok(qt) = total {
+            let qa = qa.expect("part a must fit if a+b fits");
+            let qb = qb.expect("part b must fit if a+b fits");
+            prop_assert_eq!(qt, qa + qb);
+        }
+    }
+
+    #[test]
+    fn ceiling_taker_fee_satisfies_exact_bounds(
+        quote in any::<u64>(),
+        bps in any::<u16>(),
+    ) {
+        let res = logic::compute_taker_fee(quote, bps);
+        if bps > MAX_TAKER_FEE_BPS {
+            prop_assert_eq!(res, Err(LogicError::InvalidFeeBps));
+        } else {
+            let fee = res.unwrap();
+            prop_assert!(fee <= quote);
+            let lhs = u128::from(fee) * BPS_DENOM;
+            let rhs = u128::from(quote) * u128::from(bps);
+            prop_assert!(lhs >= rhs);
+            prop_assert!(lhs < rhs + BPS_DENOM);
+            if quote == 0 || bps == 0 {
+                prop_assert_eq!(fee, 0);
+            } else {
+                prop_assert!(fee >= 1);
+            }
+        }
+    }
+
+    #[test]
+    fn arbitrary_clob_sequences_preserve_exact_vault_conservation(
+        fee_bps in 0u16..=MAX_TAKER_FEE_BPS,
+        base_lot_size in 1u64..500,
+        quote_lot_size in 1u64..20,
+        tick_size in 1u64..20,
+        ops in prop::collection::vec(arb_op(), 1..80),
+    ) {
+        let params = MarketParams {
+            base_lot_size,
+            quote_lot_size,
+            tick_size,
+            taker_fee_bps: fee_bps,
+        };
+        let mut seats: BTreeMap<u8, SeatState> = (0u8..5)
+            .map(|id| {
+                (
+                    id,
+                    SeatState {
+                        base_free: 0,
+                        base_locked: 0,
+                        quote_free: 0,
+                        quote_locked: 0,
+                        open_orders: 0,
+                    },
+                )
+            })
+            .collect();
+        let mut totals = MarketTotals {
+            total_base_locked: 0,
+            total_quote_locked: 0,
+            collected_quote_fees: 0,
+        };
+        let mut base_vault: u128 = 0;
+        let mut quote_vault: u128 = 0;
+        let mut book: Vec<RestingOrder> = Vec::new();
+
+        for op in ops {
+            match op {
+                ClobOp::Deposit { trader, base, quote } => {
+                    let s = seats[&trader];
+                    if let Ok((next_s, next_t)) = logic::plan_deposit(s, totals, base, quote) {
+                        seats.insert(trader, next_s);
+                        totals = next_t;
+                        base_vault += u128::from(base);
+                        quote_vault += u128::from(quote);
+                    }
+                }
+                ClobOp::LockOrder {
+                    trader,
+                    side,
+                    price_ticks,
+                    base_lots,
+                } => {
+                    let s = seats[&trader];
+                    if let Ok(next_s) = logic::plan_lock_order(s, side, base_lots, price_ticks, params) {
+                        seats.insert(trader, next_s);
+                        book.push(RestingOrder {
+                            maker: trader,
+                            side,
+                            price_ticks,
+                            base_lots,
+                        });
+                    }
+                }
+                ClobOp::FillOrder {
+                    order_idx,
+                    taker,
+                    fill_lots,
+                } => {
+                    if book.is_empty() {
+                        continue;
+                    }
+                    let idx = order_idx % book.len();
+                    let order = book[idx].clone();
+                    let actual_fill = fill_lots.min(order.base_lots);
+                    let fully_filled = actual_fill == order.base_lots;
+                    if order.maker == taker {
+                        // Self-trade CancelMaker: unlock entire resting order.
+                        let maker_s = seats[&order.maker];
+                        if let Ok(next_m) = logic::plan_fill_self_trade(
+                            maker_s,
+                            order.side,
+                            order.base_lots,
+                            order.price_ticks,
+                            true,
+                            params,
+                        ) {
+                            seats.insert(order.maker, next_m);
+                            book.remove(idx);
+                        }
+                    } else {
+                        let taker_side = match order.side {
+                            Side::Bid => Side::Ask,
+                            Side::Ask => Side::Bid,
+                        };
+                        let maker_s = seats[&order.maker];
+                        let taker_s = seats[&taker];
+                        if let Ok((next_m, next_tk, next_t)) = logic::plan_fill_distinct(
+                            maker_s,
+                            taker_s,
+                            totals,
+                            taker_side,
+                            actual_fill,
+                            order.price_ticks,
+                            fully_filled,
+                            params,
+                        ) {
+                            seats.insert(order.maker, next_m);
+                            seats.insert(taker, next_tk);
+                            totals = next_t;
+                            if fully_filled {
+                                book.remove(idx);
+                            } else {
+                                book[idx].base_lots -= actual_fill;
+                            }
+                        }
+                    }
+                }
+                ClobOp::CancelOrder { order_idx } => {
+                    if book.is_empty() {
+                        continue;
+                    }
+                    let idx = order_idx % book.len();
+                    let order = book[idx].clone();
+                    let maker_s = seats[&order.maker];
+                    if let Ok(next_m) = logic::plan_unlock_cancel(
+                        maker_s,
+                        order.side,
+                        order.base_lots,
+                        order.price_ticks,
+                        params,
+                    ) {
+                        seats.insert(order.maker, next_m);
+                        book.remove(idx);
+                    }
+                }
+                ClobOp::WalletSwap {
+                    order_idx,
+                    fill_lots,
+                } => {
+                    if book.is_empty() {
+                        continue;
+                    }
+                    let idx = order_idx % book.len();
+                    let order = book[idx].clone();
+                    let actual_fill = fill_lots.min(order.base_lots);
+                    let fully_filled = actual_fill == order.base_lots;
+                    let taker_side = match order.side {
+                        Side::Bid => Side::Ask,
+                        Side::Ask => Side::Bid,
+                    };
+                    let maker_s = seats[&order.maker];
+                    if let Ok(step) = logic::plan_wallet_swap_fill(
+                        maker_s,
+                        totals,
+                        taker_side,
+                        actual_fill,
+                        order.price_ticks,
+                        fully_filled,
+                        params,
+                    ) {
+                        seats.insert(order.maker, step.next_maker);
+                        totals = step.next_totals;
+                        match taker_side {
+                            Side::Bid => {
+                                quote_vault += u128::from(step.taker_in_atoms);
+                                base_vault -= u128::from(step.taker_out_atoms);
+                            }
+                            Side::Ask => {
+                                base_vault += u128::from(step.taker_in_atoms);
+                                quote_vault -= u128::from(step.taker_out_atoms);
+                            }
+                        }
+                        if fully_filled {
+                            book.remove(idx);
+                        } else {
+                            book[idx].base_lots -= actual_fill;
+                        }
+                    }
+                }
+                ClobOp::Withdraw { trader, base, quote } => {
+                    let s = seats[&trader];
+                    if let Ok((next_s, next_t)) = logic::plan_withdraw(s, totals, base, quote) {
+                        seats.insert(trader, next_s);
+                        totals = next_t;
+                        base_vault -= u128::from(base);
+                        quote_vault -= u128::from(quote);
+                    }
+                }
+            }
+
+            // Global conservation invariants after every single step:
+            let sum_base: u128 = seats
+                .values()
+                .map(|s| u128::from(s.base_free) + u128::from(s.base_locked))
+                .sum();
+            let sum_quote: u128 = seats
+                .values()
+                .map(|s| u128::from(s.quote_free) + u128::from(s.quote_locked))
+                .sum();
+            let sum_open_orders: u64 = seats.values().map(|s| s.open_orders).sum();
+
+            prop_assert_eq!(sum_base, u128::from(totals.total_base_locked));
+            prop_assert_eq!(sum_base, base_vault);
+            prop_assert_eq!(sum_quote, u128::from(totals.total_quote_locked));
+            prop_assert_eq!(
+                u128::from(totals.total_quote_locked) + u128::from(totals.collected_quote_fees),
+                quote_vault
+            );
+            prop_assert_eq!(sum_open_orders as usize, book.len());
+        }
+    }
+}
