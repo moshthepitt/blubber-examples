@@ -106,19 +106,19 @@ Measured against the compiled `blubber_example_clob.so` (`v3` target, 0 stack-fr
 
 | Operation | N = 500 CU | N = 2,048 CU | N = 10,000 CU |
 | --- | ---: | ---: | ---: |
-| `OpenSeat` | 5,529 | 5,529 | 5,529 |
-| `Deposit` (single-leg quote, incl. SPL CPI) | 10,695 | 10,695 | 10,695 |
-| `Withdraw` (single-leg quote, incl. SPL CPI) | 10,729 | 10,729 | 10,729 |
-| `PlaceOrder` Limit BBO (tail append) | 8,732 | 8,732 | 8,732 |
-| `PlaceOrder` Limit Mid (mid-book insert) | 9,678 | 10,078 | 11,399 |
-| `CancelOrder` BBO (`remove_sorted(&[key])`) | 6,764 | 7,058 | 7,254 |
-| `CancelOrder` Mid (`remove_sorted(&[key])`) | 6,201 | 6,399 | 7,417 |
-| `PlaceOrder` IOC 1-fill | 9,468 | 9,468 | 9,468 |
-| `PlaceOrder` IOC 10-fill BBO sweep (`pop_last_n(10)`) | 21,707 | 21,707 | 21,707 |
-| `Swap` wallet-to-wallet 1-fill (incl. 2 SPL Token CPIs) | 16,055 | 16,055 | 16,055 |
-| `BatchUpdate` 10-cancel + 10-post at BBO | 25,871 | 26,490 | 27,428 |
-| `BatchUpdate` 10-cancel + 10-post spread | 36,405 | 43,747 | 49,276 |
-| `ReclaimRent` (`shrink_to_fit`, 8 KiB reclaimed) | 2,645 | 2,645 | 2,645 |
+| `OpenSeat` | 4,524 | 4,524 | 4,524 |
+| `Deposit` (single-leg quote, incl. SPL CPI) | 10,183 | 10,183 | 10,183 |
+| `Withdraw` (single-leg quote, incl. SPL CPI) | 10,215 | 10,215 | 10,215 |
+| `PlaceOrder` Limit BBO (tail append) | 8,657 | 8,657 | 8,657 |
+| `PlaceOrder` Limit Mid (mid-book insert) | 9,910 | 11,004 | 16,008 |
+| `CancelOrder` BBO (`remove_sorted(&[key])`) | 6,288 | 6,591 | 6,793 |
+| `CancelOrder` Mid (`remove_sorted(&[key])`) | 5,704 | 5,902 | 6,920 |
+| `PlaceOrder` IOC 1-fill | 9,212 | 9,212 | 9,212 |
+| `PlaceOrder` IOC 10-fill BBO sweep (`pop_last_n(10)`) | 21,595 | 21,595 | 21,595 |
+| `Swap` wallet-to-wallet 1-fill (incl. 2 SPL Token CPIs) | 16,044 | 16,044 | 16,044 |
+| `BatchUpdate` 10-cancel + 10-post at BBO | 25,220 | 25,842 | 26,790 |
+| `BatchUpdate` 10-cancel + 10-post spread | 35,825 | 43,310 | 48,803 |
+| `ReclaimRent` (`shrink_to_fit`, 8 KiB reclaimed) | 2,677 | 2,677 | 2,677 |
 
 ## Run Checks
 
