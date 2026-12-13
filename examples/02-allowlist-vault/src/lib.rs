@@ -346,22 +346,27 @@ fn ix_claim(program_id: &Address, accounts: &mut [AccountView], payload: &[u8]) 
                     program_id,
                 )?;
 
-                let entry = v
-                    .quotas()
-                    .try_get(&beneficiary_addr)?
-                    .ok_or(ProgramError::from(VaultError::QuotaNotFound))?;
                 let totals = VaultTotals {
                     total_allocated: v.try_total_allocated()?,
                     total_claimed: v.try_total_claimed()?,
                 };
-                let (next_totals, next_quota) =
-                    logic::plan_claim(totals, to_quota_state(entry), amount, now, v.try_paused()?)
-                        .map_err(map_accounting_err)?;
+                let paused = v.try_paused()?;
+                let next_totals = {
+                    let mut quotas_mut = v.quotas_mut();
+                    let mut quotas = quotas_mut.fixed_mut()?;
+                    let mut entry_mut = quotas
+                        .get_mut(&beneficiary_addr)?
+                        .ok_or(ProgramError::from(VaultError::QuotaNotFound))?;
+                    let entry = entry_mut.try_get()?;
+                    let (next_totals, next_quota) =
+                        logic::plan_claim(totals, to_quota_state(entry), amount, now, paused)
+                            .map_err(map_accounting_err)?;
+                    entry_mut.set(from_quota_state(next_quota))?;
+                    next_totals
+                };
 
                 v.total_allocated_mut().set(next_totals.total_allocated)?;
                 v.total_claimed_mut().set(next_totals.total_claimed)?;
-                v.quotas_mut()
-                    .insert(beneficiary_addr, from_quota_state(next_quota))?;
                 Ok((authority_addr, mint_addr, bump, vault_ata_bump))
             },
         )?;

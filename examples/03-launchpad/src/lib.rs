@@ -394,16 +394,21 @@ fn ix_buy(program_id: &Address, accounts: &mut [AccountView], payload: &[u8]) ->
                 return Err(ProgramError::from(LaunchpadError::CurveComplete).into());
             }
 
-            // If presale allowlist is active (non-empty), enforce buyer's remaining cap.
-            if c.presale_allowlist().try_len()? > 0 {
-                let remaining_cap = c
-                    .presale_allowlist()
-                    .try_get(&buyer_addr)?
-                    .ok_or(ProgramError::from(LaunchpadError::PresaleCapExceeded))?;
-                let next_cap = remaining_cap
-                    .checked_sub(sol_in)
-                    .ok_or(ProgramError::from(LaunchpadError::PresaleCapExceeded))?;
-                c.presale_allowlist_mut().insert(buyer_addr, next_cap)?;
+            // If presale allowlist is active (non-empty), enforce and update buyer's
+            // remaining cap in place via FixedMapMut (single binary search, zero copy).
+            {
+                let mut allowlist_mut = c.presale_allowlist_mut();
+                let mut allowlist = allowlist_mut.fixed_mut()?;
+                if !allowlist.is_empty() {
+                    let mut cap_mut = allowlist
+                        .get_mut(&buyer_addr)?
+                        .ok_or(ProgramError::from(LaunchpadError::PresaleCapExceeded))?;
+                    let remaining_cap = cap_mut.try_get()?;
+                    let next_cap = remaining_cap
+                        .checked_sub(sol_in)
+                        .ok_or(ProgramError::from(LaunchpadError::PresaleCapExceeded))?;
+                    cap_mut.set(next_cap)?;
+                }
             }
 
             let quote = logic::quote_buy(

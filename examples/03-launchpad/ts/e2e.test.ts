@@ -16,6 +16,7 @@ import {
   type TransactionSigner,
 } from '@solana/kit';
 import { litesvmConnection } from '@solana/kit-plugin-litesvm';
+import { viewBlubberAccount } from 'blubber-client/kit';
 import {
   buyInstruction,
   findCurvePda,
@@ -31,6 +32,7 @@ import {
   AccountsRegistry,
   Curve,
   GlobalConfig,
+  fetchAllCurveFixedPrefixes,
   fetchCurve,
   fetchProgramAccountsRegistry,
   fetchProgramCurveFixedPrefixes,
@@ -435,7 +437,22 @@ describe('03-launchpad live LiteSVM E2E', () => {
       pool: pool.address,
     });
 
-    // 4. Multi-account AccountsRegistry scan returns GlobalConfig + both Curves.
+    // 4. Batch fixed-prefix fetch & raw-wire view across both Curves.
+    const batchPrefixes = await fetchAllCurveFixedPrefixes(client, [curvePda, curve2Pda], {
+      programAddress: PROGRAM_ID,
+    });
+    assert.equal(batchPrefixes.length, 2);
+    assert.equal(batchPrefixes[0]?.exists, true);
+    assert.equal(batchPrefixes[1]?.exists, true);
+    assert.equal(batchPrefixes[1]?.data.complete, true);
+
+    const rawCurve2 = client.svm.getAccount(curve2Pda);
+    assert.equal(rawCurve2.exists, true);
+    const viewedCurve2 = viewBlubberAccount(rawCurve2, Curve, { programAddress: PROGRAM_ID });
+    assert.equal(viewedCurve2.data.get('complete'), true);
+    assert.equal(viewedCurve2.data.get('symbol'), 'BDOG');
+
+    // 5. Multi-account AccountsRegistry scan returns GlobalConfig + both Curves.
     const allAccounts = await fetchProgramAccountsRegistry(client, PROGRAM_ID);
     const namespaces = allAccounts.map((a) => a.namespace).sort();
     assert.deepEqual(

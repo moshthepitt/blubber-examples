@@ -5,6 +5,7 @@ import type { EncodedAccount, GetAccountInfoApi, GetMultipleAccountsApi, GetProg
 import {
   decodeBlubberAccount,
   decodeBlubberFixedPrefix,
+  fetchAllBlubberFixedPrefixes,
   fetchAllMaybeBlubberAccounts,
   fetchBlubberAccount,
   fetchMaybeBlubberAccount,
@@ -93,6 +94,8 @@ export const fetchMaybeBoard = <TAddress extends string = string>(rpc: RpcOrClie
   fetchMaybeBlubberAccount(rpc, addr, Board, config);
 export const fetchAllMaybeBoards = (rpc: RpcOrClient<GetMultipleAccountsApi>, addresses: readonly AddressLike[], config: FetchAllBlubberAccountsConfig) =>
   fetchAllMaybeBlubberAccounts(rpc, addresses, Board, config);
+export const fetchAllBoardFixedPrefixes = (rpc: RpcOrClient<GetMultipleAccountsApi>, addresses: readonly AddressLike[], config: FetchAllBlubberAccountsConfig) =>
+  fetchAllBlubberFixedPrefixes(rpc, addresses, Board, config);
 export const fetchProgramBoards = (rpc: RpcOrClient<GetProgramAccountsApi>, programAddress: AddressLike, config?: FetchProgramBlubberAccountsConfig<typeof Board['schema']['fields']>) =>
   fetchProgramBlubberAccounts(rpc, programAddress, Board, config);
 export const fetchProgramBoardFixedPrefixes = (rpc: RpcOrClient<GetProgramAccountsApi>, programAddress: AddressLike, config?: FetchProgramBlubberAccountsConfig<typeof Board['schema']['fields']>) =>

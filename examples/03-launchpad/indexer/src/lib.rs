@@ -29,6 +29,37 @@ pub enum IndexedAccount {
     },
 }
 
+/// Fixed-prefix reserve snapshot decoded from a `dataSlice` buffer without
+/// walking variable-width metadata, tags or presale allowlist entries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CurveReserveSnapshot {
+    pub complete: bool,
+    pub virtual_sol_reserves: u64,
+    pub virtual_token_reserves: u64,
+    pub real_sol_reserves: u64,
+    pub real_token_reserves: u64,
+    pub total_fee_bps: u16,
+}
+
+/// Decode only the fixed prefix of a `Curve` account (works on both full
+/// account buffers and RPC `dataSlice(0, Curve::FIXED_PREFIX_LEN)` payloads).
+pub fn decode_curve_fixed_prefix(
+    data: &[u8],
+) -> Result<Option<CurveReserveSnapshot>, blubber::Error> {
+    if data.get(..8) != Some(Curve::DISCRIMINATOR.as_slice()) {
+        return Ok(None);
+    }
+    let prefix = Curve::load_fixed_prefix(data)?;
+    Ok(Some(CurveReserveSnapshot {
+        complete: prefix.try_complete()?,
+        virtual_sol_reserves: prefix.try_virtual_sol_reserves()?,
+        virtual_token_reserves: prefix.try_virtual_token_reserves()?,
+        real_sol_reserves: prefix.try_real_sol_reserves()?,
+        real_token_reserves: prefix.try_real_token_reserves()?,
+        total_fee_bps: prefix.try_total_fee_bps()?,
+    }))
+}
+
 /// Decode raw account bytes from Yellowstone gRPC, Carbon or Vixen by matching
 /// the 8-byte Blubber discriminator.
 pub fn decode_launchpad_account(data: &[u8]) -> Result<Option<IndexedAccount>, blubber::Error> {
@@ -158,6 +189,21 @@ mod tests {
                 graduation_label: "meteora-dlmm".to_owned(),
             }
         );
+
+        // Fixed-prefix fast path works on a truncated dataSlice(0, FIXED_PREFIX_LEN).
+        let sliced = &curve_buf[..Curve::FIXED_PREFIX_LEN as usize];
+        assert_eq!(
+            decode_curve_fixed_prefix(sliced).unwrap(),
+            Some(CurveReserveSnapshot {
+                complete: true,
+                virtual_sol_reserves: 115_000_000_000,
+                virtual_token_reserves: 200_000_000_000,
+                real_sol_reserves: 85_000_000_000,
+                real_token_reserves: 200_000_000_000,
+                total_fee_bps: 100,
+            })
+        );
+        assert_eq!(decode_curve_fixed_prefix(&[0xaa; 32]).unwrap(), None);
 
         // Unknown discriminator returns Ok(None).
         assert_eq!(decode_launchpad_account(&[0xaa; 32]).unwrap(), None);

@@ -8,6 +8,7 @@ import {
   decodeBlubberRegistryAccount,
   fetchAllBlubberRegistryAccounts,
   fetchAllMaybeBlubberRegistryAccounts,
+  fetchAllBlubberFixedPrefixes,
   fetchAllMaybeBlubberAccounts,
   fetchBlubberAccount,
   fetchMaybeBlubberAccount,
@@ -97,6 +98,8 @@ export const fetchMaybeGlobalConfig = <TAddress extends string = string>(rpc: Rp
   fetchMaybeBlubberAccount(rpc, addr, GlobalConfig, config);
 export const fetchAllMaybeGlobalConfigs = (rpc: RpcOrClient<GetMultipleAccountsApi>, addresses: readonly AddressLike[], config: FetchAllBlubberAccountsConfig) =>
   fetchAllMaybeBlubberAccounts(rpc, addresses, GlobalConfig, config);
+export const fetchAllGlobalConfigFixedPrefixes = (rpc: RpcOrClient<GetMultipleAccountsApi>, addresses: readonly AddressLike[], config: FetchAllBlubberAccountsConfig) =>
+  fetchAllBlubberFixedPrefixes(rpc, addresses, GlobalConfig, config);
 export const fetchProgramGlobalConfigs = (rpc: RpcOrClient<GetProgramAccountsApi>, programAddress: AddressLike, config?: FetchProgramBlubberAccountsConfig<typeof GlobalConfig['schema']['fields']>) =>
   fetchProgramBlubberAccounts(rpc, programAddress, GlobalConfig, config);
 export const fetchProgramGlobalConfigFixedPrefixes = (rpc: RpcOrClient<GetProgramAccountsApi>, programAddress: AddressLike, config?: FetchProgramBlubberAccountsConfig<typeof GlobalConfig['schema']['fields']>) =>
@@ -166,6 +169,8 @@ export const fetchMaybeCurve = <TAddress extends string = string>(rpc: RpcOrClie
   fetchMaybeBlubberAccount(rpc, addr, Curve, config);
 export const fetchAllMaybeCurves = (rpc: RpcOrClient<GetMultipleAccountsApi>, addresses: readonly AddressLike[], config: FetchAllBlubberAccountsConfig) =>
   fetchAllMaybeBlubberAccounts(rpc, addresses, Curve, config);
+export const fetchAllCurveFixedPrefixes = (rpc: RpcOrClient<GetMultipleAccountsApi>, addresses: readonly AddressLike[], config: FetchAllBlubberAccountsConfig) =>
+  fetchAllBlubberFixedPrefixes(rpc, addresses, Curve, config);
 export const fetchProgramCurves = (rpc: RpcOrClient<GetProgramAccountsApi>, programAddress: AddressLike, config?: FetchProgramBlubberAccountsConfig<typeof Curve['schema']['fields']>) =>
   fetchProgramBlubberAccounts(rpc, programAddress, Curve, config);
 export const fetchProgramCurveFixedPrefixes = (rpc: RpcOrClient<GetProgramAccountsApi>, programAddress: AddressLike, config?: FetchProgramBlubberAccountsConfig<typeof Curve['schema']['fields']>) =>

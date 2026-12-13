@@ -276,13 +276,12 @@ fn ix_update_task(
             if b.try_archived()? {
                 return Err(ProgramError::from(TodoError::BoardArchived).into());
             }
-            let len = b.tasks().try_len()?;
             let idx =
                 usize::try_from(index).map_err(|_| ProgramError::from(TodoError::TaskNotFound))?;
-            if idx >= len {
-                return Err(ProgramError::from(TodoError::TaskNotFound).into());
-            }
-            let mut task = b.tasks_mut().at_mut(idx)?;
+            let mut task = b
+                .tasks_mut()
+                .into_get_mut(idx)?
+                .ok_or(ProgramError::from(TodoError::TaskNotFound))?;
             task.status_mut().set(new_status)?;
             if let Some(body) = new_body {
                 task.body_mut().set(body)?;

@@ -18,6 +18,7 @@ import {
   type TransactionSigner,
 } from '@solana/kit';
 import { litesvmConnection } from '@solana/kit-plugin-litesvm';
+import { viewBlubberAccount } from 'blubber-client/kit';
 import {
   claimInstruction,
   closeVaultInstruction,
@@ -326,6 +327,13 @@ describe('02-allowlist-vault live LiteSVM E2E', () => {
     const aliceEntry = fetched.data.quotas.find(([k]) => k === alice.address)?.[1];
     assert.equal(aliceEntry?.claimed, 1_000n);
     assert.equal(aliceEntry?.expires_at, 2_000_000_000n);
+
+    // Zero-decode wire view: O(log N) binary search on the raw account bytes.
+    const rawVault = client.svm.getAccount(vaultPda);
+    assert.equal(rawVault.exists, true);
+    const viewedVault = viewBlubberAccount(rawVault, VaultConfig, { programAddress: PROGRAM_ID });
+    assert.equal(viewedVault.data.get('total_claimed'), 1_000n);
+    assert.equal(viewedVault.data.get('quotas').get(alice.address)?.get('claimed'), 1_000n);
 
     const activeVaults = await fetchProgramVaultConfigs(client, PROGRAM_ID, {
       where: { mint: mint.address, paused: false },

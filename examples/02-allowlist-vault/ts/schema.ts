@@ -5,6 +5,7 @@ import type { EncodedAccount, GetAccountInfoApi, GetMultipleAccountsApi, GetProg
 import {
   decodeBlubberAccount,
   decodeBlubberFixedPrefix,
+  fetchAllBlubberFixedPrefixes,
   fetchAllMaybeBlubberAccounts,
   fetchBlubberAccount,
   fetchMaybeBlubberAccount,
@@ -75,6 +76,8 @@ export const fetchMaybeVaultConfig = <TAddress extends string = string>(rpc: Rpc
   fetchMaybeBlubberAccount(rpc, addr, VaultConfig, config);
 export const fetchAllMaybeVaultConfigs = (rpc: RpcOrClient<GetMultipleAccountsApi>, addresses: readonly AddressLike[], config: FetchAllBlubberAccountsConfig) =>
   fetchAllMaybeBlubberAccounts(rpc, addresses, VaultConfig, config);
+export const fetchAllVaultConfigFixedPrefixes = (rpc: RpcOrClient<GetMultipleAccountsApi>, addresses: readonly AddressLike[], config: FetchAllBlubberAccountsConfig) =>
+  fetchAllBlubberFixedPrefixes(rpc, addresses, VaultConfig, config);
 export const fetchProgramVaultConfigs = (rpc: RpcOrClient<GetProgramAccountsApi>, programAddress: AddressLike, config?: FetchProgramBlubberAccountsConfig<typeof VaultConfig['schema']['fields']>) =>
   fetchProgramBlubberAccounts(rpc, programAddress, VaultConfig, config);
 export const fetchProgramVaultConfigFixedPrefixes = (rpc: RpcOrClient<GetProgramAccountsApi>, programAddress: AddressLike, config?: FetchProgramBlubberAccountsConfig<typeof VaultConfig['schema']['fields']>) =>
