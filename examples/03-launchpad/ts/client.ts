@@ -25,6 +25,9 @@ function assertU16(v: number, name: string): number {
 }
 
 function assertU64(v: bigint, name: string): bigint {
+  if (typeof v !== 'bigint') {
+    throw new TypeError(`${name} must be a bigint`);
+  }
   if (v < 0n || v > U64_MAX) {
     throw new RangeError(`${name} out of u64 range: ${v}`);
   }
@@ -117,7 +120,7 @@ export type FeeSplitInput = {
   shareBps: number;
 };
 
-export type GraduationTargetInput =
+export type GraduationTargetArg =
   | { kind: 'raydium'; pool: Address }
   | { kind: 'customDex'; label: string; pool: Address };
 
@@ -253,7 +256,7 @@ export function graduateInstruction(params: {
   curve: Address;
   creator: TransactionSigner;
   payer?: TransactionSigner;
-  target: GraduationTargetInput;
+  target: GraduationTargetArg;
 }): SignedInstruction {
   const payer = params.payer ?? params.creator;
   const parts: Uint8Array[] = [];

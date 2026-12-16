@@ -77,14 +77,14 @@ describe('01-todo-notes off-chain codec & contract', () => {
 });
 
 describe('01-todo-notes live LiteSVM E2E', () => {
-  const requireSbf = process.env.REQUIRE_SBF === '1';
+  const requireSbf = process.env.REQUIRE_SBF === '1' || process.env.SBF_OUT_DIR !== undefined;
   const skipReason =
     !requireSbf && !existsSync(SO_PATH)
       ? `compiled SBF binary not found at ${SO_PATH} (run scripts/sbf-stack-check.sh)`
       : false;
 
   it('creates, adds, prunes with refund, filters via where/fixed-prefix, and closes', { skip: skipReason }, async () => {
-    assert.ok(existsSync(SO_PATH), `REQUIRE_SBF=1 but missing ${SO_PATH}`);
+    assert.ok(existsSync(SO_PATH), `SBF binary required but missing at ${SO_PATH}`);
     const client = createClient().use(litesvmConnection());
     client.svm.addProgramFromFile(PROGRAM_ID, SO_PATH);
 

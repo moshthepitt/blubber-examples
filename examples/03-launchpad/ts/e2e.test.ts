@@ -80,14 +80,14 @@ describe('03-launchpad off-chain codec, variable enum & AccountsRegistry', () =>
 });
 
 describe('03-launchpad live LiteSVM E2E', () => {
-  const requireSbf = process.env.REQUIRE_SBF === '1';
+  const requireSbf = process.env.REQUIRE_SBF === '1' || process.env.SBF_OUT_DIR !== undefined;
   const skipReason =
     !requireSbf && !existsSync(SO_PATH)
       ? `compiled SBF binary not found at ${SO_PATH} (run scripts/sbf-stack-check.sh)`
       : false;
 
   it('runs full 6-instruction launchpad lifecycle: global, curve + feeSplits, presale add/remove, buy, metadata, Raydium & CustomDex graduation, and AccountsRegistry', { skip: skipReason }, async () => {
-    assert.ok(existsSync(SO_PATH), `REQUIRE_SBF=1 but missing ${SO_PATH}`);
+    assert.ok(existsSync(SO_PATH), `SBF binary required but missing at ${SO_PATH}`);
     const client = createClient().use(litesvmConnection());
     client.svm.addProgramFromFile(PROGRAM_ID, SO_PATH);
 

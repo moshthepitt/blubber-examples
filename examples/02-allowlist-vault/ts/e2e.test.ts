@@ -87,14 +87,14 @@ describe('02-allowlist-vault off-chain codec & contract', () => {
 });
 
 describe('02-allowlist-vault live LiteSVM E2E', () => {
-  const requireSbf = process.env.REQUIRE_SBF === '1';
+  const requireSbf = process.env.REQUIRE_SBF === '1' || process.env.SBF_OUT_DIR !== undefined;
   const skipReason =
     !requireSbf && !existsSync(SO_PATH)
       ? `compiled SBF binary not found at ${SO_PATH} (run scripts/sbf-stack-check.sh)`
       : false;
 
   it('runs full 7-instruction vault lifecycle: init, PDA-paid upsert, pause/unpause, claim, purge, revoke, and close', { skip: skipReason }, async () => {
-    assert.ok(existsSync(SO_PATH), `REQUIRE_SBF=1 but missing ${SO_PATH}`);
+    assert.ok(existsSync(SO_PATH), `SBF binary required but missing at ${SO_PATH}`);
     const client = createClient().use(litesvmConnection());
     client.svm.addProgramFromFile(PROGRAM_ID, SO_PATH);
 

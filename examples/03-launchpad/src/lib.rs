@@ -540,39 +540,38 @@ fn ix_graduate(
     require_distinct(curve, creator)?;
     let now = Clock::get()?.unix_timestamp;
 
-    Curve::with_edit_options(
-        curve,
-        program_id,
-        EditOptions::new(Funding::TopUp {
-            payer,
-            system_program,
-        })
-        .with_headroom(Headroom::UpTo(extra_bytes))
-        .with_refund(creator),
-        |c| {
-            require_authority(c.try_creator()?, &creator_addr)?;
-            let mint = c.try_mint()?;
-            let bump = [c.try_bump()?];
-            require_pda_address_with_bump(
-                &curve_addr,
-                &[CURVE_SEED, mint.as_ref(), &bump],
-                program_id,
-            )?;
-            if !c.try_complete()? {
-                return Err(ProgramError::from(LaunchpadError::CurveNotReady).into());
-            }
-            if c.try_graduation_ts()?.is_some()
-                || !matches!(c.try_graduation_target()?, GraduationTargetRef::Pending)
-            {
-                return Err(ProgramError::from(LaunchpadError::AlreadyGraduated).into());
-            }
-            c.graduation_ts_mut().set(FixedOption::some(now))?;
-            // Clear presale allowlist upon graduation and shrink physical storage.
-            c.presale_allowlist_mut().clear()?;
-            c.graduation_target_mut().set(target_init)?;
-            c.shrink_to_fit()?;
-            Ok(())
-        },
-    )?;
+    let mut opts = EditOptions::new(Funding::TopUp {
+        payer,
+        system_program,
+    })
+    .with_headroom(Headroom::UpTo(extra_bytes));
+    if creator.lamports() > 0 {
+        opts = opts.with_refund(creator);
+    }
+
+    Curve::with_edit_options(curve, program_id, opts, |c| {
+        require_authority(c.try_creator()?, &creator_addr)?;
+        let mint = c.try_mint()?;
+        let bump = [c.try_bump()?];
+        require_pda_address_with_bump(
+            &curve_addr,
+            &[CURVE_SEED, mint.as_ref(), &bump],
+            program_id,
+        )?;
+        if !c.try_complete()? {
+            return Err(ProgramError::from(LaunchpadError::CurveNotReady).into());
+        }
+        if c.try_graduation_ts()?.is_some()
+            || !matches!(c.try_graduation_target()?, GraduationTargetRef::Pending)
+        {
+            return Err(ProgramError::from(LaunchpadError::AlreadyGraduated).into());
+        }
+        c.graduation_ts_mut().set(FixedOption::some(now))?;
+        // Clear presale allowlist upon graduation and shrink physical storage.
+        c.presale_allowlist_mut().clear()?;
+        c.graduation_target_mut().set(target_init)?;
+        c.shrink_to_fit()?;
+        Ok(())
+    })?;
     Ok(())
 }

@@ -23,6 +23,9 @@ const I64_MIN = -(1n << 63n);
 const I64_MAX = (1n << 63n) - 1n;
 
 function assertU64(v: bigint, name: string): bigint {
+  if (typeof v !== 'bigint') {
+    throw new TypeError(`${name} must be a bigint`);
+  }
   if (v < 0n || v > U64_MAX) {
     throw new RangeError(`${name} out of u64 range: ${v}`);
   }
@@ -30,6 +33,9 @@ function assertU64(v: bigint, name: string): bigint {
 }
 
 function assertI64(v: bigint, name: string): bigint {
+  if (typeof v !== 'bigint') {
+    throw new TypeError(`${name} must be a bigint`);
+  }
   if (v < I64_MIN || v > I64_MAX) {
     throw new RangeError(`${name} out of i64 range: ${v}`);
   }

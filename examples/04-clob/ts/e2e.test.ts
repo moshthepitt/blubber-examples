@@ -18,9 +18,12 @@ import {
   type TransactionSigner,
 } from '@solana/kit';
 import { litesvmConnection } from '@solana/kit-plugin-litesvm';
+import { BlubberError } from 'blubber-client';
 import { viewBlubberAccount } from 'blubber-client/kit';
 import { viewAccount } from 'blubber-client/view';
 import {
+  ClobError,
+  MAX_FILLS_PER_IX,
   OrderType,
   ReclaimTarget,
   SelfTradeBehavior,
@@ -55,9 +58,14 @@ import {
   BidsBook,
   MarketHeader,
   Seats,
+  decodeMarketHeader,
+  decodeMarketHeaderFixedPrefix,
+  fetchAllAccountsRegistry,
   fetchAllMarketHeaderFixedPrefixes,
+  fetchAllMaybeAccountsRegistry,
   fetchMarketHeader,
   fetchProgramAccountsRegistry,
+  fetchProgramMarketHeaderFixedPrefixes,
   fetchSeats,
 } from './schema.ts';
 
@@ -66,6 +74,10 @@ const SBF_DIR = process.env.SBF_OUT_DIR ?? resolve(import.meta.dirname, '../../.
 const SO_PATH = resolve(SBF_DIR, 'blubber_example_clob.so');
 const addrEnc = getAddressEncoder();
 const U64_MAX = 0xffff_ffff_ffff_ffffn;
+
+function customErrorPattern(code: ClobError): RegExp {
+  return new RegExp(`custom program error: 0x${code.toString(16)}`);
+}
 
 function makeSplMintData(authority: Address, supply: bigint, decimals: number): Uint8Array {
   const data = new Uint8Array(82);
@@ -118,12 +130,99 @@ describe('04-clob off-chain codec, keys & AccountsRegistry', () => {
     assert.ok(encodeAskKey(100n, 99n) > encodeAskKey(101n, 1n));
     assert.ok(encodeAskKey(105n, 1n) > encodeAskKey(105n, 2n));
 
-    // Reject out-of-range integers before bit packing.
+    // Reject non-bigint and out-of-range integers before bit packing.
+    assert.throws(() => encodeBidKey(100 as unknown as bigint, 1n), TypeError);
+    assert.throws(() => decodeBidKey(100 as unknown as bigint), TypeError);
     assert.throws(() => encodeBidKey(-1n, 1n), RangeError);
     assert.throws(() => encodeBidKey(1n, U64_MAX + 1n), RangeError);
     assert.throws(() => encodeAskKey(U64_MAX + 1n, 1n), RangeError);
     assert.throws(() => decodeBidKey(-1n), RangeError);
     assert.throws(() => decodeAskKey(1n << 128n), RangeError);
+  });
+
+  it('rejects wrong owner and executable accounts in viewBlubberAccount and validates maxFills', async () => {
+    const market = address('11111111111111111111111111111111');
+    const wrongOwner = address('TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA');
+    const bidsBytes = BidsBook.encode({
+      market,
+      bump: 254,
+      orders: [],
+    });
+
+    assert.throws(
+      () =>
+        viewBlubberAccount(
+          {
+            address: market,
+            data: bidsBytes,
+            executable: false,
+            lamports: lamports(1_000_000n),
+            programAddress: wrongOwner,
+            space: BigInt(bidsBytes.length),
+          },
+          BidsBook,
+          { programAddress: PROGRAM_ID },
+        ),
+      (err: unknown) => err instanceof BlubberError && err.kind === 'WrongOwner',
+    );
+
+    assert.throws(
+      () =>
+        viewBlubberAccount(
+          {
+            address: market,
+            data: bidsBytes,
+            executable: true,
+            lamports: lamports(1_000_000n),
+            programAddress: PROGRAM_ID,
+            space: BigInt(bidsBytes.length),
+          },
+          BidsBook,
+          { programAddress: PROGRAM_ID },
+        ),
+      (err: unknown) => err instanceof BlubberError && err.kind === 'Unauthorized',
+    );
+
+    const signer = await generateKeyPairSigner();
+    assert.throws(
+      () =>
+        placeOrderInstruction({
+          programAddress: PROGRAM_ID,
+          market,
+          bids: market,
+          asks: market,
+          seats: market,
+          trader: signer,
+          side: Side.Bid,
+          orderType: OrderType.Limit,
+          priceTicks: 100n,
+          baseLots: 1n,
+          clientOrderId: 1n,
+          maxFills: MAX_FILLS_PER_IX + 1,
+        }),
+      RangeError,
+    );
+    assert.throws(
+      () =>
+        swapInstruction({
+          programAddress: PROGRAM_ID,
+          market,
+          oppositeBook: market,
+          seats: market,
+          taker: signer,
+          takerBaseAta: market,
+          takerQuoteAta: market,
+          baseVault: market,
+          quoteVault: market,
+          side: Side.Bid,
+          limitPriceTicks: 100n,
+          baseLots: 1n,
+          maxInAtoms: 1_000n,
+          minOutAtoms: 1n,
+          maxFills: MAX_FILLS_PER_IX + 1,
+        }),
+      RangeError,
+    );
   });
 
   it('encodes/decodes MarketHeader, BidsBook, AsksBook, Seats & AccountsRegistry and supports zero-decode views', () => {
@@ -223,14 +322,14 @@ describe('04-clob off-chain codec, keys & AccountsRegistry', () => {
 });
 
 describe('04-clob live LiteSVM E2E', () => {
-  const requireSbf = process.env.REQUIRE_SBF === '1';
+  const requireSbf = process.env.REQUIRE_SBF === '1' || process.env.SBF_OUT_DIR !== undefined;
   const skipReason =
     !requireSbf && !existsSync(SO_PATH)
       ? `compiled SBF binary not found at ${SO_PATH} (run scripts/sbf-stack-check.sh)`
       : false;
 
   it('runs full 13-instruction CLOB lifecycle, raw-wire views, prefix streaming, and crankless wallet swap', { skip: skipReason }, async () => {
-    assert.ok(existsSync(SO_PATH), `REQUIRE_SBF=1 but missing ${SO_PATH}`);
+    assert.ok(existsSync(SO_PATH), `SBF binary required but missing at ${SO_PATH}`);
     const client = createClient().use(litesvmConnection());
     client.svm.addProgramFromFile(PROGRAM_ID, SO_PATH);
 
@@ -371,7 +470,7 @@ describe('04-clob live LiteSVM E2E', () => {
       RangeError,
     );
 
-    // 2. SetPaused: pause blocks OpenSeat (0x4001), then unpause.
+    // 2. SetPaused: pause blocks OpenSeat (ClobError.Paused), then unpause.
     await send(
       authority,
       setPausedInstruction({
@@ -391,7 +490,7 @@ describe('04-clob live LiteSVM E2E', () => {
           trader: alice,
         }),
       ),
-      /custom program error: 0x4001/,
+      customErrorPattern(ClobError.Paused),
     );
     await send(
       authority,
@@ -510,7 +609,7 @@ describe('04-clob live LiteSVM E2E', () => {
       }),
     );
 
-    // PostOnly crossing best ask (105) must reject with PostOnlyWouldCross (0x400a).
+    // PostOnly crossing best ask (105) must reject with PostOnlyWouldCross.
     await assert.rejects(
       send(
         alice,
@@ -528,7 +627,7 @@ describe('04-clob live LiteSVM E2E', () => {
           clientOrderId: 999n,
         }),
       ),
-      /custom program error: 0x400a/,
+      customErrorPattern(ClobError.PostOnlyWouldCross),
     );
 
     // 5. PlaceOrder: Limit crossing partial fill (Alice buys 6 of Bob's 10 lots at 105).
@@ -621,7 +720,9 @@ describe('04-clob live LiteSVM E2E', () => {
     assert.equal(bestAskEntry[0], bobAskAKey);
     assert.deepEqual(decodeAskKey(bestAskEntry[0]), { priceTicks: 108n, seq: 4n });
 
-    // Also confirm direct `blubber-client/view` `viewAccount` matches on raw Uint8Array bytes.
+    // Also confirm direct `blubber-client/view` `viewAccount` matches on authenticated raw bytes.
+    assert.equal(rawAsks.programAddress, PROGRAM_ID);
+    assert.equal(rawAsks.executable, false);
     const directAsksView = viewAccount(AsksBook, rawAsks.data);
     assert.equal(directAsksView.get('orders').get(bobAskAKey)?.get('client_order_id'), 203n);
 
@@ -674,7 +775,7 @@ describe('04-clob live LiteSVM E2E', () => {
     assert.equal(readSplTokenBalance(charlieBaseAfterBuy.data), 5_500n);
     assert.equal(readSplTokenBalance(charlieQuoteAfterBuy.data), 1_000_000n - 5_414n);
 
-    // Ask swap with maxInAtoms too tight (299 < 300) must reject with SlippageExceeded (0x400d).
+    // Ask swap with maxInAtoms too tight (299 < 300) must reject with SlippageExceeded.
     await assert.rejects(
       send(
         charlie,
@@ -695,7 +796,7 @@ describe('04-clob live LiteSVM E2E', () => {
           minOutAtoms: 2_992n,
         }),
       ),
-      /custom program error: 0x400d/,
+      customErrorPattern(ClobError.SlippageExceeded),
     );
 
     // Ask swap: Charlie sells 3 lots at 100 into Alice's resting Bid (10 -> 7 lots remaining).
@@ -734,7 +835,7 @@ describe('04-clob live LiteSVM E2E', () => {
       undefined,
     );
 
-    // 10. ReclaimRent: rejects below 4,096 B hysteresis threshold (0x4011), then succeeds once spare >= 4,096 B.
+    // 10. ReclaimRent: rejects below 4,096 B hysteresis threshold, then succeeds once spare >= 4,096 B.
     await assert.rejects(
       send(
         authority,
@@ -747,7 +848,7 @@ describe('04-clob live LiteSVM E2E', () => {
           targetKind: ReclaimTarget.Bids,
         }),
       ),
-      /custom program error: 0x4011/,
+      customErrorPattern(ClobError.BelowReclaimThreshold),
     );
 
     // Grow BidsBook past 4,096 B spare by posting 64 temporary bids (4 batches of 16) and cancelling them.
@@ -968,7 +1069,7 @@ describe('04-clob live LiteSVM E2E', () => {
           paused: false,
         }),
       ),
-      /custom program error: 0x4001/,
+      customErrorPattern(ClobError.Paused),
     );
 
     // 15. CloseMarket: sweeps unsolicited vault dust to authority ATAs, closes both SPL vaults and all 4 PDAs.
@@ -1022,5 +1123,903 @@ describe('04-clob live LiteSVM E2E', () => {
     assert.equal(client.svm.getAccount(bidsPda).exists, false);
     assert.equal(client.svm.getAccount(asksPda).exists, false);
     assert.equal(client.svm.getAccount(seatsPda).exists, false);
+  });
+
+  async function createClobFixture() {
+    assert.ok(existsSync(SO_PATH), `SBF binary required but missing at ${SO_PATH}`);
+    const client = createClient().use(litesvmConnection());
+    client.svm.addProgramFromFile(PROGRAM_ID, SO_PATH);
+
+    const authority = await generateKeyPairSigner();
+    const rentRecipient = await generateKeyPairSigner();
+    const alice = await generateKeyPairSigner();
+    const bob = await generateKeyPairSigner();
+    const charlie = await generateKeyPairSigner();
+    const baseMint = await generateKeyPairSigner();
+    const quoteMint = await generateKeyPairSigner();
+
+    client.svm.airdrop(authority.address, lamports(10_000_000_000n));
+    client.svm.airdrop(rentRecipient.address, lamports(1_000_000n));
+    client.svm.airdrop(alice.address, lamports(5_000_000_000n));
+    client.svm.airdrop(bob.address, lamports(5_000_000_000n));
+    client.svm.airdrop(charlie.address, lamports(5_000_000_000n));
+
+    const marketParams = {
+      baseLotSize: 100n,
+      quoteLotSize: 1n,
+      tickSize: 10n,
+      takerFeeBps: 25,
+    };
+    const [marketPda] = await findMarketPda(
+      authority.address,
+      baseMint.address,
+      quoteMint.address,
+      marketParams,
+      PROGRAM_ID,
+    );
+    const [bidsPda] = await findBidsPda(marketPda, PROGRAM_ID);
+    const [asksPda] = await findAsksPda(marketPda, PROGRAM_ID);
+    const [seatsPda] = await findSeatsPda(marketPda, PROGRAM_ID);
+    const baseVault = await findAta(marketPda, baseMint.address);
+    const quoteVault = await findAta(marketPda, quoteMint.address);
+
+    const aliceBaseAta = await findAta(alice.address, baseMint.address);
+    const aliceQuoteAta = await findAta(alice.address, quoteMint.address);
+    const bobBaseAta = await findAta(bob.address, baseMint.address);
+    const bobQuoteAta = await findAta(bob.address, quoteMint.address);
+    const charlieBaseAta = await findAta(charlie.address, baseMint.address);
+    const charlieQuoteAta = await findAta(charlie.address, quoteMint.address);
+    const authorityBaseAta = await findAta(authority.address, baseMint.address);
+    const authorityQuoteAta = await findAta(authority.address, quoteMint.address);
+
+    const seedMint = (mintAddr: Address): void => {
+      client.svm.setAccount({
+        address: mintAddr,
+        data: makeSplMintData(authority.address, 100_000_000n, 6),
+        executable: false,
+        lamports: lamports(2_000_000n),
+        programAddress: TOKEN_PROGRAM_ADDRESS,
+        space: 82n,
+      });
+    };
+    const seedAta = (ataAddr: Address, mintAddr: Address, ownerAddr: Address, amount: bigint): void => {
+      client.svm.setAccount({
+        address: ataAddr,
+        data: makeSplTokenAccountData(mintAddr, ownerAddr, amount),
+        executable: false,
+        lamports: lamports(2_500_000n),
+        programAddress: TOKEN_PROGRAM_ADDRESS,
+        space: 165n,
+      });
+    };
+
+    seedMint(baseMint.address);
+    seedMint(quoteMint.address);
+    seedAta(aliceBaseAta, baseMint.address, alice.address, 10_000n);
+    seedAta(aliceQuoteAta, quoteMint.address, alice.address, 1_000_000n);
+    seedAta(bobBaseAta, baseMint.address, bob.address, 10_000n);
+    seedAta(bobQuoteAta, quoteMint.address, bob.address, 1_000_000n);
+    seedAta(charlieBaseAta, baseMint.address, charlie.address, 5_000n);
+    seedAta(charlieQuoteAta, quoteMint.address, charlie.address, 1_000_000n);
+    seedAta(authorityBaseAta, baseMint.address, authority.address, 0n);
+    seedAta(authorityQuoteAta, quoteMint.address, authority.address, 0n);
+
+    const send = async (feePayer: TransactionSigner, ix: Instruction): Promise<void> => {
+      const tx = await pipe(
+        createTransactionMessage({ version: 0 }),
+        (m) => setTransactionMessageFeePayerSigner(feePayer, m),
+        (m) => client.svm.setTransactionMessageLifetimeUsingLatestBlockhash(m),
+        (m) => appendTransactionMessageInstruction(ix, m),
+        (m) => signTransactionMessageWithSigners(m),
+      );
+      const res = client.svm.sendTransaction(tx);
+      if ('err' in res && typeof res.err === 'function') {
+        throw new Error(`tx failed: ${res.toString()}`);
+      }
+    };
+
+    await send(
+      authority,
+      createMarketInstruction({
+        programAddress: PROGRAM_ID,
+        market: marketPda,
+        bids: bidsPda,
+        asks: asksPda,
+        seats: seatsPda,
+        baseMint: baseMint.address,
+        quoteMint: quoteMint.address,
+        baseVault,
+        quoteVault,
+        authority,
+        payer: authority,
+        baseLotSize: 100n,
+        quoteLotSize: 1n,
+        tickSize: 10n,
+        takerFeeBps: 25,
+        label: 'SOL/USDC',
+      }),
+    );
+
+    for (const [trader, baseAta, quoteAta] of [
+      [alice, aliceBaseAta, aliceQuoteAta],
+      [bob, bobBaseAta, bobQuoteAta],
+    ] as const) {
+      await send(
+        trader,
+        openSeatInstruction({
+          programAddress: PROGRAM_ID,
+          market: marketPda,
+          seats: seatsPda,
+          trader,
+        }),
+      );
+      await send(
+        trader,
+        depositInstruction({
+          programAddress: PROGRAM_ID,
+          market: marketPda,
+          seats: seatsPda,
+          trader,
+          traderBaseAta: baseAta,
+          traderQuoteAta: quoteAta,
+          baseVault,
+          quoteVault,
+          baseAmount: 10_000n,
+          quoteAmount: 500_000n,
+        }),
+      );
+    }
+
+    return {
+      client,
+      authority,
+      rentRecipient,
+      alice,
+      bob,
+      charlie,
+      marketPda,
+      bidsPda,
+      asksPda,
+      seatsPda,
+      baseVault,
+      quoteVault,
+      aliceBaseAta,
+      aliceQuoteAta,
+      bobBaseAta,
+      bobQuoteAta,
+      charlieBaseAta,
+      charlieQuoteAta,
+      authorityBaseAta,
+      authorityQuoteAta,
+      send,
+    };
+  }
+
+  it('exercises FillOrKill, SelfTradeBehavior (Abort & CancelMaker), and blubber-client@0.4.1 Kit helpers', { skip: skipReason }, async () => {
+    const f = await createClobFixture();
+
+    // Bob posts 5 lots ask at 105 (seq=1).
+    await f.send(
+      f.bob,
+      placeOrderInstruction({
+        programAddress: PROGRAM_ID,
+        market: f.marketPda,
+        bids: f.bidsPda,
+        asks: f.asksPda,
+        seats: f.seatsPda,
+        trader: f.bob,
+        side: Side.Ask,
+        orderType: OrderType.PostOnly,
+        priceTicks: 105n,
+        baseLots: 5n,
+        clientOrderId: 1n,
+      }),
+    );
+
+    // FillOrKill requesting 6 lots against 5 resting lots must fail with FokUnfilled.
+    await assert.rejects(
+      f.send(
+        f.alice,
+        placeOrderInstruction({
+          programAddress: PROGRAM_ID,
+          market: f.marketPda,
+          bids: f.bidsPda,
+          asks: f.asksPda,
+          seats: f.seatsPda,
+          trader: f.alice,
+          side: Side.Bid,
+          orderType: OrderType.FillOrKill,
+          priceTicks: 105n,
+          baseLots: 6n,
+          clientOrderId: 2n,
+        }),
+      ),
+      customErrorPattern(ClobError.FokUnfilled),
+    );
+
+    // FillOrKill requesting exact 5 lots fills completely.
+    // Quote = 5 * 105 * 10 = 5,250; fee = ceil(5,250 * 25 / 10,000) = 14.
+    await f.send(
+      f.alice,
+      placeOrderInstruction({
+        programAddress: PROGRAM_ID,
+        market: f.marketPda,
+        bids: f.bidsPda,
+        asks: f.asksPda,
+        seats: f.seatsPda,
+        trader: f.alice,
+        side: Side.Bid,
+        orderType: OrderType.FillOrKill,
+        priceTicks: 105n,
+        baseLots: 5n,
+        clientOrderId: 3n,
+      }),
+    );
+    const headerAfterFok = await fetchMarketHeader(f.client, f.marketPda, {
+      programAddress: PROGRAM_ID,
+    });
+    assert.equal(headerAfterFok.data.active_asks, 0);
+    assert.equal(headerAfterFok.data.collected_quote_fees, 14n);
+
+    // Alice posts a resting ask (seq=2), then crosses herself with Abort and CancelMaker.
+    await f.send(
+      f.alice,
+      placeOrderInstruction({
+        programAddress: PROGRAM_ID,
+        market: f.marketPda,
+        bids: f.bidsPda,
+        asks: f.asksPda,
+        seats: f.seatsPda,
+        trader: f.alice,
+        side: Side.Ask,
+        orderType: OrderType.PostOnly,
+        priceTicks: 110n,
+        baseLots: 4n,
+        clientOrderId: 4n,
+      }),
+    );
+
+    await assert.rejects(
+      f.send(
+        f.alice,
+        placeOrderInstruction({
+          programAddress: PROGRAM_ID,
+          market: f.marketPda,
+          bids: f.bidsPda,
+          asks: f.asksPda,
+          seats: f.seatsPda,
+          trader: f.alice,
+          side: Side.Bid,
+          orderType: OrderType.Limit,
+          priceTicks: 110n,
+          baseLots: 3n,
+          clientOrderId: 5n,
+          selfTradeBehavior: SelfTradeBehavior.Abort,
+        }),
+      ),
+      customErrorPattern(ClobError.SelfTradeAborted),
+    );
+
+    await f.send(
+      f.alice,
+      placeOrderInstruction({
+        programAddress: PROGRAM_ID,
+        market: f.marketPda,
+        bids: f.bidsPda,
+        asks: f.asksPda,
+        seats: f.seatsPda,
+        trader: f.alice,
+        side: Side.Bid,
+        orderType: OrderType.Limit,
+        priceTicks: 110n,
+        baseLots: 3n,
+        clientOrderId: 6n,
+        selfTradeBehavior: SelfTradeBehavior.CancelMaker,
+      }),
+    );
+
+    const headerAfterStp = await fetchMarketHeader(f.client, f.marketPda, {
+      programAddress: PROGRAM_ID,
+    });
+    assert.equal(headerAfterStp.data.active_asks, 0);
+    assert.equal(headerAfterStp.data.active_bids, 1);
+    assert.equal(headerAfterStp.data.collected_quote_fees, 14n);
+
+    // blubber-client@0.4.1 Kit behaviours:
+    // 1. Sync decodeMarketHeader & decodeMarketHeaderFixedPrefix helpers.
+    const rawHeader = f.client.svm.getAccount(f.marketPda);
+    assert.equal(rawHeader.exists, true);
+    const decodedHeader = decodeMarketHeader(rawHeader, { programAddress: PROGRAM_ID });
+    const decodedPrefix = decodeMarketHeaderFixedPrefix(rawHeader, { programAddress: PROGRAM_ID });
+    assert.equal(decodedHeader.data.label, 'SOL/USDC');
+    assert.equal(decodedPrefix.data.active_bids, 1);
+    assert.equal(decodedPrefix.data.collected_quote_fees, 14n);
+
+    const missing = await generateKeyPairSigner();
+    const rawMissing = f.client.svm.getAccount(missing.address);
+    assert.equal(rawMissing.exists, false);
+    assert.equal(decodeMarketHeader(rawMissing, { programAddress: PROGRAM_ID }).exists, false);
+    assert.equal(
+      decodeMarketHeaderFixedPrefix(rawMissing, { programAddress: PROGRAM_ID }).exists,
+      false,
+    );
+
+    // 2. fetchAllAccountsRegistry throws on missing address vs fetchAllMaybeAccountsRegistry returning { exists: false }.
+    await assert.rejects(
+      fetchAllAccountsRegistry(f.client, [f.marketPda, missing.address], {
+        programAddress: PROGRAM_ID,
+      }),
+    );
+    const maybeRegistry = await fetchAllMaybeAccountsRegistry(
+      f.client,
+      [f.marketPda, f.bidsPda, missing.address],
+      { programAddress: PROGRAM_ID },
+    );
+    assert.equal(maybeRegistry.length, 3);
+    assert.equal(maybeRegistry[0]?.exists, true);
+    assert.equal(maybeRegistry[1]?.exists, true);
+    assert.equal(maybeRegistry[2]?.exists, false);
+
+    // 3. fetchAllMarketHeaderFixedPrefixes returns { exists: false } for missing address.
+    const maybePrefixes = await fetchAllMarketHeaderFixedPrefixes(
+      f.client,
+      [f.marketPda, missing.address],
+      { programAddress: PROGRAM_ID },
+    );
+    assert.equal(maybePrefixes.length, 2);
+    assert.equal(maybePrefixes[0]?.exists, true);
+    assert.equal(maybePrefixes[1]?.exists, false);
+
+    // 4. fetchProgramMarketHeaderFixedPrefixes with `where: { paused }` filter.
+    const unpausedBefore = await fetchProgramMarketHeaderFixedPrefixes(f.client, PROGRAM_ID, {
+      where: { paused: false },
+    });
+    const pausedBefore = await fetchProgramMarketHeaderFixedPrefixes(f.client, PROGRAM_ID, {
+      where: { paused: true },
+    });
+    assert.equal(unpausedBefore.length, 1);
+    assert.equal(pausedBefore.length, 0);
+
+    await f.send(
+      f.authority,
+      setPausedInstruction({
+        programAddress: PROGRAM_ID,
+        market: f.marketPda,
+        authority: f.authority,
+        paused: true,
+      }),
+    );
+    const unpausedAfter = await fetchProgramMarketHeaderFixedPrefixes(f.client, PROGRAM_ID, {
+      where: { paused: false },
+    });
+    const pausedAfter = await fetchProgramMarketHeaderFixedPrefixes(f.client, PROGRAM_ID, {
+      where: { paused: true },
+    });
+    assert.equal(unpausedAfter.length, 0);
+    assert.equal(pausedAfter.length, 1);
+    assert.equal(pausedAfter[0]?.data.paused, true);
+  });
+
+  it('preserves anti-trap pause guarantees (CancelOrder, cancel-only BatchUpdate, Withdraw, self-CloseSeat)', { skip: skipReason }, async () => {
+    const f = await createClobFixture();
+
+    // Alice posts one single bid (seq=1) and two batch bids (seq=2, seq=3).
+    const singleBidKey = encodeBidKey(90n, 1n);
+    const batchKey1 = encodeBidKey(80n, 2n);
+    const batchKey2 = encodeBidKey(85n, 3n);
+    await f.send(
+      f.alice,
+      placeOrderInstruction({
+        programAddress: PROGRAM_ID,
+        market: f.marketPda,
+        bids: f.bidsPda,
+        asks: f.asksPda,
+        seats: f.seatsPda,
+        trader: f.alice,
+        side: Side.Bid,
+        orderType: OrderType.PostOnly,
+        priceTicks: 90n,
+        baseLots: 2n,
+        clientOrderId: 1n,
+      }),
+    );
+    await f.send(
+      f.alice,
+      batchUpdateInstruction({
+        programAddress: PROGRAM_ID,
+        market: f.marketPda,
+        ownBook: f.bidsPda,
+        oppositeBook: f.asksPda,
+        seats: f.seatsPda,
+        trader: f.alice,
+        side: Side.Bid,
+        cancelKeys: [],
+        postOrders: [
+          { priceTicks: 80n, baseLots: 1n, clientOrderId: 2n },
+          { priceTicks: 85n, baseLots: 1n, clientOrderId: 3n },
+        ],
+      }),
+    );
+
+    // Pause the market.
+    await f.send(
+      f.authority,
+      setPausedInstruction({
+        programAddress: PROGRAM_ID,
+        market: f.marketPda,
+        authority: f.authority,
+        paused: true,
+      }),
+    );
+
+    // Posting via BatchUpdate while paused must still be rejected.
+    await assert.rejects(
+      f.send(
+        f.alice,
+        batchUpdateInstruction({
+          programAddress: PROGRAM_ID,
+          market: f.marketPda,
+          ownBook: f.bidsPda,
+          oppositeBook: f.asksPda,
+          seats: f.seatsPda,
+          trader: f.alice,
+          side: Side.Bid,
+          cancelKeys: [],
+          postOrders: [{ priceTicks: 75n, baseLots: 1n, clientOrderId: 4n }],
+        }),
+      ),
+      customErrorPattern(ClobError.Paused),
+    );
+
+    // 1. CancelOrder succeeds while paused.
+    await f.send(
+      f.alice,
+      cancelOrderInstruction({
+        programAddress: PROGRAM_ID,
+        market: f.marketPda,
+        book: f.bidsPda,
+        seats: f.seatsPda,
+        trader: f.alice,
+        side: Side.Bid,
+        orderKey: singleBidKey,
+      }),
+    );
+
+    // 2. Cancel-only BatchUpdate (postOrders: []) succeeds while paused.
+    const cancelKeys = [batchKey1, batchKey2].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    await f.send(
+      f.alice,
+      batchUpdateInstruction({
+        programAddress: PROGRAM_ID,
+        market: f.marketPda,
+        ownBook: f.bidsPda,
+        oppositeBook: f.asksPda,
+        seats: f.seatsPda,
+        trader: f.alice,
+        side: Side.Bid,
+        cancelKeys,
+        postOrders: [],
+      }),
+    );
+
+    // 3. Withdraw succeeds while paused.
+    await f.send(
+      f.alice,
+      withdrawInstruction({
+        programAddress: PROGRAM_ID,
+        market: f.marketPda,
+        seats: f.seatsPda,
+        trader: f.alice,
+        traderBaseAta: f.aliceBaseAta,
+        traderQuoteAta: f.aliceQuoteAta,
+        baseVault: f.baseVault,
+        quoteVault: f.quoteVault,
+        baseAmount: 10_000n,
+        quoteAmount: 500_000n,
+      }),
+    );
+
+    // 4. Self-CloseSeat succeeds while paused and does not latch closing=true.
+    await f.send(
+      f.alice,
+      closeSeatInstruction({
+        programAddress: PROGRAM_ID,
+        market: f.marketPda,
+        seats: f.seatsPda,
+        signer: f.alice,
+      }),
+    );
+
+    const header = await fetchMarketHeader(f.client, f.marketPda, { programAddress: PROGRAM_ID });
+    assert.equal(header.data.paused, true);
+    assert.equal(header.data.closing, false);
+    assert.equal(header.data.active_bids, 0);
+    assert.equal(header.data.active_seats, 1);
+  });
+
+  it('enforces negative paths for BatchUpdate, Swap, CloseSeat, WithdrawFees, and CloseMarket', { skip: skipReason }, async () => {
+    const f = await createClobFixture();
+
+    const bidKeyLow = encodeBidKey(90n, 1n);
+    const bidKeyHigh = encodeBidKey(95n, 2n);
+    await f.send(
+      f.alice,
+      batchUpdateInstruction({
+        programAddress: PROGRAM_ID,
+        market: f.marketPda,
+        ownBook: f.bidsPda,
+        oppositeBook: f.asksPda,
+        seats: f.seatsPda,
+        trader: f.alice,
+        side: Side.Bid,
+        cancelKeys: [],
+        postOrders: [
+          { priceTicks: 90n, baseLots: 1n, clientOrderId: 1n },
+          { priceTicks: 95n, baseLots: 1n, clientOrderId: 2n },
+        ],
+      }),
+    );
+    await f.send(
+      f.bob,
+      placeOrderInstruction({
+        programAddress: PROGRAM_ID,
+        market: f.marketPda,
+        bids: f.bidsPda,
+        asks: f.asksPda,
+        seats: f.seatsPda,
+        trader: f.bob,
+        side: Side.Ask,
+        orderType: OrderType.PostOnly,
+        priceTicks: 105n,
+        baseLots: 5n,
+        clientOrderId: 3n,
+      }),
+    );
+
+    // Unsorted and duplicate BatchUpdate cancelKeys reject with InvalidBatch.
+    await assert.rejects(
+      f.send(
+        f.alice,
+        batchUpdateInstruction({
+          programAddress: PROGRAM_ID,
+          market: f.marketPda,
+          ownBook: f.bidsPda,
+          oppositeBook: f.asksPda,
+          seats: f.seatsPda,
+          trader: f.alice,
+          side: Side.Bid,
+          cancelKeys: [bidKeyHigh, bidKeyLow],
+          postOrders: [],
+        }),
+      ),
+      customErrorPattern(ClobError.InvalidBatch),
+    );
+    await assert.rejects(
+      f.send(
+        f.alice,
+        batchUpdateInstruction({
+          programAddress: PROGRAM_ID,
+          market: f.marketPda,
+          ownBook: f.bidsPda,
+          oppositeBook: f.asksPda,
+          seats: f.seatsPda,
+          trader: f.alice,
+          side: Side.Bid,
+          cancelKeys: [bidKeyLow, bidKeyLow],
+          postOrders: [],
+        }),
+      ),
+      customErrorPattern(ClobError.InvalidBatch),
+    );
+
+    // Swap with minOutAtoms === 0n rejects with ZeroAmount.
+    await assert.rejects(
+      f.send(
+        f.charlie,
+        swapInstruction({
+          programAddress: PROGRAM_ID,
+          market: f.marketPda,
+          oppositeBook: f.asksPda,
+          seats: f.seatsPda,
+          taker: f.charlie,
+          takerBaseAta: f.charlieBaseAta,
+          takerQuoteAta: f.charlieQuoteAta,
+          baseVault: f.baseVault,
+          quoteVault: f.quoteVault,
+          side: Side.Bid,
+          limitPriceTicks: 105n,
+          baseLots: 2n,
+          maxInAtoms: 5_000n,
+          minOutAtoms: 0n,
+        }),
+      ),
+      customErrorPattern(ClobError.ZeroAmount),
+    );
+
+    // Swap with minOutAtoms exceeding actual output (200 base atoms) rejects with SlippageExceeded.
+    await assert.rejects(
+      f.send(
+        f.charlie,
+        swapInstruction({
+          programAddress: PROGRAM_ID,
+          market: f.marketPda,
+          oppositeBook: f.asksPda,
+          seats: f.seatsPda,
+          taker: f.charlie,
+          takerBaseAta: f.charlieBaseAta,
+          takerQuoteAta: f.charlieQuoteAta,
+          baseVault: f.baseVault,
+          quoteVault: f.quoteVault,
+          side: Side.Bid,
+          limitPriceTicks: 105n,
+          baseLots: 2n,
+          maxInAtoms: 5_000n,
+          minOutAtoms: 201n,
+        }),
+      ),
+      customErrorPattern(ClobError.SlippageExceeded),
+    );
+
+    // Valid swap accrues 6 quote fee atoms (quote = 2 * 105 * 10 = 2,100; fee = ceil(2,100 * 25 / 10,000) = 6).
+    await f.send(
+      f.charlie,
+      swapInstruction({
+        programAddress: PROGRAM_ID,
+        market: f.marketPda,
+        oppositeBook: f.asksPda,
+        seats: f.seatsPda,
+        taker: f.charlie,
+        takerBaseAta: f.charlieBaseAta,
+        takerQuoteAta: f.charlieQuoteAta,
+        baseVault: f.baseVault,
+        quoteVault: f.quoteVault,
+        side: Side.Bid,
+        limitPriceTicks: 105n,
+        baseLots: 2n,
+        maxInAtoms: 2_106n,
+        minOutAtoms: 200n,
+      }),
+    );
+
+    // WithdrawFees exceeding collected_quote_fees (7 > 6) rejects with InsufficientFunds.
+    await assert.rejects(
+      f.send(
+        f.authority,
+        withdrawFeesInstruction({
+          programAddress: PROGRAM_ID,
+          market: f.marketPda,
+          authority: f.authority,
+          quoteVault: f.quoteVault,
+          feeDestinationAta: f.authorityQuoteAta,
+          amount: 7n,
+        }),
+      ),
+      customErrorPattern(ClobError.InsufficientFunds),
+    );
+
+    // CloseSeat with open orders rejects with OpenOrdersRemaining.
+    await assert.rejects(
+      f.send(
+        f.alice,
+        closeSeatInstruction({
+          programAddress: PROGRAM_ID,
+          market: f.marketPda,
+          seats: f.seatsPda,
+          signer: f.alice,
+        }),
+      ),
+      customErrorPattern(ClobError.OpenOrdersRemaining),
+    );
+
+    // Cancel Alice's bids so open_orders === 0, then CloseSeat with free funds rejects with InsufficientFunds.
+    await f.send(
+      f.alice,
+      batchUpdateInstruction({
+        programAddress: PROGRAM_ID,
+        market: f.marketPda,
+        ownBook: f.bidsPda,
+        oppositeBook: f.asksPda,
+        seats: f.seatsPda,
+        trader: f.alice,
+        side: Side.Bid,
+        cancelKeys: [bidKeyLow, bidKeyHigh],
+        postOrders: [],
+      }),
+    );
+    f.client.svm.expireBlockhash();
+    await assert.rejects(
+      f.send(
+        f.alice,
+        closeSeatInstruction({
+          programAddress: PROGRAM_ID,
+          market: f.marketPda,
+          seats: f.seatsPda,
+          signer: f.alice,
+        }),
+      ),
+      customErrorPattern(ClobError.InsufficientFunds),
+    );
+
+    // CloseMarket while seats, orders, and fees remain rejects with MarketNotEmpty.
+    await assert.rejects(
+      f.send(
+        f.authority,
+        closeMarketInstruction({
+          programAddress: PROGRAM_ID,
+          market: f.marketPda,
+          bids: f.bidsPda,
+          asks: f.asksPda,
+          seats: f.seatsPda,
+          baseVault: f.baseVault,
+          quoteVault: f.quoteVault,
+          authorityBaseAta: f.authorityBaseAta,
+          authorityQuoteAta: f.authorityQuoteAta,
+          authority: f.authority,
+          recipient: f.authority.address,
+        }),
+      ),
+      customErrorPattern(ClobError.MarketNotEmpty),
+    );
+  });
+
+  it('reclaims rent on AsksBook and Seats once spare bytes reach the hysteresis threshold', { skip: skipReason }, async () => {
+    const f = await createClobFixture();
+
+    // 1. ReclaimRent on AsksBook: rejects below threshold, then shrinks after 64 temporary asks.
+    await assert.rejects(
+      f.send(
+        f.authority,
+        reclaimRentInstruction({
+          programAddress: PROGRAM_ID,
+          market: f.marketPda,
+          target: f.asksPda,
+          authority: f.authority,
+          recipient: f.rentRecipient.address,
+          targetKind: ReclaimTarget.Asks,
+        }),
+      ),
+      customErrorPattern(ClobError.BelowReclaimThreshold),
+    );
+
+    const askBatches: bigint[][] = [];
+    let nextSeq = 1n;
+    for (let batch = 0; batch < 4; batch++) {
+      const postOrders = [];
+      const keys: bigint[] = [];
+      for (let i = 0; i < 16; i++) {
+        const seq = nextSeq++;
+        postOrders.push({ priceTicks: 200n, baseLots: 1n, clientOrderId: 2_000n + seq });
+        keys.push(encodeAskKey(200n, seq));
+      }
+      keys.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+      askBatches.push(keys);
+      await f.send(
+        f.alice,
+        batchUpdateInstruction({
+          programAddress: PROGRAM_ID,
+          market: f.marketPda,
+          ownBook: f.asksPda,
+          oppositeBook: f.bidsPda,
+          seats: f.seatsPda,
+          trader: f.alice,
+          side: Side.Ask,
+          cancelKeys: [],
+          postOrders,
+        }),
+      );
+    }
+    for (const cancelKeys of askBatches) {
+      await f.send(
+        f.alice,
+        batchUpdateInstruction({
+          programAddress: PROGRAM_ID,
+          market: f.marketPda,
+          ownBook: f.asksPda,
+          oppositeBook: f.bidsPda,
+          seats: f.seatsPda,
+          trader: f.alice,
+          side: Side.Ask,
+          cancelKeys,
+          postOrders: [],
+        }),
+      );
+    }
+
+    const asksBefore = f.client.svm.getAccount(f.asksPda);
+    const recipientBeforeAsks = f.client.svm.getAccount(f.rentRecipient.address);
+    assert.equal(asksBefore.exists, true);
+    assert.equal(recipientBeforeAsks.exists, true);
+    f.client.svm.expireBlockhash();
+    await f.send(
+      f.authority,
+      reclaimRentInstruction({
+        programAddress: PROGRAM_ID,
+        market: f.marketPda,
+        target: f.asksPda,
+        authority: f.authority,
+        recipient: f.rentRecipient.address,
+        targetKind: ReclaimTarget.Asks,
+      }),
+    );
+    const asksAfter = f.client.svm.getAccount(f.asksPda);
+    const recipientAfterAsks = f.client.svm.getAccount(f.rentRecipient.address);
+    assert.equal(asksAfter.exists, true);
+    assert.equal(recipientAfterAsks.exists, true);
+    assert.ok(asksAfter.data.length < asksBefore.data.length);
+    assert.ok(asksAfter.lamports < asksBefore.lamports);
+    assert.equal(
+      recipientAfterAsks.lamports - recipientBeforeAsks.lamports,
+      asksBefore.lamports - asksAfter.lamports,
+    );
+
+    // 2. ReclaimRent on Seats: rejects below threshold, then shrinks after 60 temporary seats open & close.
+    await assert.rejects(
+      f.send(
+        f.authority,
+        reclaimRentInstruction({
+          programAddress: PROGRAM_ID,
+          market: f.marketPda,
+          target: f.seatsPda,
+          authority: f.authority,
+          recipient: f.rentRecipient.address,
+          targetKind: ReclaimTarget.Seats,
+        }),
+      ),
+      customErrorPattern(ClobError.BelowReclaimThreshold),
+    );
+
+    const tempTraders: TransactionSigner[] = [];
+    for (let i = 0; i < 60; i++) {
+      const trader = await generateKeyPairSigner();
+      f.client.svm.airdrop(trader.address, lamports(50_000_000n));
+      tempTraders.push(trader);
+      await f.send(
+        trader,
+        openSeatInstruction({
+          programAddress: PROGRAM_ID,
+          market: f.marketPda,
+          seats: f.seatsPda,
+          trader,
+        }),
+      );
+    }
+    for (const trader of tempTraders) {
+      await f.send(
+        trader,
+        closeSeatInstruction({
+          programAddress: PROGRAM_ID,
+          market: f.marketPda,
+          seats: f.seatsPda,
+          signer: trader,
+        }),
+      );
+    }
+
+    const seatsBefore = f.client.svm.getAccount(f.seatsPda);
+    const recipientBeforeSeats = f.client.svm.getAccount(f.rentRecipient.address);
+    assert.equal(seatsBefore.exists, true);
+    assert.equal(recipientBeforeSeats.exists, true);
+    f.client.svm.expireBlockhash();
+    await f.send(
+      f.authority,
+      reclaimRentInstruction({
+        programAddress: PROGRAM_ID,
+        market: f.marketPda,
+        target: f.seatsPda,
+        authority: f.authority,
+        recipient: f.rentRecipient.address,
+        targetKind: ReclaimTarget.Seats,
+      }),
+    );
+    const seatsAfter = f.client.svm.getAccount(f.seatsPda);
+    const recipientAfterSeats = f.client.svm.getAccount(f.rentRecipient.address);
+    assert.equal(seatsAfter.exists, true);
+    assert.equal(recipientAfterSeats.exists, true);
+    assert.ok(seatsAfter.data.length < seatsBefore.data.length);
+    assert.ok(seatsAfter.lamports < seatsBefore.lamports);
+    assert.equal(
+      recipientAfterSeats.lamports - recipientBeforeSeats.lamports,
+      seatsBefore.lamports - seatsAfter.lamports,
+    );
   });
 });

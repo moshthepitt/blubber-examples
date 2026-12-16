@@ -116,6 +116,11 @@ pub open spec fn market_quote_custody(t: MarketTotals) -> int {
     (t.total_quote_locked as int) + (t.collected_quote_fees as int)
 }
 
+/// Exact integer base atoms for `base_lots`.
+pub open spec fn base_atoms_spec(base_lots: u64, base_lot_size: u64) -> int {
+    (base_lots as int) * (base_lot_size as int)
+}
+
 /// Exact integer quote atoms for `base_lots` at `price_ticks`.
 pub open spec fn quote_atoms_spec(
     base_lots: u64,
@@ -128,6 +133,7 @@ pub open spec fn quote_atoms_spec(
 /// Encode a bid key so the highest price and earliest sequence sit at the map tail.
 pub fn encode_bid_key(price_ticks: u64, seq: u64) -> (key: u128)
     ensures
+        key == (((price_ticks as u128) << 64u128) | ((u64::MAX - seq) as u128)),
         (key >> 64) as u64 == price_ticks,
         (u64::MAX - (key as u64)) == seq,
 {
@@ -157,6 +163,7 @@ pub fn decode_bid_key(key: u128) -> (pair: (u64, u64))
 /// Encode an ask key so the lowest price and earliest sequence sit at the map tail.
 pub fn encode_ask_key(price_ticks: u64, seq: u64) -> (key: u128)
     ensures
+        key == ((((u64::MAX - price_ticks) as u128) << 64u128) | ((u64::MAX - seq) as u128)),
         u64::MAX - ((key >> 64) as u64) == price_ticks,
         u64::MAX - (key as u64) == seq,
 {
@@ -184,7 +191,22 @@ pub fn decode_ask_key(key: u128) -> (pair: (u64, u64))
 }
 
 /// Encode a side-specific order key.
-pub fn encode_order_key(side: Side, price_ticks: u64, seq: u64) -> u128 {
+pub fn encode_order_key(side: Side, price_ticks: u64, seq: u64) -> (key: u128)
+    ensures
+        match side {
+            Side::Bid => {
+                &&& key == (((price_ticks as u128) << 64u128) | ((u64::MAX - seq) as u128))
+                &&& (key >> 64) as u64 == price_ticks
+                &&& u64::MAX - (key as u64) == seq
+            },
+            Side::Ask => {
+                &&& key == ((((u64::MAX - price_ticks) as u128) << 64u128)
+                    | ((u64::MAX - seq) as u128))
+                &&& u64::MAX - ((key >> 64) as u64) == price_ticks
+                &&& u64::MAX - (key as u64) == seq
+            },
+        },
+{
     match side {
         Side::Bid => encode_bid_key(price_ticks, seq),
         Side::Ask => encode_ask_key(price_ticks, seq),
@@ -192,7 +214,19 @@ pub fn encode_order_key(side: Side, price_ticks: u64, seq: u64) -> u128 {
 }
 
 /// Decode a side-specific order key into `(price_ticks, seq)`.
-pub fn decode_order_key(side: Side, key: u128) -> (u64, u64) {
+pub fn decode_order_key(side: Side, key: u128) -> (pair: (u64, u64))
+    ensures
+        match side {
+            Side::Bid => {
+                &&& pair.0 == (key >> 64) as u64
+                &&& pair.1 == u64::MAX - (key as u64)
+            },
+            Side::Ask => {
+                &&& pair.0 == u64::MAX - ((key >> 64) as u64)
+                &&& pair.1 == u64::MAX - (key as u64)
+            },
+        },
+{
     match side {
         Side::Bid => decode_bid_key(key),
         Side::Ask => decode_ask_key(key),
@@ -546,6 +580,28 @@ pub fn plan_lock_order(
                 &&& seat_quote(next) == seat_quote(seat)
                 &&& next.open_orders == seat.open_orders + 1
                 &&& next.open_orders <= MAX_OPEN_ORDERS_PER_SEAT
+                &&& match side {
+                    Side::Bid => {
+                        &&& next.base_free == seat.base_free
+                        &&& next.base_locked == seat.base_locked
+                        &&& (next.quote_locked as int)
+                            == (seat.quote_locked as int)
+                                + quote_atoms_spec(base_lots, price_ticks, params)
+                        &&& (next.quote_free as int)
+                            + quote_atoms_spec(base_lots, price_ticks, params)
+                            == (seat.quote_free as int)
+                    },
+                    Side::Ask => {
+                        &&& (next.base_locked as int)
+                            == (seat.base_locked as int)
+                                + base_atoms_spec(base_lots, params.base_lot_size)
+                        &&& (next.base_free as int)
+                            + base_atoms_spec(base_lots, params.base_lot_size)
+                            == (seat.base_free as int)
+                        &&& next.quote_free == seat.quote_free
+                        &&& next.quote_locked == seat.quote_locked
+                    },
+                }
             },
             Err(LogicError::MaxOpenOrdersExceeded) => seat.open_orders >= MAX_OPEN_ORDERS_PER_SEAT,
             Err(_) => true,
@@ -560,6 +616,12 @@ pub fn plan_lock_order(
             // Also validate base_atoms fits in u64 so any future fill can never overflow base accounting.
             let _ = base_atoms(base_lots, params.base_lot_size)?;
             let q = quote_atoms(base_lots, price_ticks, params)?;
+            if params.taker_fee_bps > 0 {
+                let fee = compute_taker_fee(q, params.taker_fee_bps)?;
+                if q <= fee {
+                    return Err(LogicError::ZeroAmount);
+                }
+            }
             if seat.quote_free < q {
                 return Err(LogicError::InsufficientFunds);
             }
@@ -573,8 +635,10 @@ pub fn plan_lock_order(
             })
         }
         Side::Ask => {
-            // Also validate quote_atoms fits in u64 so any future fill can never overflow quote accounting.
-            let _ = quote_atoms(base_lots, price_ticks, params)?;
+            // Validate `q + fee` fits in u64 so no resting Ask can poison matching with an overflow.
+            let q = quote_atoms(base_lots, price_ticks, params)?;
+            let fee = compute_taker_fee(q, params.taker_fee_bps)?;
+            let _ = q.checked_add(fee).ok_or(LogicError::Overflow)?;
             let b = base_atoms(base_lots, params.base_lot_size)?;
             if seat.base_free < b {
                 return Err(LogicError::InsufficientFunds);
@@ -610,8 +674,52 @@ pub fn plan_unlock_cancel(
                 &&& seat_base(next) == seat_base(seat)
                 &&& seat_quote(next) == seat_quote(seat)
                 &&& next.open_orders + 1 == seat.open_orders
+                &&& match side {
+                    Side::Bid => {
+                        &&& next.base_free == seat.base_free
+                        &&& next.base_locked == seat.base_locked
+                        &&& (next.quote_locked as int)
+                            + quote_atoms_spec(base_lots, price_ticks, params)
+                            == (seat.quote_locked as int)
+                        &&& (next.quote_free as int)
+                            == (seat.quote_free as int)
+                                + quote_atoms_spec(base_lots, price_ticks, params)
+                    },
+                    Side::Ask => {
+                        &&& (next.base_locked as int)
+                            + base_atoms_spec(base_lots, params.base_lot_size)
+                            == (seat.base_locked as int)
+                        &&& (next.base_free as int)
+                            == (seat.base_free as int)
+                                + base_atoms_spec(base_lots, params.base_lot_size)
+                        &&& next.quote_free == seat.quote_free
+                        &&& next.quote_locked == seat.quote_locked
+                    },
+                }
             },
-            Err(_) => true,
+            Err(_) => {
+                ||| seat.open_orders == 0
+                ||| base_lots == 0
+                ||| price_ticks == 0
+                ||| match side {
+                    Side::Bid => {
+                        ||| quote_atoms_spec(base_lots, price_ticks, params) > u64::MAX as int
+                        ||| (seat.quote_locked as int)
+                            < quote_atoms_spec(base_lots, price_ticks, params)
+                        ||| (seat.quote_free as int)
+                            + quote_atoms_spec(base_lots, price_ticks, params)
+                            > u64::MAX as int
+                    },
+                    Side::Ask => {
+                        ||| base_atoms_spec(base_lots, params.base_lot_size) > u64::MAX as int
+                        ||| (seat.base_locked as int)
+                            < base_atoms_spec(base_lots, params.base_lot_size)
+                        ||| (seat.base_free as int)
+                            + base_atoms_spec(base_lots, params.base_lot_size)
+                            > u64::MAX as int
+                    },
+                }
+            },
         },
 {
     let next_open = seat
@@ -679,6 +787,8 @@ pub fn plan_fill_distinct(
     ensures
         match res {
             Ok((next_maker, next_taker, next_totals)) => {
+                &&& fill_lots > 0
+                &&& maker_price_ticks > 0
                 &&& seat_base(next_maker) + seat_base(next_taker)
                     == seat_base(maker) + seat_base(taker)
                 &&& seat_quote(next_maker) + seat_quote(next_taker)
@@ -687,11 +797,45 @@ pub fn plan_fill_distinct(
                 &&& next_totals.total_base_locked == totals.total_base_locked
                 &&& market_quote_custody(next_totals) == market_quote_custody(totals)
                 &&& next_taker.open_orders == taker.open_orders
+                &&& next_taker.base_locked == taker.base_locked
+                &&& next_taker.quote_locked == taker.quote_locked
                 &&& (if maker_fully_filled {
                     next_maker.open_orders + 1 == maker.open_orders
                 } else {
                     next_maker.open_orders == maker.open_orders
                 })
+                &&& match taker_side {
+                    Side::Bid => {
+                        &&& next_maker.base_free == maker.base_free
+                        &&& (next_maker.base_locked as int)
+                            + base_atoms_spec(fill_lots, params.base_lot_size)
+                            == (maker.base_locked as int)
+                        &&& (next_maker.quote_free as int)
+                            == (maker.quote_free as int)
+                                + quote_atoms_spec(fill_lots, maker_price_ticks, params)
+                        &&& next_maker.quote_free > maker.quote_free
+                        &&& next_maker.quote_locked == maker.quote_locked
+                        &&& (next_taker.base_free as int)
+                            == (taker.base_free as int)
+                                + base_atoms_spec(fill_lots, params.base_lot_size)
+                        &&& next_taker.base_free > taker.base_free
+                    },
+                    Side::Ask => {
+                        &&& (next_maker.base_free as int)
+                            == (maker.base_free as int)
+                                + base_atoms_spec(fill_lots, params.base_lot_size)
+                        &&& next_maker.base_free > maker.base_free
+                        &&& next_maker.base_locked == maker.base_locked
+                        &&& next_maker.quote_free == maker.quote_free
+                        &&& (next_maker.quote_locked as int)
+                            + quote_atoms_spec(fill_lots, maker_price_ticks, params)
+                            == (maker.quote_locked as int)
+                        &&& (next_taker.base_free as int)
+                            + base_atoms_spec(fill_lots, params.base_lot_size)
+                            == (taker.base_free as int)
+                        &&& next_taker.quote_free > taker.quote_free
+                    },
+                }
             },
             Err(_) => true,
         },
@@ -761,6 +905,9 @@ pub fn plan_fill_distinct(
             if taker.base_free < b {
                 return Err(LogicError::InsufficientFunds);
             }
+            if q <= fee {
+                return Err(LogicError::ZeroAmount);
+            }
             let net_quote = q - fee;
             let next_maker_quote_locked = maker
                 .quote_locked
@@ -814,6 +961,8 @@ pub fn plan_fill_self_trade(
     ensures
         match res {
             Ok(next) => {
+                &&& fill_lots > 0
+                &&& maker_price_ticks > 0
                 &&& seat_base(next) == seat_base(maker)
                 &&& seat_quote(next) == seat_quote(maker)
                 &&& (if maker_fully_filled {
@@ -821,6 +970,28 @@ pub fn plan_fill_self_trade(
                 } else {
                     next.open_orders == maker.open_orders
                 })
+                &&& match resting_side {
+                    Side::Bid => {
+                        &&& next.base_free == maker.base_free
+                        &&& next.base_locked == maker.base_locked
+                        &&& (next.quote_locked as int)
+                            + quote_atoms_spec(fill_lots, maker_price_ticks, params)
+                            == (maker.quote_locked as int)
+                        &&& (next.quote_free as int)
+                            == (maker.quote_free as int)
+                                + quote_atoms_spec(fill_lots, maker_price_ticks, params)
+                    },
+                    Side::Ask => {
+                        &&& (next.base_locked as int)
+                            + base_atoms_spec(fill_lots, params.base_lot_size)
+                            == (maker.base_locked as int)
+                        &&& (next.base_free as int)
+                            == (maker.base_free as int)
+                                + base_atoms_spec(fill_lots, params.base_lot_size)
+                        &&& next.quote_free == maker.quote_free
+                        &&& next.quote_locked == maker.quote_locked
+                    },
+                }
             },
             Err(_) => true,
         },
@@ -850,6 +1021,9 @@ pub fn plan_fill_self_trade(
             })
         }
         Side::Ask => {
+            if maker_price_ticks == 0 {
+                return Err(LogicError::ZeroPrice);
+            }
             let b = base_atoms(fill_lots, params.base_lot_size)?;
             let next_base_locked = maker
                 .base_locked
@@ -895,6 +1069,12 @@ pub fn plan_wallet_swap_fill(
     ensures
         match res {
             Ok(step) => {
+                &&& fill_lots > 0
+                &&& maker_price_ticks > 0
+                &&& step.taker_in_atoms > 0
+                &&& step.taker_out_atoms > 0
+                &&& (step.next_totals.collected_quote_fees as int)
+                    == (totals.collected_quote_fees as int) + (step.fee_atoms as int)
                 &&& (if maker_fully_filled {
                     step.next_maker.open_orders + 1 == maker.open_orders
                 } else {
@@ -902,6 +1082,19 @@ pub fn plan_wallet_swap_fill(
                 })
                 &&& match taker_side {
                     Side::Bid => {
+                        &&& step.next_maker.base_free == maker.base_free
+                        &&& (step.next_maker.base_locked as int)
+                            + base_atoms_spec(fill_lots, params.base_lot_size)
+                            == (maker.base_locked as int)
+                        &&& (step.next_maker.quote_free as int)
+                            == (maker.quote_free as int)
+                                + quote_atoms_spec(fill_lots, maker_price_ticks, params)
+                        &&& step.next_maker.quote_locked == maker.quote_locked
+                        &&& (step.taker_out_atoms as int)
+                            == base_atoms_spec(fill_lots, params.base_lot_size)
+                        &&& (step.taker_in_atoms as int)
+                            == quote_atoms_spec(fill_lots, maker_price_ticks, params)
+                                + (step.fee_atoms as int)
                         // Vault base delta == -taker_out; seat base delta == -taker_out.
                         &&& seat_base(step.next_maker) + (step.taker_out_atoms as int)
                             == seat_base(maker)
@@ -915,6 +1108,18 @@ pub fn plan_wallet_swap_fill(
                             == market_quote_custody(totals) + (step.taker_in_atoms as int)
                     },
                     Side::Ask => {
+                        &&& (step.next_maker.base_free as int)
+                            == (maker.base_free as int)
+                                + base_atoms_spec(fill_lots, params.base_lot_size)
+                        &&& step.next_maker.base_locked == maker.base_locked
+                        &&& step.next_maker.quote_free == maker.quote_free
+                        &&& (step.next_maker.quote_locked as int)
+                            + quote_atoms_spec(fill_lots, maker_price_ticks, params)
+                            == (maker.quote_locked as int)
+                        &&& (step.taker_in_atoms as int)
+                            == base_atoms_spec(fill_lots, params.base_lot_size)
+                        &&& (step.taker_out_atoms as int) + (step.fee_atoms as int)
+                            == quote_atoms_spec(fill_lots, maker_price_ticks, params)
                         // Vault base delta == +taker_in; seat base delta == +taker_in.
                         &&& seat_base(step.next_maker)
                             == seat_base(maker) + (step.taker_in_atoms as int)
@@ -987,6 +1192,9 @@ pub fn plan_wallet_swap_fill(
         }
         Side::Ask => {
             // Taker sends `b` base to base_vault, receives `q - fee` quote from quote_vault.
+            if q <= fee {
+                return Err(LogicError::ZeroAmount);
+            }
             let taker_out = q - fee;
             let next_maker_quote_locked = maker
                 .quote_locked
@@ -1095,8 +1303,52 @@ pub proof fn quote_atoms_additive(a: u64, b: u64, price_ticks: u64, params: Mark
     ) by (nonlinear_arith);
 }
 
-/// End-to-end Verus composition proof: deposit -> lock bid -> deposit -> partial fill ->
-/// cancel remainder -> withdraw preserves exact conservation of both base and quote vaults.
+/// Verus proof: exact additivity of base atoms across split/partial fills.
+#[cfg(verus_only)]
+pub proof fn base_atoms_additive(a: u64, b: u64, base_lot_size: u64)
+    requires
+        (a as int) + (b as int) <= u64::MAX as int,
+    ensures
+        base_atoms_spec((a + b) as u64, base_lot_size)
+            == base_atoms_spec(a, base_lot_size) + base_atoms_spec(b, base_lot_size),
+{
+    assert(
+        (((a + b) as int) * (base_lot_size as int))
+            == ((a as int) * (base_lot_size as int)) + ((b as int) * (base_lot_size as int))
+    ) by (nonlinear_arith);
+}
+
+/// Verus proof: `encode_order_key` and `decode_order_key` round-trip and preserve
+/// strict price-time priority for both Bid and Ask sides.
+#[cfg(verus_only)]
+pub fn verify_order_key_roundtrip_and_priority(side: Side, p1: u64, s1: u64, p2: u64, s2: u64) {
+    let k1 = encode_order_key(side, p1, s1);
+    let k2 = encode_order_key(side, p2, s2);
+    let (dp1, ds1) = decode_order_key(side, k1);
+    assert(dp1 == p1 && ds1 == s1);
+    match side {
+        Side::Bid => {
+            if p1 > p2 || (p1 == p2 && s1 < s2) {
+                proof {
+                    bid_key_price_time_order(p1, s1, p2, s2);
+                }
+                assert(k1 > k2);
+            }
+        }
+        Side::Ask => {
+            if p1 < p2 || (p1 == p2 && s1 < s2) {
+                proof {
+                    ask_key_price_time_order(p1, s1, p2, s2);
+                }
+                assert(k1 > k2);
+            }
+        }
+    }
+}
+
+/// End-to-end non-vacuous Verus composition proof (Bid maker + Ask taker):
+/// deposit -> lock bid -> deposit -> partial fill -> cancel remainder (asserted `Ok`
+/// with `quote_locked == 0`) -> full withdrawal (asserted `Ok`) -> `check_seat_closeable(m5).is_ok()`.
 #[cfg(verus_only)]
 pub fn verify_full_clob_lifecycle_conservation(
     params: MarketParams,
@@ -1138,17 +1390,236 @@ pub fn verify_full_clob_lifecycle_conservation(
                     params,
                 ) {
                     let rem = bid_lots - fill_lots;
-                    if let Ok(m4) = plan_unlock_cancel(m3, Side::Bid, rem, price_ticks, params) {
-                        assert(seat_base(m4) + seat_base(tk2) == taker_base_deposit as int);
-                        assert(t3.total_base_locked as int == taker_base_deposit as int);
-                        assert(
-                            seat_quote(m4) + seat_quote(tk2) + (t3.collected_quote_fees as int)
-                                == maker_quote_deposit as int
+                    proof {
+                        quote_atoms_additive(fill_lots, rem, price_ticks, params);
+                    }
+                    let cancel_res = plan_unlock_cancel(m3, Side::Bid, rem, price_ticks, params);
+                    assert(cancel_res.is_ok());
+                    let m4 = cancel_res.unwrap();
+                    assert(m4.base_locked == 0);
+                    assert(m4.quote_locked == 0);
+                    assert(m4.open_orders == 0);
+                    assert(seat_base(m4) + seat_base(tk2) == taker_base_deposit as int);
+                    assert(t3.total_base_locked as int == taker_base_deposit as int);
+                    assert(
+                        seat_quote(m4) + seat_quote(tk2) + (t3.collected_quote_fees as int)
+                            == maker_quote_deposit as int
+                    );
+                    assert(market_quote_custody(t3) == maker_quote_deposit as int);
+
+                    let wd_maker = plan_withdraw(m4, t3, m4.base_free, m4.quote_free);
+                    assert(wd_maker.is_ok());
+                    let (m5, t4) = wd_maker.unwrap();
+                    let close_m5 = check_seat_closeable(m5);
+                    assert(close_m5.is_ok());
+
+                    let wd_taker = plan_withdraw(tk2, t4, tk2.base_free, tk2.quote_free);
+                    assert(wd_taker.is_ok());
+                    let (tk3, t5) = wd_taker.unwrap();
+                    let close_tk3 = check_seat_closeable(tk3);
+                    assert(close_tk3.is_ok());
+                    assert(t5.total_base_locked == 0);
+                    assert(t5.total_quote_locked == 0);
+                    assert(
+                        (m4.base_free as int) + (tk2.base_free as int)
+                            == taker_base_deposit as int
+                    );
+                    assert(
+                        (m4.quote_free as int) + (tk2.quote_free as int)
+                            + (t5.collected_quote_fees as int)
+                            == maker_quote_deposit as int
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Companion non-vacuous Verus composition proof (Ask maker + Bid taker + Bid wallet swap):
+/// deposit -> lock ask -> Bid taker partial fill -> Bid wallet swap partial fill ->
+/// cancel remainder (asserted `Ok` with `base_locked == 0`) -> full withdrawal -> `check_seat_closeable`.
+#[cfg(verus_only)]
+pub fn verify_ask_maker_and_wallet_swap_conservation(
+    params: MarketParams,
+    price_ticks: u64,
+    ask_lots: u64,
+    fill_lots: u64,
+    swap_lots: u64,
+    maker_base_deposit: u64,
+    taker_quote_deposit: u64,
+)
+    requires
+        params_valid(params),
+        fill_lots > 0,
+        swap_lots > 0,
+        (fill_lots as int) + (swap_lots as int) < (ask_lots as int),
+        price_ticks > 0,
+{
+    let empty_seat = SeatState {
+        base_free: 0,
+        base_locked: 0,
+        quote_free: 0,
+        quote_locked: 0,
+        open_orders: 0,
+    };
+    let t0 = MarketTotals {
+        total_base_locked: 0,
+        total_quote_locked: 0,
+        collected_quote_fees: 0,
+    };
+    if let Ok((m1, t1)) = plan_deposit(empty_seat, t0, maker_base_deposit, 0) {
+        if let Ok((tk1, t2)) = plan_deposit(empty_seat, t1, 0, taker_quote_deposit) {
+            if let Ok(m2) = plan_lock_order(m1, Side::Ask, ask_lots, price_ticks, params) {
+                if let Ok((m3, tk2, t3)) = plan_fill_distinct(
+                    m2,
+                    tk1,
+                    t2,
+                    Side::Bid,
+                    fill_lots,
+                    price_ticks,
+                    false,
+                    params,
+                ) {
+                    if let Ok(step) = plan_wallet_swap_fill(
+                        m3,
+                        t3,
+                        Side::Bid,
+                        swap_lots,
+                        price_ticks,
+                        false,
+                        params,
+                    ) {
+                        let filled_total = fill_lots + swap_lots;
+                        let rem = ask_lots - filled_total;
+                        proof {
+                            base_atoms_additive(fill_lots, swap_lots, params.base_lot_size);
+                            base_atoms_additive(filled_total, rem, params.base_lot_size);
+                        }
+                        let cancel_res = plan_unlock_cancel(
+                            step.next_maker,
+                            Side::Ask,
+                            rem,
+                            price_ticks,
+                            params,
                         );
-                        assert(market_quote_custody(t3) == maker_quote_deposit as int);
+                        assert(cancel_res.is_ok());
+                        let m4 = cancel_res.unwrap();
+                        assert(m4.base_locked == 0);
+                        assert(m4.quote_locked == 0);
                         assert(m4.open_orders == 0);
+                        assert(
+                            seat_base(m4) + seat_base(tk2) + (step.taker_out_atoms as int)
+                                == maker_base_deposit as int
+                        );
+                        assert(
+                            (step.next_totals.total_base_locked as int)
+                                + (step.taker_out_atoms as int)
+                                == maker_base_deposit as int
+                        );
+                        assert(
+                            seat_quote(m4) + seat_quote(tk2)
+                                + (step.next_totals.collected_quote_fees as int)
+                                == (taker_quote_deposit as int) + (step.taker_in_atoms as int)
+                        );
+                        assert(
+                            market_quote_custody(step.next_totals)
+                                == (taker_quote_deposit as int) + (step.taker_in_atoms as int)
+                        );
+
+                        let wd_maker =
+                            plan_withdraw(m4, step.next_totals, m4.base_free, m4.quote_free);
+                        assert(wd_maker.is_ok());
+                        let (m5, t4) = wd_maker.unwrap();
+                        let close_m5 = check_seat_closeable(m5);
+                        assert(close_m5.is_ok());
+                        assert(
+                            (t4.total_base_locked as int) == seat_base(tk2)
+                        );
+                        assert(
+                            (t4.total_quote_locked as int) == seat_quote(tk2)
+                        );
                     }
                 }
+            }
+        }
+    }
+}
+
+/// Companion non-vacuous Verus composition proof (Bid maker + Ask wallet swap):
+/// deposit -> lock bid -> Ask wallet swap partial fill -> cancel remainder (asserted `Ok`
+/// with `quote_locked == 0`) -> full withdrawal -> `check_seat_closeable`.
+#[cfg(verus_only)]
+pub fn verify_bid_maker_wallet_swap_conservation(
+    params: MarketParams,
+    price_ticks: u64,
+    bid_lots: u64,
+    swap_lots: u64,
+    maker_quote_deposit: u64,
+)
+    requires
+        params_valid(params),
+        swap_lots > 0,
+        bid_lots > swap_lots,
+        price_ticks > 0,
+{
+    let empty_seat = SeatState {
+        base_free: 0,
+        base_locked: 0,
+        quote_free: 0,
+        quote_locked: 0,
+        open_orders: 0,
+    };
+    let t0 = MarketTotals {
+        total_base_locked: 0,
+        total_quote_locked: 0,
+        collected_quote_fees: 0,
+    };
+    if let Ok((m1, t1)) = plan_deposit(empty_seat, t0, 0, maker_quote_deposit) {
+        if let Ok(m2) = plan_lock_order(m1, Side::Bid, bid_lots, price_ticks, params) {
+            if let Ok(step) = plan_wallet_swap_fill(
+                m2,
+                t1,
+                Side::Ask,
+                swap_lots,
+                price_ticks,
+                false,
+                params,
+            ) {
+                let rem = bid_lots - swap_lots;
+                proof {
+                    quote_atoms_additive(swap_lots, rem, price_ticks, params);
+                }
+                let cancel_res = plan_unlock_cancel(
+                    step.next_maker,
+                    Side::Bid,
+                    rem,
+                    price_ticks,
+                    params,
+                );
+                assert(cancel_res.is_ok());
+                let m3 = cancel_res.unwrap();
+                assert(m3.base_locked == 0);
+                assert(m3.quote_locked == 0);
+                assert(m3.open_orders == 0);
+                assert(seat_base(m3) == step.taker_in_atoms as int);
+                assert(step.next_totals.total_base_locked == step.taker_in_atoms);
+                assert(
+                    seat_quote(m3) + (step.taker_out_atoms as int)
+                        + (step.next_totals.collected_quote_fees as int)
+                        == maker_quote_deposit as int
+                );
+                assert(
+                    market_quote_custody(step.next_totals) + (step.taker_out_atoms as int)
+                        == maker_quote_deposit as int
+                );
+
+                let wd = plan_withdraw(m3, step.next_totals, m3.base_free, m3.quote_free);
+                assert(wd.is_ok());
+                let (m4, t2) = wd.unwrap();
+                let close_m4 = check_seat_closeable(m4);
+                assert(close_m4.is_ok());
+                assert(t2.total_base_locked == 0);
+                assert(t2.total_quote_locked == 0);
             }
         }
     }

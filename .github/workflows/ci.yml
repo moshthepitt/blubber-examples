@@ -24,7 +24,7 @@ jobs:
       - name: Check minimum Rust on program libraries
         run: |
           rustup toolchain install 1.89.0 --profile minimal
-          cargo +1.89.0 check --locked --lib -p pinocchio-guard -p blubber-example-todo-notes -p blubber-example-allowlist-vault -p blubber-example-launchpad -p blubber-example-clob
+          cargo +1.89.0 check --locked --lib -p pinocchio-guard -p blubber-example-todo-notes -p blubber-example-allowlist-vault -p blubber-example-launchpad -p blubber-example-clob -p blubber-example-launchpad-indexer -p blubber-example-clob-indexer
 
   sbf-and-mollusk:
     runs-on: ubuntu-latest

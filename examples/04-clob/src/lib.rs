@@ -1,5 +1,5 @@
 //! Crankless, formally verified Central Limit Order Book (CLOB) built with
-//! Pinocchio and Blubber v0.4.0.
+//! Pinocchio and Blubber v0.4.1.
 //!
 //! Architecture (Pure Option A - four static PDAs, zero pointers, zero heap,
 //! `#![forbid(unsafe_code)]`):
@@ -574,6 +574,9 @@ fn ix_create_market(
     if base_lot_size == 0 || quote_lot_size == 0 || tick_size == 0 {
         return Err(ClobError::ZeroAmount.into());
     }
+    if tick_size.checked_mul(quote_lot_size).is_none() {
+        return Err(overflow_err());
+    }
     if taker_fee_bps > MAX_TAKER_FEE_BPS {
         return Err(ClobError::InvalidFeeBps.into());
     }
@@ -1132,8 +1135,10 @@ fn match_opposite_book(
                 summary.full_fills = full;
                 summary.remaining_lots = rem;
             }
-            if summary.full_fills > 0 {
-                orders.pop_last_n(summary.full_fills)?;
+            if summary.full_fills > 0
+                && orders.pop_last_n(summary.full_fills)? != summary.full_fills
+            {
+                return Err(ProgramError::from(ClobError::OrderNotFound).into());
             }
             if let Some(new_lots) = partial_new_lots {
                 let mut map = orders.fixed_mut()?;
@@ -1326,6 +1331,19 @@ fn ix_place_order(
         0
     };
 
+    // Fast path for no-op IOC orders: verify seat existence read-only without
+    // opening writable `Seats` or `MarketHeader` edit leases.
+    if summary.fill_count == 0 && post_lots == 0 {
+        Seats::with_read(seats, program_id, |s| {
+            require_belongs_to_market(s.try_market()?, &market_addr)?;
+            if s.entries().try_get(&trader_addr)?.is_none() {
+                return Err(ProgramError::from(ClobError::SeatNotFound).into());
+            }
+            Ok(())
+        })?;
+        return Ok(());
+    }
+
     // Phase 2: Settle all maker fills + taker fills + posted remainder lock in one Seats pass.
     let next_totals = settle_place_order_seats(
         seats,
@@ -1500,15 +1518,16 @@ fn batch_cancel_and_extend_book(
     new_entries: &[(u128, OrderSlot)],
     cancelled_out: &mut [CancelledOrderInfo; MAX_BATCH_OPS],
 ) -> ProgramResult {
-    // Cancel-only batches never grow storage and pay zero rent top-up.
-    let opts = if new_entries.is_empty() {
+    // Net-zero and net-shrinking batches never grow storage and pay zero rent top-up.
+    let net_new = new_entries.len().saturating_sub(cancel_keys.len());
+    let opts = if net_new == 0 {
         EditOptions::new(Funding::Prepaid)
     } else {
         EditOptions::new(Funding::TopUp {
             payer,
             system_program,
         })
-        .with_spare(new_entries.len().saturating_mul(ORDER_ENTRY_BYTES))
+        .with_spare(net_new.saturating_mul(ORDER_ENTRY_BYTES))
     };
     edit_book(book, market_addr, program_id, side, opts, |mut orders| {
         if !cancel_keys.is_empty() {
@@ -1578,7 +1597,7 @@ fn ix_batch_update(
 
     let market_addr = *market.address();
     let snap = load_market_snapshot(market, program_id)?;
-    if snap.paused {
+    if snap.paused && post_len > 0 {
         return Err(ClobError::Paused.into());
     }
     let opposite_side = side.opposite();
@@ -1771,6 +1790,9 @@ fn ix_swap(program_id: &Address, accounts: &mut [AccountView], payload: &[u8]) -
     if limit_price_ticks == 0 {
         return Err(ClobError::ZeroPrice.into());
     }
+    if min_out_atoms == 0 {
+        return Err(ClobError::ZeroAmount.into());
+    }
     let max_fills = usize::from(max_fills_u8).min(MAX_FILLS_PER_IX);
     if max_fills == 0 {
         return Err(ClobError::ZeroAmount.into());
@@ -1925,6 +1947,7 @@ fn ix_reclaim_rent(
     let authority_addr = *require_signer(authority)?;
     require_distinct(market, target)?;
     require_distinct(target, recipient)?;
+    require_distinct(market, recipient)?;
 
     let market_addr = *market.address();
     let snap = load_market_snapshot(market, program_id)?;

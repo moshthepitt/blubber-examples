@@ -23,6 +23,30 @@ export const MAX_BATCH_OPS = 16;
 export const MAX_OPEN_ORDERS_PER_SEAT = 128;
 export const RECLAIM_SPARE_THRESHOLD = 4_096;
 
+/** Program custom error codes matching `blubber_example_clob::ClobError` (`0x4001..=0x4013`). */
+export const ClobError = {
+  Paused: 0x4001,
+  SameMint: 0x4002,
+  InvalidFeeBps: 0x4003,
+  ZeroAmount: 0x4004,
+  ZeroPrice: 0x4005,
+  InsufficientFunds: 0x4006,
+  SeatAlreadyExists: 0x4007,
+  SeatNotFound: 0x4008,
+  OrderNotFound: 0x4009,
+  PostOnlyWouldCross: 0x400a,
+  FokUnfilled: 0x400b,
+  SelfTradeAborted: 0x400c,
+  SlippageExceeded: 0x400d,
+  OpenOrdersRemaining: 0x400e,
+  MarketNotEmpty: 0x400f,
+  InvalidBatch: 0x4010,
+  BelowReclaimThreshold: 0x4011,
+  InvalidMint: 0x4012,
+  MaxOpenOrdersExceeded: 0x4013,
+} as const;
+export type ClobError = (typeof ClobError)[keyof typeof ClobError];
+
 export const Side = {
   Bid: 0,
   Ask: 1,
@@ -81,6 +105,9 @@ function assertU16(v: number, name: string): number {
 }
 
 function assertU64(v: bigint, name: string): bigint {
+  if (typeof v !== 'bigint') {
+    throw new TypeError(`${name} must be a bigint`);
+  }
   if (v < 0n || v > U64_MAX) {
     throw new RangeError(`${name} out of u64 range: ${v}`);
   }
@@ -88,10 +115,23 @@ function assertU64(v: bigint, name: string): bigint {
 }
 
 function assertU128(v: bigint, name: string): bigint {
+  if (typeof v !== 'bigint') {
+    throw new TypeError(`${name} must be a bigint`);
+  }
   if (v < 0n || v > U128_MAX) {
     throw new RangeError(`${name} out of u128 range: ${v}`);
   }
   return v;
+}
+
+function assertMaxFills(v: number | undefined): number {
+  const maxFills = assertU8(v ?? MAX_FILLS_PER_IX, 'maxFills');
+  if (maxFills > MAX_FILLS_PER_IX) {
+    throw new RangeError(
+      `maxFills exceeds on-chain MAX_FILLS_PER_IX (${MAX_FILLS_PER_IX}): ${maxFills}`,
+    );
+  }
+  return maxFills;
 }
 
 function setBigUint128Le(dv: DataView, byteOffset: number, value: bigint): void {
@@ -341,7 +381,13 @@ export function withdrawInstruction(params: VaultTransferParams): SignedInstruct
   return vaultTransferInstruction(3, params);
 }
 
-/** Opcode 4: `PlaceOrder` (`Limit` / `PostOnly` / `ImmediateOrCancel` / `FillOrKill`). */
+/**
+ * Opcode 4: `PlaceOrder` (`Limit` / `PostOnly` / `ImmediateOrCancel` / `FillOrKill`).
+ *
+ * `maxFills` defaults to `MAX_FILLS_PER_IX` (`16`). The on-chain program clamps
+ * fills per instruction to `MAX_FILLS_PER_IX` (`16`); values above `16` are
+ * rejected here so callers do not silently expect more fills in one instruction.
+ */
 export function placeOrderInstruction(params: {
   programAddress: Address;
   market: Address;
@@ -357,7 +403,7 @@ export function placeOrderInstruction(params: {
   maxFills?: number;
   selfTradeBehavior?: SelfTradeBehavior;
 }): SignedInstruction {
-  const maxFills = assertU8(params.maxFills ?? MAX_FILLS_PER_IX, 'maxFills');
+  const maxFills = assertMaxFills(params.maxFills);
   const stp = assertU8(params.selfTradeBehavior ?? SelfTradeBehavior.CancelMaker, 'selfTradeBehavior');
   const data = new Uint8Array(1 + 1 + 1 + 8 + 8 + 8 + 1 + 1);
   const dv = new DataView(data.buffer);
@@ -473,6 +519,10 @@ export function batchUpdateInstruction(params: {
 /**
  * Opcode 7: `Swap` (crankless wallet-to-wallet IOC swap with no taker seat).
  * Pass `asks` as `oppositeBook` when `side === Side.Bid`, or `bids` when `side === Side.Ask`.
+ *
+ * `maxFills` defaults to `MAX_FILLS_PER_IX` (`16`). The on-chain program clamps
+ * fills per instruction to `MAX_FILLS_PER_IX` (`16`); values above `16` are
+ * rejected here so callers do not silently expect more fills in one instruction.
  */
 export function swapInstruction(params: {
   programAddress: Address;
@@ -491,7 +541,7 @@ export function swapInstruction(params: {
   minOutAtoms: bigint;
   maxFills?: number;
 }): SignedInstruction {
-  const maxFills = assertU8(params.maxFills ?? MAX_FILLS_PER_IX, 'maxFills');
+  const maxFills = assertMaxFills(params.maxFills);
   const data = new Uint8Array(1 + 1 + 8 + 8 + 8 + 8 + 1);
   const dv = new DataView(data.buffer);
   data[0] = 7;

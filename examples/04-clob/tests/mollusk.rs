@@ -3523,6 +3523,1409 @@ fn close_seat_eviction_and_zero_dust_close_market_work_cleanly() {
     }
 }
 
+#[test]
+fn ask_taker_fills_distinct_bids_full_partial_and_multi_maker_sweep() {
+    let mut m = LiveMarket::create();
+    m.open_seat(ALICE);
+    m.open_seat(BOB);
+    m.open_seat(CHARLIE);
+
+    let alice_base_ata = derive_ata(&ALICE, &BASE_MINT);
+    let alice_quote_ata = derive_ata(&ALICE, &QUOTE_MINT);
+    let mut alice_base = spl_token_account(&BASE_MINT, &ALICE, 100_000);
+    let mut alice_quote = spl_token_account(&QUOTE_MINT, &ALICE, 100_000);
+    m.deposit(
+        ALICE,
+        alice_base_ata,
+        &mut alice_base,
+        alice_quote_ata,
+        &mut alice_quote,
+        0,
+        50_000,
+    );
+
+    let charlie_base_ata = derive_ata(&CHARLIE, &BASE_MINT);
+    let charlie_quote_ata = derive_ata(&CHARLIE, &QUOTE_MINT);
+    let mut charlie_base = spl_token_account(&BASE_MINT, &CHARLIE, 100_000);
+    let mut charlie_quote = spl_token_account(&QUOTE_MINT, &CHARLIE, 100_000);
+    m.deposit(
+        CHARLIE,
+        charlie_base_ata,
+        &mut charlie_base,
+        charlie_quote_ata,
+        &mut charlie_quote,
+        0,
+        50_000,
+    );
+
+    let bob_base_ata = derive_ata(&BOB, &BASE_MINT);
+    let bob_quote_ata = derive_ata(&BOB, &QUOTE_MINT);
+    let mut bob_base = spl_token_account(&BASE_MINT, &BOB, 100_000);
+    let mut bob_quote = spl_token_account(&QUOTE_MINT, &BOB, 100_000);
+    m.deposit(
+        BOB,
+        bob_base_ata,
+        &mut bob_base,
+        bob_quote_ata,
+        &mut bob_quote,
+        50_000,
+        0,
+    );
+
+    // Makers rest 3 Bids across 2 distinct makers:
+    // Alice: 3 lots @ 105 (315 quote), Charlie: 5 lots @ 103 (515 quote), Alice: 4 lots @ 100 (400 quote).
+    m.place_order(
+        ALICE,
+        Side::Bid,
+        OrderType::PostOnly,
+        105,
+        3,
+        1,
+        1,
+        SelfTradeBehavior::CancelMaker,
+    );
+    m.place_order(
+        CHARLIE,
+        Side::Bid,
+        OrderType::PostOnly,
+        103,
+        5,
+        2,
+        1,
+        SelfTradeBehavior::CancelMaker,
+    );
+    m.place_order(
+        ALICE,
+        Side::Bid,
+        OrderType::PostOnly,
+        100,
+        4,
+        3,
+        1,
+        SelfTradeBehavior::CancelMaker,
+    );
+
+    // Bob sweeps 10 lots as an Ask taker @ limit 100:
+    // - Fill 1 (full): 3 lots @ 105 (q = 315, fee = ceil(315*10/10000) = 1, net = 314)
+    // - Fill 2 (full): 5 lots @ 103 (q = 515, fee = ceil(515*10/10000) = 1, net = 514)
+    // - Fill 3 (partial): 2 lots @ 100 (q = 200, fee = ceil(200*10/10000) = 1, net = 199), 2 lots remain on Alice's bid
+    m.place_order(
+        BOB,
+        Side::Ask,
+        OrderType::Limit,
+        100,
+        10,
+        10,
+        16,
+        SelfTradeBehavior::CancelMaker,
+    );
+
+    let alice_s = read_seat(&m.seats_acct, &ALICE);
+    let charlie_s = read_seat(&m.seats_acct, &CHARLIE);
+    let bob_s = read_seat(&m.seats_acct, &BOB);
+
+    assert_eq!(alice_s.base_free, 5 * BASE_LOT_SIZE);
+    assert_eq!(alice_s.quote_locked, 2 * 100);
+    assert_eq!(alice_s.open_orders, 1);
+
+    assert_eq!(charlie_s.base_free, 5 * BASE_LOT_SIZE);
+    assert_eq!(charlie_s.quote_locked, 0);
+    assert_eq!(charlie_s.open_orders, 0);
+
+    assert_eq!(bob_s.base_free, 50_000 - 10 * BASE_LOT_SIZE);
+    assert_eq!(bob_s.quote_free, 314 + 514 + 199);
+    assert_eq!(bob_s.open_orders, 0);
+
+    let hdr = MarketHeader::load(&m.market_acct.data).unwrap();
+    assert_eq!(hdr.try_collected_quote_fees().unwrap(), 3);
+    assert_eq!(hdr.try_active_bids().unwrap(), 1);
+    assert_eq!(hdr.try_active_asks().unwrap(), 0);
+
+    // Bob places another Ask @ 99 for 5 lots: fills Alice's remaining 2 lots @ 100 and rests 3 lots @ 99.
+    m.place_order(
+        BOB,
+        Side::Ask,
+        OrderType::Limit,
+        99,
+        5,
+        11,
+        16,
+        SelfTradeBehavior::CancelMaker,
+    );
+    let alice_s = read_seat(&m.seats_acct, &ALICE);
+    let bob_s = read_seat(&m.seats_acct, &BOB);
+    assert_eq!(alice_s.base_free, 7 * BASE_LOT_SIZE);
+    assert_eq!(alice_s.quote_locked, 0);
+    assert_eq!(alice_s.open_orders, 0);
+    assert_eq!(bob_s.base_locked, 3 * BASE_LOT_SIZE);
+    assert_eq!(bob_s.quote_free, 314 + 514 + 199 + 199);
+    assert_eq!(bob_s.open_orders, 1);
+}
+
+#[test]
+fn price_time_fifo_tie_breaker_on_both_bid_and_ask_sides() {
+    let mut m = LiveMarket::create();
+    m.open_seat(ALICE);
+    m.open_seat(CHARLIE);
+    m.open_seat(BOB);
+
+    let alice_base_ata = derive_ata(&ALICE, &BASE_MINT);
+    let alice_quote_ata = derive_ata(&ALICE, &QUOTE_MINT);
+    let mut alice_base = spl_token_account(&BASE_MINT, &ALICE, 100_000);
+    let mut alice_quote = spl_token_account(&QUOTE_MINT, &ALICE, 100_000);
+    m.deposit(
+        ALICE,
+        alice_base_ata,
+        &mut alice_base,
+        alice_quote_ata,
+        &mut alice_quote,
+        50_000,
+        50_000,
+    );
+
+    let charlie_base_ata = derive_ata(&CHARLIE, &BASE_MINT);
+    let charlie_quote_ata = derive_ata(&CHARLIE, &QUOTE_MINT);
+    let mut charlie_base = spl_token_account(&BASE_MINT, &CHARLIE, 100_000);
+    let mut charlie_quote = spl_token_account(&QUOTE_MINT, &CHARLIE, 100_000);
+    m.deposit(
+        CHARLIE,
+        charlie_base_ata,
+        &mut charlie_base,
+        charlie_quote_ata,
+        &mut charlie_quote,
+        50_000,
+        50_000,
+    );
+
+    let bob_base_ata = derive_ata(&BOB, &BASE_MINT);
+    let bob_quote_ata = derive_ata(&BOB, &QUOTE_MINT);
+    let mut bob_base = spl_token_account(&BASE_MINT, &BOB, 100_000);
+    let mut bob_quote = spl_token_account(&QUOTE_MINT, &BOB, 100_000);
+    m.deposit(
+        BOB,
+        bob_base_ata,
+        &mut bob_base,
+        bob_quote_ata,
+        &mut bob_quote,
+        50_000,
+        50_000,
+    );
+
+    // Bid side FIFO: Alice posts first @ 100, Charlie posts second @ 100.
+    m.place_order(
+        ALICE,
+        Side::Bid,
+        OrderType::PostOnly,
+        100,
+        5,
+        1,
+        1,
+        SelfTradeBehavior::CancelMaker,
+    );
+    m.place_order(
+        CHARLIE,
+        Side::Bid,
+        OrderType::PostOnly,
+        100,
+        5,
+        2,
+        1,
+        SelfTradeBehavior::CancelMaker,
+    );
+    // Bob sells 5 lots @ 100 IOC -> Alice (earlier seq) must be filled first!
+    m.place_order(
+        BOB,
+        Side::Ask,
+        OrderType::ImmediateOrCancel,
+        100,
+        5,
+        3,
+        4,
+        SelfTradeBehavior::CancelMaker,
+    );
+    assert_eq!(read_seat(&m.seats_acct, &ALICE).base_free, 50_000 + 5_000);
+    assert_eq!(read_seat(&m.seats_acct, &ALICE).open_orders, 0);
+    assert_eq!(read_seat(&m.seats_acct, &CHARLIE).base_free, 50_000);
+    assert_eq!(read_seat(&m.seats_acct, &CHARLIE).open_orders, 1);
+
+    // Ask side FIFO: Alice posts first @ 110, Charlie posts second @ 110.
+    m.place_order(
+        ALICE,
+        Side::Ask,
+        OrderType::PostOnly,
+        110,
+        5,
+        4,
+        1,
+        SelfTradeBehavior::CancelMaker,
+    );
+    m.place_order(
+        CHARLIE,
+        Side::Ask,
+        OrderType::PostOnly,
+        110,
+        5,
+        5,
+        1,
+        SelfTradeBehavior::CancelMaker,
+    );
+    // Bob buys 5 lots @ 110 IOC -> Alice (earlier seq) must be filled first!
+    m.place_order(
+        BOB,
+        Side::Bid,
+        OrderType::ImmediateOrCancel,
+        110,
+        5,
+        6,
+        4,
+        SelfTradeBehavior::CancelMaker,
+    );
+    assert_eq!(
+        read_seat(&m.seats_acct, &ALICE).quote_free,
+        50_000 - 500 + 550
+    );
+    assert_eq!(read_seat(&m.seats_acct, &ALICE).open_orders, 0);
+    assert_eq!(read_seat(&m.seats_acct, &CHARLIE).open_orders, 2);
+}
+
+#[test]
+fn atomic_rollback_when_phase1_pops_book_and_phase2_fails() {
+    let mut m = LiveMarket::create();
+    m.open_seat(ALICE);
+    m.open_seat(BOB);
+    m.open_seat(CHARLIE); // Funded with 0 tokens.
+
+    let alice_base_ata = derive_ata(&ALICE, &BASE_MINT);
+    let alice_quote_ata = derive_ata(&ALICE, &QUOTE_MINT);
+    let mut alice_base = spl_token_account(&BASE_MINT, &ALICE, 100_000);
+    let mut alice_quote = spl_token_account(&QUOTE_MINT, &ALICE, 100_000);
+    m.deposit(
+        ALICE,
+        alice_base_ata,
+        &mut alice_base,
+        alice_quote_ata,
+        &mut alice_quote,
+        0,
+        50_000,
+    );
+
+    let bob_base_ata = derive_ata(&BOB, &BASE_MINT);
+    let bob_quote_ata = derive_ata(&BOB, &QUOTE_MINT);
+    let mut bob_base = spl_token_account(&BASE_MINT, &BOB, 100_000);
+    let mut bob_quote = spl_token_account(&QUOTE_MINT, &BOB, 100_000);
+    m.deposit(
+        BOB,
+        bob_base_ata,
+        &mut bob_base,
+        bob_quote_ata,
+        &mut bob_quote,
+        50_000,
+        0,
+    );
+
+    m.place_order(
+        ALICE,
+        Side::Bid,
+        OrderType::PostOnly,
+        90,
+        5,
+        1,
+        1,
+        SelfTradeBehavior::CancelMaker,
+    );
+    m.place_order(
+        BOB,
+        Side::Ask,
+        OrderType::PostOnly,
+        100,
+        5,
+        2,
+        1,
+        SelfTradeBehavior::CancelMaker,
+    );
+
+    // Phase 1 pops Bob's Ask, Phase 2 fails with SeatNotFound (ATTACKER has no seat).
+    assert_rejected_atomically(
+        &m.mollusk,
+        &ix_place_order(
+            m.market,
+            m.bids,
+            m.asks,
+            m.seats,
+            ATTACKER,
+            Side::Bid,
+            OrderType::ImmediateOrCancel,
+            100,
+            5,
+            10,
+            4,
+            SelfTradeBehavior::CancelMaker,
+        ),
+        &[
+            (m.market, m.market_acct.clone()),
+            (m.bids, m.bids_acct.clone()),
+            (m.asks, m.asks_acct.clone()),
+            (m.seats, m.seats_acct.clone()),
+            (ATTACKER, system_account(10_000_000)),
+            mollusk_svm::program::keyed_account_for_system_program(),
+        ],
+        ClobError::SeatNotFound.into(),
+        0,
+    );
+
+    // Phase 1 pops Bob's Ask, Phase 2 fails with InsufficientFunds (CHARLIE has 0 quote).
+    assert_rejected_atomically(
+        &m.mollusk,
+        &ix_place_order(
+            m.market,
+            m.bids,
+            m.asks,
+            m.seats,
+            CHARLIE,
+            Side::Bid,
+            OrderType::ImmediateOrCancel,
+            100,
+            5,
+            11,
+            4,
+            SelfTradeBehavior::CancelMaker,
+        ),
+        &[
+            (m.market, m.market_acct.clone()),
+            (m.bids, m.bids_acct.clone()),
+            (m.asks, m.asks_acct.clone()),
+            (m.seats, m.seats_acct.clone()),
+            (CHARLIE, system_account(10_000_000)),
+            mollusk_svm::program::keyed_account_for_system_program(),
+        ],
+        ClobError::InsufficientFunds.into(),
+        0,
+    );
+
+    // Phase 1 pops Alice's Bid, Phase 2 fails with InsufficientFunds (CHARLIE has 0 base).
+    assert_rejected_atomically(
+        &m.mollusk,
+        &ix_place_order(
+            m.market,
+            m.bids,
+            m.asks,
+            m.seats,
+            CHARLIE,
+            Side::Ask,
+            OrderType::ImmediateOrCancel,
+            90,
+            5,
+            12,
+            4,
+            SelfTradeBehavior::CancelMaker,
+        ),
+        &[
+            (m.market, m.market_acct.clone()),
+            (m.bids, m.bids_acct.clone()),
+            (m.asks, m.asks_acct.clone()),
+            (m.seats, m.seats_acct.clone()),
+            (CHARLIE, system_account(10_000_000)),
+            mollusk_svm::program::keyed_account_for_system_program(),
+        ],
+        ClobError::InsufficientFunds.into(),
+        0,
+    );
+    m.assert_invariants();
+}
+
+#[test]
+fn self_trade_cancel_maker_on_bid_crossing_own_ask_and_fok_rollback() {
+    let mut m = LiveMarket::create();
+    m.open_seat(ALICE);
+    m.open_seat(BOB);
+
+    let alice_base_ata = derive_ata(&ALICE, &BASE_MINT);
+    let alice_quote_ata = derive_ata(&ALICE, &QUOTE_MINT);
+    let mut alice_base = spl_token_account(&BASE_MINT, &ALICE, 100_000);
+    let mut alice_quote = spl_token_account(&QUOTE_MINT, &ALICE, 100_000);
+    m.deposit(
+        ALICE,
+        alice_base_ata,
+        &mut alice_base,
+        alice_quote_ata,
+        &mut alice_quote,
+        50_000,
+        50_000,
+    );
+
+    let bob_base_ata = derive_ata(&BOB, &BASE_MINT);
+    let bob_quote_ata = derive_ata(&BOB, &QUOTE_MINT);
+    let mut bob_base = spl_token_account(&BASE_MINT, &BOB, 100_000);
+    let mut bob_quote = spl_token_account(&QUOTE_MINT, &BOB, 100_000);
+    m.deposit(
+        BOB,
+        bob_base_ata,
+        &mut bob_base,
+        bob_quote_ata,
+        &mut bob_quote,
+        50_000,
+        0,
+    );
+
+    // Alice rests Ask 5 lots @ 105; Bob rests Ask 3 lots @ 106.
+    m.place_order(
+        ALICE,
+        Side::Ask,
+        OrderType::PostOnly,
+        105,
+        5,
+        1,
+        1,
+        SelfTradeBehavior::CancelMaker,
+    );
+    m.place_order(
+        BOB,
+        Side::Ask,
+        OrderType::PostOnly,
+        106,
+        3,
+        2,
+        1,
+        SelfTradeBehavior::CancelMaker,
+    );
+
+    // FOK Bid for 5 lots @ 106 with CancelMaker: Alice's own Ask @ 105 is cancelled without
+    // filling taker qty, Bob's Ask only provides 3 lots < 5 -> FokUnfilled atomic rollback!
+    assert_rejected_atomically(
+        &m.mollusk,
+        &ix_place_order(
+            m.market,
+            m.bids,
+            m.asks,
+            m.seats,
+            ALICE,
+            Side::Bid,
+            OrderType::FillOrKill,
+            106,
+            5,
+            3,
+            4,
+            SelfTradeBehavior::CancelMaker,
+        ),
+        &[
+            (m.market, m.market_acct.clone()),
+            (m.bids, m.bids_acct.clone()),
+            (m.asks, m.asks_acct.clone()),
+            (m.seats, m.seats_acct.clone()),
+            (ALICE, system_account(10_000_000)),
+            mollusk_svm::program::keyed_account_for_system_program(),
+        ],
+        ClobError::FokUnfilled.into(),
+        0,
+    );
+
+    // Now Alice places Limit Bid for 3 lots @ 106 with CancelMaker:
+    // cancels her own Ask @ 105 (unlocking 5_000 base, 0 fee) and fills Bob's 3 lots @ 106 (q=318, fee=1).
+    m.place_order(
+        ALICE,
+        Side::Bid,
+        OrderType::Limit,
+        106,
+        3,
+        4,
+        4,
+        SelfTradeBehavior::CancelMaker,
+    );
+    let alice_s = read_seat(&m.seats_acct, &ALICE);
+    assert_eq!(alice_s.base_free, 50_000 + 3_000);
+    assert_eq!(alice_s.base_locked, 0);
+    assert_eq!(alice_s.quote_free, 50_000 - 319);
+    assert_eq!(alice_s.open_orders, 0);
+    let bob_s = read_seat(&m.seats_acct, &BOB);
+    assert_eq!(bob_s.quote_free, 318);
+    assert_eq!(bob_s.open_orders, 0);
+}
+
+#[test]
+fn validation_guards_duplicate_seat_withdraw_fees_cancel_missing_and_noop_ioc() {
+    let mut m = LiveMarket::create();
+    m.open_seat(ALICE);
+    m.open_seat(BOB);
+
+    // 1. Duplicate OpenSeat -> SeatAlreadyExists.
+    assert_rejected_atomically(
+        &m.mollusk,
+        &ix_open_seat(m.market, m.seats, ALICE),
+        &[
+            (m.market, m.market_acct.clone()),
+            (m.seats, m.seats_acct.clone()),
+            (ALICE, system_account(50_000_000)),
+            mollusk_svm::program::keyed_account_for_system_program(),
+        ],
+        ClobError::SeatAlreadyExists.into(),
+        0,
+    );
+
+    let alice_base_ata = derive_ata(&ALICE, &BASE_MINT);
+    let alice_quote_ata = derive_ata(&ALICE, &QUOTE_MINT);
+    let mut alice_base = spl_token_account(&BASE_MINT, &ALICE, 100_000);
+    let mut alice_quote = spl_token_account(&QUOTE_MINT, &ALICE, 100_000);
+    m.deposit(
+        ALICE,
+        alice_base_ata,
+        &mut alice_base,
+        alice_quote_ata,
+        &mut alice_quote,
+        5_000,
+        5_000,
+    );
+
+    // Lock 500 quote in a resting Bid so only 4_500 quote is free.
+    m.place_order(
+        ALICE,
+        Side::Bid,
+        OrderType::PostOnly,
+        100,
+        5,
+        1,
+        1,
+        SelfTradeBehavior::CancelMaker,
+    );
+
+    // 2. Withdraw (0, 0) -> ZeroAmount.
+    assert_rejected_atomically(
+        &m.mollusk,
+        &ix_withdraw(
+            m.market,
+            m.seats,
+            ALICE,
+            alice_base_ata,
+            alice_quote_ata,
+            m.base_vault,
+            m.quote_vault,
+            0,
+            0,
+        ),
+        &[
+            (m.market, m.market_acct.clone()),
+            (m.seats, m.seats_acct.clone()),
+            (ALICE, system_account(10_000_000)),
+            (alice_base_ata, alice_base.clone()),
+            (alice_quote_ata, alice_quote.clone()),
+            (m.base_vault, m.base_vault_acct.clone()),
+            (m.quote_vault, m.quote_vault_acct.clone()),
+            mollusk_token::keyed_account(),
+        ],
+        ClobError::ZeroAmount.into(),
+        0,
+    );
+
+    // 3. Withdraw locked funds (trying to withdraw all 5_000 quote when 500 is locked) -> InsufficientFunds.
+    assert_rejected_atomically(
+        &m.mollusk,
+        &ix_withdraw(
+            m.market,
+            m.seats,
+            ALICE,
+            alice_base_ata,
+            alice_quote_ata,
+            m.base_vault,
+            m.quote_vault,
+            0,
+            5_000,
+        ),
+        &[
+            (m.market, m.market_acct.clone()),
+            (m.seats, m.seats_acct.clone()),
+            (ALICE, system_account(10_000_000)),
+            (alice_base_ata, alice_base),
+            (alice_quote_ata, alice_quote),
+            (m.base_vault, m.base_vault_acct.clone()),
+            (m.quote_vault, m.quote_vault_acct.clone()),
+            mollusk_token::keyed_account(),
+        ],
+        ClobError::InsufficientFunds.into(),
+        0,
+    );
+
+    // 4. WithdrawFees(0) -> ZeroAmount; WithdrawFees(1) when 0 fees collected -> InsufficientFunds.
+    let auth_quote_ata = derive_ata(&AUTHORITY, &QUOTE_MINT);
+    let auth_quote = spl_token_account(&QUOTE_MINT, &AUTHORITY, 0);
+    assert_rejected_atomically(
+        &m.mollusk,
+        &ix_withdraw_fees(m.market, AUTHORITY, m.quote_vault, auth_quote_ata, 0),
+        &[
+            (m.market, m.market_acct.clone()),
+            (AUTHORITY, system_account(10_000_000)),
+            (m.quote_vault, m.quote_vault_acct.clone()),
+            (auth_quote_ata, auth_quote.clone()),
+            mollusk_token::keyed_account(),
+        ],
+        ClobError::ZeroAmount.into(),
+        0,
+    );
+    assert_rejected_atomically(
+        &m.mollusk,
+        &ix_withdraw_fees(m.market, AUTHORITY, m.quote_vault, auth_quote_ata, 1),
+        &[
+            (m.market, m.market_acct.clone()),
+            (AUTHORITY, system_account(10_000_000)),
+            (m.quote_vault, m.quote_vault_acct.clone()),
+            (auth_quote_ata, auth_quote),
+            mollusk_token::keyed_account(),
+        ],
+        ClobError::InsufficientFunds.into(),
+        0,
+    );
+
+    // 5. CancelOrder with missing key -> OrderNotFound.
+    let bogus_key = logic::encode_bid_key(999, 999);
+    assert_rejected_atomically(
+        &m.mollusk,
+        &ix_cancel_order(m.market, m.bids, m.seats, ALICE, Side::Bid, bogus_key),
+        &[
+            (m.market, m.market_acct.clone()),
+            (m.bids, m.bids_acct.clone()),
+            (m.seats, m.seats_acct.clone()),
+            (ALICE, system_account(10_000_000)),
+        ],
+        ClobError::OrderNotFound.into(),
+        0,
+    );
+
+    // 6. [L-2] Non-crossing IOC fast path: succeeds with valid seat without touching market/seats,
+    // and still rejects SeatNotFound for a trader without a seat.
+    let res = m.mollusk.process_and_validate_instruction(
+        &ix_place_order(
+            m.market,
+            m.bids,
+            m.asks,
+            m.seats,
+            BOB,
+            Side::Bid,
+            OrderType::ImmediateOrCancel,
+            95,
+            5,
+            99,
+            4,
+            SelfTradeBehavior::CancelMaker,
+        ),
+        &[
+            (m.market, m.market_acct.clone()),
+            (m.bids, m.bids_acct.clone()),
+            (m.asks, m.asks_acct.clone()),
+            (m.seats, m.seats_acct.clone()),
+            (BOB, system_account(10_000_000)),
+            mollusk_svm::program::keyed_account_for_system_program(),
+        ],
+        &[Check::success(), Check::inner_instruction_count(0)],
+    );
+    assert_eq!(res.get_account(&m.market).unwrap().data, m.market_acct.data);
+    assert_eq!(res.get_account(&m.seats).unwrap().data, m.seats_acct.data);
+
+    assert_rejected_atomically(
+        &m.mollusk,
+        &ix_place_order(
+            m.market,
+            m.bids,
+            m.asks,
+            m.seats,
+            ATTACKER,
+            Side::Bid,
+            OrderType::ImmediateOrCancel,
+            95,
+            5,
+            100,
+            4,
+            SelfTradeBehavior::CancelMaker,
+        ),
+        &[
+            (m.market, m.market_acct.clone()),
+            (m.bids, m.bids_acct.clone()),
+            (m.asks, m.asks_acct.clone()),
+            (m.seats, m.seats_acct.clone()),
+            (ATTACKER, system_account(10_000_000)),
+            mollusk_svm::program::keyed_account_for_system_program(),
+        ],
+        ClobError::SeatNotFound.into(),
+        0,
+    );
+}
+
+#[test]
+fn reclaim_rent_asks_seats_and_rejects_recipient_equals_market() {
+    let mut m = LiveMarket::create();
+
+    // Inflate AsksBook (target_kind = 1) with > RECLAIM_SPARE_THRESHOLD spare bytes.
+    let asks_used = AsksBook::load(&m.asks_acct.data).unwrap().used_len() as usize;
+    let mut inflated_asks = m.asks_acct.clone();
+    inflated_asks
+        .data
+        .resize(asks_used + RECLAIM_SPARE_THRESHOLD + 256, 0);
+    inflated_asks.lamports = m
+        .mollusk
+        .sysvars()
+        .rent
+        .minimum_balance(inflated_asks.data.len());
+    let expected_asks_refund =
+        inflated_asks.lamports - m.mollusk.sysvars().rent.minimum_balance(asks_used);
+
+    // [L-4] recipient == market must be rejected atomically!
+    assert_rejected_atomically(
+        &m.mollusk,
+        &ix_reclaim_rent(m.market, m.asks, AUTHORITY, m.market, 1),
+        &[
+            (m.market, m.market_acct.clone()),
+            (m.asks, inflated_asks.clone()),
+            (AUTHORITY, system_account(10_000_000)),
+        ],
+        Error::from(ErrorKind::DuplicateAccount).into(),
+        0,
+    );
+
+    // Valid ReclaimRent on AsksBook (target_kind = 1).
+    let res = m.mollusk.process_and_validate_instruction(
+        &ix_reclaim_rent(m.market, m.asks, AUTHORITY, RECIPIENT, 1),
+        &[
+            (m.market, m.market_acct.clone()),
+            (m.asks, inflated_asks),
+            (AUTHORITY, system_account(10_000_000)),
+            (RECIPIENT, system_account(1_000_000)),
+        ],
+        &[Check::success()],
+    );
+    m.asks_acct = res.get_account(&m.asks).unwrap().clone();
+    assert_eq!(m.asks_acct.data.len(), asks_used);
+    assert_eq!(
+        res.get_account(&RECIPIENT).unwrap().lamports,
+        1_000_000 + expected_asks_refund
+    );
+
+    // Inflate Seats (target_kind = 2) with > RECLAIM_SPARE_THRESHOLD spare bytes.
+    let seats_used = Seats::load(&m.seats_acct.data).unwrap().used_len() as usize;
+    let mut inflated_seats = m.seats_acct.clone();
+    inflated_seats
+        .data
+        .resize(seats_used + RECLAIM_SPARE_THRESHOLD + 512, 0);
+    inflated_seats.lamports = m
+        .mollusk
+        .sysvars()
+        .rent
+        .minimum_balance(inflated_seats.data.len());
+    let expected_seats_refund =
+        inflated_seats.lamports - m.mollusk.sysvars().rent.minimum_balance(seats_used);
+
+    let res = m.mollusk.process_and_validate_instruction(
+        &ix_reclaim_rent(m.market, m.seats, AUTHORITY, RECIPIENT, 2),
+        &[
+            (m.market, m.market_acct.clone()),
+            (m.seats, inflated_seats),
+            (AUTHORITY, system_account(10_000_000)),
+            (RECIPIENT, system_account(1_000_000)),
+        ],
+        &[Check::success()],
+    );
+    m.seats_acct = res.get_account(&m.seats).unwrap().clone();
+    assert_eq!(m.seats_acct.data.len(), seats_used);
+    assert_eq!(
+        res.get_account(&RECIPIENT).unwrap().lamports,
+        1_000_000 + expected_seats_refund
+    );
+    m.assert_invariants();
+}
+
+#[test]
+fn cross_market_account_substitution_rejected() {
+    let mut m_a = LiveMarket::create();
+    let mut m_b = LiveMarket::create_with_mints(AUTHORITY, BASE_MINT, OTHER_MINT, "SOL/OTHER");
+    m_a.open_seat(ALICE);
+    m_b.open_seat(ALICE);
+
+    // 1. Passing Market B's Seats to Market A's OpenSeat -> InvalidSeeds.
+    assert_rejected_atomically(
+        &m_a.mollusk,
+        &ix_open_seat(m_a.market, m_b.seats, BOB),
+        &[
+            (m_a.market, m_a.market_acct.clone()),
+            (m_b.seats, m_b.seats_acct.clone()),
+            (BOB, system_account(50_000_000)),
+            mollusk_svm::program::keyed_account_for_system_program(),
+        ],
+        ProgramError::InvalidSeeds,
+        0,
+    );
+
+    // 2. Passing Market B's BidsBook to Market A's PlaceOrder -> InvalidSeeds.
+    assert_rejected_atomically(
+        &m_a.mollusk,
+        &ix_place_order(
+            m_a.market,
+            m_b.bids,
+            m_a.asks,
+            m_a.seats,
+            ALICE,
+            Side::Ask,
+            OrderType::ImmediateOrCancel,
+            100,
+            1,
+            1,
+            1,
+            SelfTradeBehavior::CancelMaker,
+        ),
+        &[
+            (m_a.market, m_a.market_acct.clone()),
+            (m_b.bids, m_b.bids_acct.clone()),
+            (m_a.asks, m_a.asks_acct.clone()),
+            (m_a.seats, m_a.seats_acct.clone()),
+            (ALICE, system_account(10_000_000)),
+            mollusk_svm::program::keyed_account_for_system_program(),
+        ],
+        ProgramError::InvalidSeeds,
+        0,
+    );
+
+    // 3. Passing Market B's AsksBook to Market A's Swap -> InvalidSeeds.
+    let swapper_base_ata = derive_ata(&SWAPPER, &BASE_MINT);
+    let swapper_quote_ata = derive_ata(&SWAPPER, &QUOTE_MINT);
+    assert_rejected_atomically(
+        &m_a.mollusk,
+        &ix_swap(
+            m_a.market,
+            m_b.asks,
+            m_a.seats,
+            SWAPPER,
+            swapper_base_ata,
+            swapper_quote_ata,
+            m_a.base_vault,
+            m_a.quote_vault,
+            Side::Bid,
+            100,
+            1,
+            u64::MAX,
+            1,
+            1,
+        ),
+        &[
+            (m_a.market, m_a.market_acct.clone()),
+            (m_b.asks, m_b.asks_acct.clone()),
+            (m_a.seats, m_a.seats_acct.clone()),
+            (SWAPPER, system_account(10_000_000)),
+            (swapper_base_ata, spl_token_account(&BASE_MINT, &SWAPPER, 0)),
+            (
+                swapper_quote_ata,
+                spl_token_account(&QUOTE_MINT, &SWAPPER, 10_000),
+            ),
+            (m_a.base_vault, m_a.base_vault_acct.clone()),
+            (m_a.quote_vault, m_a.quote_vault_acct.clone()),
+            mollusk_token::keyed_account(),
+        ],
+        ProgramError::InvalidSeeds,
+        0,
+    );
+
+    // 4. Passing Market B's base_vault to Market A's Deposit -> InvalidSeeds.
+    let alice_base_ata = derive_ata(&ALICE, &BASE_MINT);
+    let alice_quote_ata = derive_ata(&ALICE, &QUOTE_MINT);
+    assert_rejected_atomically(
+        &m_a.mollusk,
+        &ix_deposit(
+            m_a.market,
+            m_a.seats,
+            ALICE,
+            alice_base_ata,
+            alice_quote_ata,
+            m_b.base_vault,
+            m_a.quote_vault,
+            1_000,
+            0,
+        ),
+        &[
+            (m_a.market, m_a.market_acct.clone()),
+            (m_a.seats, m_a.seats_acct.clone()),
+            (ALICE, system_account(10_000_000)),
+            (
+                alice_base_ata,
+                spl_token_account(&BASE_MINT, &ALICE, 10_000),
+            ),
+            (
+                alice_quote_ata,
+                spl_token_account(&QUOTE_MINT, &ALICE, 10_000),
+            ),
+            (m_b.base_vault, m_b.base_vault_acct.clone()),
+            (m_a.quote_vault, m_a.quote_vault_acct.clone()),
+            mollusk_token::keyed_account(),
+        ],
+        ProgramError::InvalidSeeds,
+        0,
+    );
+}
+
+#[test]
+fn poison_ask_overflow_dust_bid_swap_min_out_and_bricked_market_rejected() {
+    // 1. [L-3] CreateMarket rejects tick_size * quote_lot_size overflow.
+    {
+        let mollusk = setup_mollusk();
+        let (mkt, _) = market_pda_with_params(
+            &AUTHORITY,
+            &BASE_MINT,
+            &QUOTE_MINT,
+            1,
+            2,
+            u64::MAX,
+            TAKER_FEE_BPS,
+        );
+        let pdas = MarketPdas::for_market(mkt, &BASE_MINT, &QUOTE_MINT);
+        let ix = ix_create_market(
+            pdas,
+            BASE_MINT,
+            QUOTE_MINT,
+            AUTHORITY,
+            PAYER,
+            1,
+            2,
+            u64::MAX,
+            TAKER_FEE_BPS,
+            "BRICKED",
+        );
+        let accts = create_market_accounts(pdas, BASE_MINT, QUOTE_MINT, AUTHORITY, PAYER);
+        assert_rejected_atomically(
+            &mollusk,
+            &ix,
+            &accts,
+            Error::from(ErrorKind::ArithmeticOverflow).into(),
+            0,
+        );
+    }
+
+    // 2. [M-1] Poison Ask `q + fee` overflow rejected on PlaceOrder and BatchUpdate.
+    let mut m = LiveMarket::create();
+    m.open_seat(ALICE);
+    let alice_base_ata = derive_ata(&ALICE, &BASE_MINT);
+    let alice_quote_ata = derive_ata(&ALICE, &QUOTE_MINT);
+    let mut alice_base = spl_token_account(&BASE_MINT, &ALICE, 100_000);
+    let mut alice_quote = spl_token_account(&QUOTE_MINT, &ALICE, 100_000);
+    m.deposit(
+        ALICE,
+        alice_base_ata,
+        &mut alice_base,
+        alice_quote_ata,
+        &mut alice_quote,
+        50_000,
+        50_000,
+    );
+
+    // Default market has tick_size = 1, quote_lot_size = 1, taker_fee_bps = 10.
+    // At price_ticks = u64::MAX, base_lots = 1: q = u64::MAX (fits u64), fee > 0, q + fee overflows!
+    assert_rejected_atomically(
+        &m.mollusk,
+        &ix_place_order(
+            m.market,
+            m.bids,
+            m.asks,
+            m.seats,
+            ALICE,
+            Side::Ask,
+            OrderType::PostOnly,
+            u64::MAX,
+            1,
+            1,
+            1,
+            SelfTradeBehavior::CancelMaker,
+        ),
+        &[
+            (m.market, m.market_acct.clone()),
+            (m.bids, m.bids_acct.clone()),
+            (m.asks, m.asks_acct.clone()),
+            (m.seats, m.seats_acct.clone()),
+            (ALICE, system_account(10_000_000)),
+            mollusk_svm::program::keyed_account_for_system_program(),
+        ],
+        Error::from(ErrorKind::ArithmeticOverflow).into(),
+        0,
+    );
+    assert_rejected_atomically(
+        &m.mollusk,
+        &ix_batch_update(
+            m.market,
+            m.asks,
+            m.bids,
+            m.seats,
+            ALICE,
+            Side::Ask,
+            &[],
+            &[(u64::MAX, 1, 2)],
+        ),
+        &[
+            (m.market, m.market_acct.clone()),
+            (m.asks, m.asks_acct.clone()),
+            (m.bids, m.bids_acct.clone()),
+            (m.seats, m.seats_acct.clone()),
+            (ALICE, system_account(10_000_000)),
+            mollusk_svm::program::keyed_account_for_system_program(),
+        ],
+        Error::from(ErrorKind::ArithmeticOverflow).into(),
+        0,
+    );
+
+    // 3. [M-5] 100% fee extraction dust Bid (q = 1, fee = 1 -> q <= fee) rejected with ZeroAmount!
+    assert_rejected_atomically(
+        &m.mollusk,
+        &ix_place_order(
+            m.market,
+            m.bids,
+            m.asks,
+            m.seats,
+            ALICE,
+            Side::Bid,
+            OrderType::PostOnly,
+            1,
+            1,
+            3,
+            1,
+            SelfTradeBehavior::CancelMaker,
+        ),
+        &[
+            (m.market, m.market_acct.clone()),
+            (m.bids, m.bids_acct.clone()),
+            (m.asks, m.asks_acct.clone()),
+            (m.seats, m.seats_acct.clone()),
+            (ALICE, system_account(10_000_000)),
+            mollusk_svm::program::keyed_account_for_system_program(),
+        ],
+        ClobError::ZeroAmount.into(),
+        0,
+    );
+    assert_rejected_atomically(
+        &m.mollusk,
+        &ix_batch_update(
+            m.market,
+            m.bids,
+            m.asks,
+            m.seats,
+            ALICE,
+            Side::Bid,
+            &[],
+            &[(1, 1, 4)],
+        ),
+        &[
+            (m.market, m.market_acct.clone()),
+            (m.bids, m.bids_acct.clone()),
+            (m.asks, m.asks_acct.clone()),
+            (m.seats, m.seats_acct.clone()),
+            (ALICE, system_account(10_000_000)),
+            mollusk_svm::program::keyed_account_for_system_program(),
+        ],
+        ClobError::ZeroAmount.into(),
+        0,
+    );
+
+    // 4. [M-5] Swap with min_out_atoms == 0 rejected with ZeroAmount!
+    m.place_order(
+        ALICE,
+        Side::Ask,
+        OrderType::PostOnly,
+        100,
+        5,
+        5,
+        1,
+        SelfTradeBehavior::CancelMaker,
+    );
+    let swapper_base_ata = derive_ata(&SWAPPER, &BASE_MINT);
+    let swapper_quote_ata = derive_ata(&SWAPPER, &QUOTE_MINT);
+    assert_rejected_atomically(
+        &m.mollusk,
+        &ix_swap(
+            m.market,
+            m.asks,
+            m.seats,
+            SWAPPER,
+            swapper_base_ata,
+            swapper_quote_ata,
+            m.base_vault,
+            m.quote_vault,
+            Side::Bid,
+            100,
+            1,
+            u64::MAX,
+            0, // min_out_atoms == 0
+            1,
+        ),
+        &[
+            (m.market, m.market_acct.clone()),
+            (m.asks, m.asks_acct.clone()),
+            (m.seats, m.seats_acct.clone()),
+            (SWAPPER, system_account(10_000_000)),
+            (swapper_base_ata, spl_token_account(&BASE_MINT, &SWAPPER, 0)),
+            (
+                swapper_quote_ata,
+                spl_token_account(&QUOTE_MINT, &SWAPPER, 10_000),
+            ),
+            (m.base_vault, m.base_vault_acct.clone()),
+            (m.quote_vault, m.quote_vault_acct.clone()),
+            mollusk_token::keyed_account(),
+        ],
+        ClobError::ZeroAmount.into(),
+        0,
+    );
+}
+
+#[test]
+fn paused_cancel_only_batch_update_and_net_zero_batch_at_zero_spare() {
+    let mut m = LiveMarket::create();
+    m.open_seat(ALICE);
+
+    let alice_base_ata = derive_ata(&ALICE, &BASE_MINT);
+    let alice_quote_ata = derive_ata(&ALICE, &QUOTE_MINT);
+    let mut alice_base = spl_token_account(&BASE_MINT, &ALICE, 100_000);
+    let mut alice_quote = spl_token_account(&QUOTE_MINT, &ALICE, 100_000);
+    m.deposit(
+        ALICE,
+        alice_base_ata,
+        &mut alice_base,
+        alice_quote_ata,
+        &mut alice_quote,
+        0,
+        50_000,
+    );
+    m.batch_update(ALICE, Side::Bid, &[], &[(90, 2, 1), (95, 2, 2)]);
+
+    let bid_keys: Vec<u128> = BidsBook::load(&m.bids_acct.data)
+        .unwrap()
+        .orders()
+        .try_iter()
+        .map(|r| r.unwrap().0)
+        .collect();
+    assert_eq!(bid_keys.len(), 2);
+
+    // [M-2] Truncate BidsBook to exact used_len (0 spare bytes) and give ALICE 0 lamports.
+    // Net-zero BatchUpdate (cancel 2 + post 2) MUST succeed using Funding::Prepaid with 0 CPIs!
+    let used = BidsBook::load(&m.bids_acct.data).unwrap().used_len() as usize;
+    m.bids_acct.data.truncate(used);
+    m.bids_acct.lamports = m.mollusk.sysvars().rent.minimum_balance(used);
+
+    let res = m.mollusk.process_and_validate_instruction(
+        &ix_batch_update(
+            m.market,
+            m.bids,
+            m.asks,
+            m.seats,
+            ALICE,
+            Side::Bid,
+            &bid_keys,
+            &[(91, 2, 3), (96, 2, 4)],
+        ),
+        &[
+            (m.market, m.market_acct.clone()),
+            (m.bids, m.bids_acct.clone()),
+            (m.asks, m.asks_acct.clone()),
+            (m.seats, m.seats_acct.clone()),
+            (ALICE, system_account(0)),
+            mollusk_svm::program::keyed_account_for_system_program(),
+        ],
+        &[Check::success(), Check::inner_instruction_count(0)],
+    );
+    assert_eq!(res.get_account(&ALICE).unwrap().lamports, 0);
+    m.market_acct = res.get_account(&m.market).unwrap().clone();
+    m.bids_acct = res.get_account(&m.bids).unwrap().clone();
+    m.seats_acct = res.get_account(&m.seats).unwrap().clone();
+    m.assert_invariants();
+
+    let new_bid_keys: Vec<u128> = BidsBook::load(&m.bids_acct.data)
+        .unwrap()
+        .orders()
+        .try_iter()
+        .map(|r| r.unwrap().0)
+        .collect();
+    assert_eq!(new_bid_keys.len(), 2);
+
+    // [M-3] Pause the market: cancel+post BatchUpdate is rejected with Paused,
+    // while cancel-only BatchUpdate succeeds!
+    m.set_paused(true);
+    assert_rejected_atomically(
+        &m.mollusk,
+        &ix_batch_update(
+            m.market,
+            m.bids,
+            m.asks,
+            m.seats,
+            ALICE,
+            Side::Bid,
+            &new_bid_keys,
+            &[(92, 1, 5)],
+        ),
+        &[
+            (m.market, m.market_acct.clone()),
+            (m.bids, m.bids_acct.clone()),
+            (m.asks, m.asks_acct.clone()),
+            (m.seats, m.seats_acct.clone()),
+            (ALICE, system_account(10_000_000)),
+            mollusk_svm::program::keyed_account_for_system_program(),
+        ],
+        ClobError::Paused.into(),
+        0,
+    );
+
+    // Cancel-only BatchUpdate while paused succeeds and unlocks all quote!
+    m.batch_update(ALICE, Side::Bid, &new_bid_keys, &[]);
+    let alice_s = read_seat(&m.seats_acct, &ALICE);
+    assert_eq!(alice_s.open_orders, 0);
+    assert_eq!(alice_s.quote_locked, 0);
+    assert_eq!(alice_s.quote_free, 50_000);
+}
+
+#[test]
+fn create_market_clean_recreation_after_close_market() {
+    let mut m = LiveMarket::create();
+    m.open_seat(ALICE);
+    let alice_base_ata = derive_ata(&ALICE, &BASE_MINT);
+    let alice_quote_ata = derive_ata(&ALICE, &QUOTE_MINT);
+    let mut alice_base = spl_token_account(&BASE_MINT, &ALICE, 100_000);
+    let mut alice_quote = spl_token_account(&QUOTE_MINT, &ALICE, 100_000);
+    m.deposit(
+        ALICE,
+        alice_base_ata,
+        &mut alice_base,
+        alice_quote_ata,
+        &mut alice_quote,
+        0,
+        10_000,
+    );
+    m.place_order(
+        ALICE,
+        Side::Bid,
+        OrderType::PostOnly,
+        100,
+        5,
+        1,
+        1,
+        SelfTradeBehavior::CancelMaker,
+    );
+    let (bid_key, _) = BidsBook::load(&m.bids_acct.data)
+        .unwrap()
+        .orders()
+        .try_last_key_value()
+        .unwrap()
+        .unwrap();
+    m.cancel_order(ALICE, Side::Bid, bid_key);
+    m.withdraw(
+        ALICE,
+        alice_base_ata,
+        &mut alice_base,
+        alice_quote_ata,
+        &mut alice_quote,
+        0,
+        10_000,
+    );
+    m.close_seat(ALICE);
+
+    let auth_base_ata = derive_ata(&AUTHORITY, &BASE_MINT);
+    let auth_quote_ata = derive_ata(&AUTHORITY, &QUOTE_MINT);
+    let close_res = m.mollusk.process_and_validate_instruction(
+        &ix_close_market(
+            m.market,
+            m.bids,
+            m.asks,
+            m.seats,
+            m.base_vault,
+            m.quote_vault,
+            auth_base_ata,
+            auth_quote_ata,
+            AUTHORITY,
+            RECIPIENT,
+        ),
+        &[
+            (m.market, m.market_acct.clone()),
+            (m.bids, m.bids_acct.clone()),
+            (m.asks, m.asks_acct.clone()),
+            (m.seats, m.seats_acct.clone()),
+            (m.base_vault, m.base_vault_acct.clone()),
+            (m.quote_vault, m.quote_vault_acct.clone()),
+            (auth_base_ata, Account::default()),
+            (auth_quote_ata, Account::default()),
+            (AUTHORITY, system_account(10_000_000)),
+            (RECIPIENT, system_account(1_000_000)),
+            mollusk_token::keyed_account(),
+        ],
+        &[Check::success()],
+    );
+
+    // Recreate the exact same market using the post-close accounts!
+    let pdas = MarketPdas::derive(&AUTHORITY, &BASE_MINT, &QUOTE_MINT);
+    let recreate_ix =
+        ix_create_market_default(pdas, BASE_MINT, QUOTE_MINT, AUTHORITY, PAYER, "SOL/USDC-v2");
+    let recreate_accts = vec![
+        (
+            pdas.market,
+            close_res.get_account(&pdas.market).unwrap().clone(),
+        ),
+        (
+            pdas.bids,
+            close_res.get_account(&pdas.bids).unwrap().clone(),
+        ),
+        (
+            pdas.asks,
+            close_res.get_account(&pdas.asks).unwrap().clone(),
+        ),
+        (
+            pdas.seats,
+            close_res.get_account(&pdas.seats).unwrap().clone(),
+        ),
+        (BASE_MINT, spl_mint_account(&AUTHORITY, 1_000_000_000, 6)),
+        (QUOTE_MINT, spl_mint_account(&AUTHORITY, 1_000_000_000, 6)),
+        (
+            pdas.base_vault,
+            close_res.get_account(&pdas.base_vault).unwrap().clone(),
+        ),
+        (
+            pdas.quote_vault,
+            close_res.get_account(&pdas.quote_vault).unwrap().clone(),
+        ),
+        (AUTHORITY, system_account(10_000_000)),
+        (PAYER, system_account(500_000_000)),
+        mollusk_svm::program::keyed_account_for_system_program(),
+        mollusk_token::keyed_account(),
+        mollusk_ata::keyed_account(),
+    ];
+    let res = m.mollusk.process_and_validate_instruction(
+        &recreate_ix,
+        &recreate_accts,
+        &[Check::success()],
+    );
+    m.market_acct = res.get_account(&pdas.market).unwrap().clone();
+    m.bids_acct = res.get_account(&pdas.bids).unwrap().clone();
+    m.asks_acct = res.get_account(&pdas.asks).unwrap().clone();
+    m.seats_acct = res.get_account(&pdas.seats).unwrap().clone();
+    m.base_vault_acct = res.get_account(&pdas.base_vault).unwrap().clone();
+    m.quote_vault_acct = res.get_account(&pdas.quote_vault).unwrap().clone();
+    m.assert_invariants();
+
+    let hdr = MarketHeader::load(&m.market_acct.data).unwrap();
+    assert_eq!(hdr.try_next_seq().unwrap(), 1);
+    assert_eq!(hdr.try_label().unwrap(), "SOL/USDC-v2");
+    m.open_seat(ALICE);
+    m.deposit(
+        ALICE,
+        alice_base_ata,
+        &mut alice_base,
+        alice_quote_ata,
+        &mut alice_quote,
+        0,
+        5_000,
+    );
+    m.place_order(
+        ALICE,
+        Side::Bid,
+        OrderType::PostOnly,
+        100,
+        2,
+        77,
+        1,
+        SelfTradeBehavior::CancelMaker,
+    );
+    assert_eq!(
+        MarketHeader::load(&m.market_acct.data)
+            .unwrap()
+            .try_next_seq()
+            .unwrap(),
+        2
+    );
+}
+
 // =============================================================================
 // Live SBF v3 CU Benchmark Harness (N = 500, N = 2,048, N = 10,000)
 // =============================================================================

@@ -34,6 +34,9 @@ function assertU32(v: number, name: string): number {
 }
 
 function assertI64(v: bigint, name: string): bigint {
+  if (typeof v !== 'bigint') {
+    throw new TypeError(`${name} must be a bigint`);
+  }
   if (v < I64_MIN || v > I64_MAX) {
     throw new RangeError(`${name} out of i64 range: ${v}`);
   }
@@ -131,7 +134,7 @@ export function addTaskInstruction(params: {
   };
 }
 
-export type TaskStatusInput =
+export type TaskStatusArg =
   | { kind: 'open' }
   | { kind: 'blocked'; reasonCode: number; blockedBy: Address }
   | { kind: 'done'; completedAt: bigint };
@@ -147,7 +150,7 @@ export function updateTaskInstruction(params: {
   owner: TransactionSigner;
   payer: TransactionSigner;
   index: number;
-  status: TaskStatusInput;
+  status: TaskStatusArg;
   body?: string;
   tag?: TagAction;
 }): SignedInstruction {
