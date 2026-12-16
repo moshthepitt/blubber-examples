@@ -121,6 +121,44 @@ Measured against the compiled `blubber_example_clob.so` (`v3` target, 0 stack-fr
 | `BatchUpdate` 10-cancel + 10-post spread | 39,721 | 47,051 | 52,510 |
 | `ReclaimRent` (`shrink_to_fit`, 8 KiB reclaimed) | 2,682 | 2,682 | 2,682 |
 
+## How 04-clob compares to Phoenix and Manifest
+
+`04-clob` is a reference example built on a general-purpose storage crate. Phoenix (`Ellipsis-Labs/phoenix-v1`, commit `6ae54af`, pinning `lib-sokoban` `0.3.0`; `sokoban` inspected at `f8ecce2`, `0.3.3`) and Manifest (`CKS-Systems/manifest`, commit `5f4272e`) are audited mainnet venues with bespoke red-black trees.
+
+Rent figures in the table use Solana's standard formula `((bytes + 128) * 6,960) / 1e9` SOL per account and include two 165-byte SPL Token vaults.
+
+| Dimension | `04-clob` (Blubber v0.4.1) | Phoenix v1 (`sokoban`) | Manifest (`hypertree`) |
+| --- | --- | --- | --- |
+| Core data structure | Three flat sorted `blubber::Map` arrays across separate PDAs (`BidsBook`, `AsksBook`, `Seats`), best price at tail | Three fixed-capacity array-backed red-black trees inside one market account | Three interleaved red-black trees and a free list sharing 80-byte blocks inside one dynamic market account |
+| Bytes per resting order | 64 B (16 B key + 48 B `OrderSlot`) | 64 B (16 B tree registers + 16 B key + 32 B order) | 80 B (16 B `RBNode` + 64 B `RestingOrder`) |
+| Bytes per seat | 72 B (32 B `Address` + 40 B `SeatBalance`) | 144 B inline + 128 B external `Seat` PDA | 80 B (16 B `RBNode` + 64 B `ClaimedSeat`) |
+| Market creation rent | 0.046 SOL (8 B label, default spare headroom, 4 PDAs + 2 vaults) | 0.596 to 12.000 SOL across 12 fixed `(bids, asks, seats)` sizes | 0.0073 SOL (336 B market + 2 vaults) |
+| Rent at N = 2,048 orders per side, 128 seats | 1.899 SOL exact (1.935 SOL with spare) | 1.965 SOL market + vaults (2.193 SOL with 128 `Seat` PDAs) | 2.360 SOL (with 2 spare blocks) |
+| Rent at N = 10,000 orders per side, 1,000 seats | 9.420 SOL exact (9.456 SOL with spare) | Unsupported (hardcoded max is 4,096 per side) | 11.701 SOL (with 2 spare blocks) |
+| Shrinking live accounts | `ReclaimRent` (`shrink_to_fit`) trims freed tail spare in 2,682 CU once spare reaches 4,096 B (does not evict abandoned empty seats while live) | Never shrinks while live (`realloc(0)` only after tombstoning) | Collector-only `Defrag` evicts empty seats, compacts and rebuilds trees (~750,000 to ~1,330,000 CU on large markets of 2,202 to 6,402 blocks; capped at 65,536 blocks and ~2,000 surviving seats) |
+| Byte-format ceiling (10 MiB per account) | 163,839 orders per side + 145,634 seats across 3 PDAs | 4,096 bids + 4,096 asks + 8,321 seats (hardcoded) | 131,068 shared nodes across bids, asks and seats |
+| Accounts for `Swap` and batch update | 9 for `Swap`, 6 for single-side `BatchUpdate` (cancel + post) | 9 for `Swap` (5 with free funds), 10 for two-side `PlaceMultiplePostOnlyOrders` (5 with free funds; cancels are separate) | 8 for `Swap`, 3 for two-side non-global `BatchUpdate` (cancel + post) |
+| `unsafe` syntax tokens | 0 in `04-clob`, `pinocchio-guard` and Blubber crates (`#![forbid(unsafe_code)]`; Pinocchio runtime excluded) | 1 in `phoenix-v1` + 29 in `sokoban` (8 in `RedBlackTree` and `NodeAllocator`) | 12 in on-chain `manifest` core (+ 6 in off-chain `jupiter_account.rs`; excludes tests and Certora mocks) + 6 non-test (7 total) in `hypertree` |
+| SBF heap allocator | None (`no_allocator!()`) | Uses SBF heap | Uses SBF heap |
+| Formal verification | Verus (`--no-cheating`) directly on `src/logic.rs` (handlers, PDA checks and SPL CPIs sit outside Verus), plus Blubber core's Verus and Kani suites | None (external audits and fuzzing) | Certora Solana Prover gates core matching, balance, reverse-order, global-order and seat-integrity rules in CI (`docs/market-defrag.md` notes `hypertree`, processor and most defrag rules are blocked on SBPF v3) |
+
+### Where 04-clob's layout wins
+
+At 64 bytes per order and 72 bytes per seat with zero tree pointers, `04-clob` uses less rent than both Phoenix and Manifest once a book fills up (`1.899` to `1.935` SOL at 2,048 orders per side and 128 seats; `9.420` to `9.456` SOL at 10,000 orders per side and 1,000 seats). Splitting `BidsBook`, `AsksBook` and `Seats` into separate 10 MiB PDAs also pushes the byte-format ceiling to 163,839 orders per side and 145,634 seats, compared with 131,068 shared nodes in Manifest and 4,096 per side in Phoenix.
+
+Because entries stay packed with no internal node indices to rewrite, `ReclaimRent` trims idle tail capacity in 2,682 CU. In Manifest's mainnet rent census across 3,717 markets (priced at the observed 5,080 lamports per byte live Rent sysvar rate), free-list fragmentation alone accounted for 15,809 free blocks (22.0% of allocated nodes, 6.42 SOL), alongside 28,422 abandoned empty seats (11.55 SOL) and 10.82 SOL in pre-existing excess lamports. `ReclaimRent` eliminates free-list fragmentation on live markets cheaply, while empty-seat eviction in `04-clob` only runs during permanent market wind-down.
+
+On the execution path, putting the best bid and best ask at the tail turns a 10-fill BBO sweep into a single `pop_last_n(10)` call (`24,066 CU` flat from `N = 500` to `10,000`). The program, `pinocchio-guard`, and Blubber crates compile with `#![forbid(unsafe_code)]` and `no_allocator!()`.
+
+### Where Phoenix and Manifest win
+
+- **Upfront creation rent and account count** - Manifest opens a market in 666 bytes (`0.0073 SOL`) and updates both sides in a 3-account non-global `BatchUpdate`. `04-clob` opens 4 PDAs (`0.046 SOL` with default spare headroom), updates one side per 6-account `BatchUpdate`, and passes 9 accounts to `Swap`.
+- **Random and deep-book writes** - Red-black trees already beat packed sorted arrays on mid-map inserts and single removals at `N = 1,000` (see `COMPARE.md` below), and Manifest adds O(1) index hints on cancels. Blubber shifts trailing bytes via `sol_memmove_` (~4.1 CU per KiB), which stays modest through `N = 10,000` (`PlaceOrder` Mid is `18,407 CU`; 10-cancel + 10-post spread `BatchUpdate` is `52,510 CU`) but scales linearly as book depth grows.
+- **Live empty-seat cleanup** - Manifest's `Defrag` and Phoenix's `EvictSeat` can clear abandoned empty seats while a market stays open. `04-clob` only lets the authority evict empty seats after latching `closing = true`.
+- **Production venue features** - Phoenix ships self-CPI event logging (`EventRecorder`), seat approval and governance, tail order eviction when a fixed book fills, and order expiry. Manifest ships zero protocol fees, Token-2022 support, global cross-market liquidity, reverse orders, tickless pricing, and order expiry. `04-clob` omits these so the example stays small and directly verifiable.
+
+Neither Phoenix nor Manifest publishes a matching Mollusk SBF v3 table for full CLOB instructions, so end-to-end instruction CU numbers are not placed side by side here. For a direct SBF v3 benchmark of the underlying map engines (`blubber`, `hypertree` and `sokoban`), see [Blubber's `benchmarks/COMPARE.md`](https://github.com/moshthepitt/blubber/blob/main/benchmarks/COMPARE.md).
+
 ## Run the checks
 
 ```bash
