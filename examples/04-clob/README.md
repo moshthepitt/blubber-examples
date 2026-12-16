@@ -123,7 +123,7 @@ Measured against the compiled `blubber_example_clob.so` (`v3` target, 0 stack-fr
 
 ## How 04-clob compares to Phoenix and Manifest
 
-`04-clob` is a reference example built on a general-purpose storage crate. Phoenix (`Ellipsis-Labs/phoenix-v1`, commit `6ae54af`, pinning `lib-sokoban` `0.3.0`; `sokoban` inspected at `f8ecce2`, `0.3.3`) and Manifest (`CKS-Systems/manifest`, commit `5f4272e`) are audited mainnet venues with bespoke red-black trees.
+`04-clob` is a reference example built on a general-purpose storage crate. [Phoenix](https://github.com/Ellipsis-Labs/phoenix-v1) (commit `6ae54af`, pinning `lib-sokoban` `0.3.0`; [`sokoban`](https://github.com/Ellipsis-Labs/sokoban) inspected at `f8ecce2`, `0.3.3`) and [Manifest](https://github.com/CKS-Systems/manifest) (commit `5f4272e`) are audited mainnet venues with bespoke red-black trees.
 
 Rent figures in the table use Solana's standard formula `((bytes + 128) * 6,960) / 1e9` SOL per account and include two 165-byte SPL Token vaults.
 
