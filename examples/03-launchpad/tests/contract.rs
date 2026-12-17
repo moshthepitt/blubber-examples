@@ -8,9 +8,16 @@ use proptest::prelude::*;
 #[test]
 fn generated_ts_matches_rustc_contracts() {
     let ts = include_str!("../ts/schema.ts");
-    blubber_codegen::assert_ts_contract::<GlobalConfig>(ts)
-        .expect("GlobalConfig TS contract drifted from rustc");
-    blubber_codegen::assert_ts_contract::<Curve>(ts).expect("Curve TS contract drifted from rustc");
+    let json = blubber::meta::export_schema_json(&[GlobalConfig::META, Curve::META])
+        .expect("export schema IR");
+    let doc = blubber_codegen::load_schema_json(&json).expect("load schema IR");
+    let expected = blubber_codegen::emit_typescript(
+        &doc,
+        &blubber_codegen::TsEmitOptions {
+            emit_kit_helpers: true,
+        },
+    );
+    assert_eq!(ts, expected, "Launchpad TS contract drifted from rustc");
 }
 
 proptest! {

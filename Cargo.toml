@@ -17,8 +17,8 @@ edition = "2021"
 license = "Apache-2.0"
 
 [workspace.dependencies]
-blubber = { version = "0.4.1", default-features = false, features = ["derive", "pinocchio"] }
-blubber-codegen = "0.4.1"
+blubber = { path = "../blubber/crates/blubber", default-features = false, features = ["derive", "pinocchio"] }
+blubber-codegen = { path = "../blubber/tools/blubber-codegen" }
 pinocchio-guard = { path = "crates/pinocchio-guard" }
 test-support = { path = "crates/test-support" }
 pinocchio-system = { version = "0.7", default-features = false }

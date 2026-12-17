@@ -315,10 +315,10 @@ fn full_vault_lifecycle_with_spl_token_cpi_pda_payer_and_purge() {
         "PurgeExpired must refund rent to rent_payer"
     );
 
-    let view = VaultConfig::load(&vault_acct.data).unwrap();
-    assert_eq!(view.quotas().try_len().unwrap(), 1);
-    assert_eq!(view.try_total_allocated().unwrap(), 1_000);
-    assert_eq!(view.try_total_claimed().unwrap(), 1_000);
+    let view = VaultConfig::read(&vault_acct.data).unwrap();
+    assert_eq!(view.quotas().unwrap().try_len().unwrap(), 1);
+    assert_eq!(view.total_allocated(), 1_000);
+    assert_eq!(view.total_claimed(), 1_000);
 
     // 5. Revoke Alice's completed entry and verify RevokeQuota also works with a 0-lamport rent_payer.
     let revoke_zero_rp = vec![

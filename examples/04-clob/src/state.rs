@@ -35,7 +35,7 @@ pub struct SeatBalance {
 /// Market configuration, SPL vault pointers, monotonic sequence counter and
 /// accounting totals. Fixed fields sit at the front so off-chain indexers can
 /// stream live state via `MarketHeader::load_fixed_prefix` / RPC `dataSlice`.
-#[blubber::schema(account)]
+#[blubber::account]
 pub struct MarketHeader {
     pub authority: Address,
     pub base_mint: Address,
@@ -68,7 +68,7 @@ pub struct MarketHeader {
 ///
 /// Key layout: `((price_ticks as u128) << 64) | ((u64::MAX - seq) as u128)`.
 /// Best bid (highest price, earliest sequence) always sits at the tail.
-#[blubber::schema(account)]
+#[blubber::account]
 pub struct BidsBook {
     pub market: Address,
     pub bump: u8,
@@ -79,7 +79,7 @@ pub struct BidsBook {
 ///
 /// Key layout: `(((u64::MAX - price_ticks) as u128) << 64) | ((u64::MAX - seq) as u128)`.
 /// Best ask (lowest price, earliest sequence) always sits at the tail.
-#[blubber::schema(account)]
+#[blubber::account]
 pub struct AsksBook {
     pub market: Address,
     pub bump: u8,
@@ -89,7 +89,7 @@ pub struct AsksBook {
 /// Trader balance sheet PDA (`[b"seats", market]`).
 ///
 /// Maps each trader's `Address` to their free and locked base/quote balances.
-#[blubber::schema(account)]
+#[blubber::account]
 pub struct Seats {
     pub market: Address,
     pub bump: u8,

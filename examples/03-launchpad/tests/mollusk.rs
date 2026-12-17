@@ -224,9 +224,9 @@ fn full_launchpad_lifecycle_presale_buy_metadata_and_graduation() {
     );
     let global_acct = res.get_account(&global_key).unwrap().clone();
     assert_eq!(
-        GlobalConfig::load(&global_acct.data)
+        GlobalConfig::read(&global_acct.data)
             .unwrap()
-            .try_protocol_name()
+            .protocol_name()
             .unwrap(),
         "BlubberPump"
     );
@@ -289,9 +289,10 @@ fn full_launchpad_lifecycle_presale_buy_metadata_and_graduation() {
     assert!(curve_acct.data.len() < len_with_presale);
     assert!(creator_acct.lamports > creator_before_remove);
     assert_eq!(
-        Curve::load(&curve_acct.data)
+        Curve::read(&curve_acct.data)
             .unwrap()
             .presale_allowlist()
+            .unwrap()
             .try_len()
             .unwrap(),
         0
@@ -391,10 +392,7 @@ fn full_launchpad_lifecycle_presale_buy_metadata_and_graduation() {
         sol_vault_rent_floor + 495_000 + 1_039_500_000
     );
     assert!(res.get_account(&FEE_VAULT).unwrap().lamports > fee_before);
-    assert!(Curve::load(&curve_acct.data)
-        .unwrap()
-        .try_complete()
-        .unwrap());
+    assert!(Curve::read(&curve_acct.data).unwrap().complete().unwrap());
 
     // 6. Update metadata URI + push tag: `creator` pays for growth, not `sol_vault` reserves.
     let creator_before_meta = creator_acct.lamports;
@@ -432,13 +430,13 @@ fn full_launchpad_lifecycle_presale_buy_metadata_and_graduation() {
     );
     let final_curve = res.get_account(&curve_key).unwrap().clone();
     let final_creator = res.get_account(&CREATOR).unwrap().clone();
-    let view = Curve::load(&final_curve.data).unwrap();
-    assert_eq!(view.presale_allowlist().try_len().unwrap(), 0);
+    let view = Curve::read(&final_curve.data).unwrap();
+    assert_eq!(view.presale_allowlist().unwrap().try_len().unwrap(), 0);
     assert_eq!(
-        view.try_graduation_ts().unwrap().into_inner(),
+        view.graduation_ts().unwrap().into_inner(),
         Some(1_800_000_000)
     );
-    match view.try_graduation_target().unwrap() {
+    match view.graduation_target().unwrap() {
         GraduationTargetRef::CustomDex(dex) => {
             assert_eq!(dex.try_label().unwrap(), "meteora-dlmm");
             assert_eq!(
@@ -551,8 +549,8 @@ fn graduates_to_raydium_target() {
         &[Check::success()],
     );
     let final_curve = graduated.get_account(&curve_key).unwrap();
-    let view = Curve::load(&final_curve.data).unwrap();
-    match view.try_graduation_target().unwrap() {
+    let view = Curve::read(&final_curve.data).unwrap();
+    match view.graduation_target().unwrap() {
         GraduationTargetRef::Raydium { pool } => {
             assert_eq!(pool, blubber::Address::new_from_array(POOL.to_bytes()));
         }

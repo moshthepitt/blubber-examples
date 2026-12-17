@@ -16,7 +16,7 @@ pub struct QuotaEntry {
 }
 
 /// Allowlist and claim vault PDA (`seeds = [b"vault", authority, mint]`).
-#[blubber::schema(account)]
+#[blubber::account]
 pub struct VaultConfig {
     /// Admin signer allowed to manage quotas, pause and close the vault.
     pub authority: Address,

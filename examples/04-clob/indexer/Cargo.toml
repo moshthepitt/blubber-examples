@@ -6,7 +6,7 @@ license.workspace = true
 publish = false
 
 [dependencies]
-blubber = { version = "0.4", default-features = false, features = ["alloc", "derive"] }
+blubber = { path = "../../../../blubber/crates/blubber", default-features = false, features = ["alloc", "derive"] }
 blubber-example-clob = { path = ".." }
 
 [lints]

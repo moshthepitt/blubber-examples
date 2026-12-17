@@ -19,7 +19,7 @@ pub struct FeeShare {
 }
 
 /// Variable-size graduation target enum.
-#[blubber::schema]
+#[blubber::record]
 #[repr(u8)]
 pub enum GraduationTarget {
     /// Still trading on the bonding curve.
@@ -31,7 +31,7 @@ pub enum GraduationTarget {
 }
 
 /// Singleton launchpad settings PDA (`seeds = [b"global"]`).
-#[blubber::schema(account)]
+#[blubber::account]
 pub struct GlobalConfig {
     /// Admin signer allowed to initialise and update protocol settings.
     pub admin: Address,
@@ -55,7 +55,7 @@ pub struct GlobalConfig {
 
 /// Per-mint bonding curve, metadata, fee splits and presale allowlist PDA
 /// (`seeds = [b"curve", mint]`).
-#[blubber::schema(account)]
+#[blubber::account]
 pub struct Curve {
     /// Token mint governed by this curve.
     pub mint: Address,

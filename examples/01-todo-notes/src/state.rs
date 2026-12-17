@@ -22,7 +22,7 @@ pub enum TaskStatus {
 }
 
 /// One task stored inside `Board.tasks`.
-#[blubber::schema]
+#[blubber::record]
 pub struct Task {
     /// Task number assigned sequentially per board.
     pub id: u32,
@@ -37,7 +37,7 @@ pub struct Task {
 }
 
 /// Per-owner task board PDA (`seeds = [b"board", owner]`).
-#[blubber::schema(account)]
+#[blubber::account]
 pub struct Board {
     /// Signer allowed to edit and close this board.
     pub owner: Address,
