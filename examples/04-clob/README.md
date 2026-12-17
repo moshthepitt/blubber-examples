@@ -67,8 +67,8 @@ Blubber maps store entries in ascending key order, so placing the best price and
 | `2` | `Deposit` | `trader` | `market`, `seats`, `trader`, trader token accounts, vault ATAs, Token | Transfers base or quote SPL tokens (or both) into vaults and credits free seat balances. |
 | `3` | `Withdraw` | `trader` | `market`, `seats`, `trader`, trader token accounts, vault ATAs, Token | Debits free seat balances and transfers base or quote SPL tokens (or both) from vaults (allowed while paused). |
 | `4` | `PlaceOrder` | `trader` | `market`, `bids`, `asks`, `seats`, `trader`, System | Matches up to 16 fills against the opposite book tail (`Limit`, `PostOnly`, `ImmediateOrCancel`, `FillOrKill`), settles seats in one pass, and posts any non-crossing remainder (the remainder never rests across unconsumed opposite liquidity). |
-| `5` | `CancelOrder` | `trader` | `market`, `book`, `seats`, `trader` | Removes one resting order via `orders.remove(&key)` and unlocks locked funds (allowed while paused). |
-| `6` | `BatchUpdate` | `trader` | `market`, `own_book`, `opposite_book`, `seats`, `trader`, System | Atomic PostOnly market-maker requote: batch-cancels up to 16 sorted keys and inserts up to 16 new orders in a single book edit. Cancel-only batches (`post_len == 0`) are allowed while paused, and net-zero or net-shrinking batches (`post_len <= cancel_len`) use `Grow::None`. |
+| `5` | `CancelOrder` | `trader` | `market`, `book`, `seats`, `trader` | Removes one resting order in a single search via `orders.remove_if` and unlocks locked funds (allowed while paused). |
+| `6` | `BatchUpdate` | `trader` | `market`, `own_book`, `opposite_book`, `seats`, `trader`, System | Atomic PostOnly market-maker requote: single-pass `remove_sorted` (up to 16 cancels) and single-pass `extend_sorted` (up to 16 posts) in one book edit. Cancel-only batches (`post_len == 0`) are allowed while paused, and net-zero or net-shrinking batches (`post_len <= cancel_len`) use `Grow::None`. |
 | `7` | `Swap` | `taker` | `market`, `opposite_book`, `seats`, `taker`, taker token accounts, vault ATAs, Token | Crankless wallet-to-wallet IOC swap with two-sided slippage guard (`max_in_atoms` and `min_out_atoms > 0`); requires no `Seats` entry for the taker. |
 | `8` | `ReclaimRent` | `authority` | `market`, `target`, `authority`, `recipient` | Calls `pinocchio::trim` on `BidsBook`, `AsksBook`, or `Seats` once spare bytes reach 4,096 B and refunds freed rent lamports to `recipient`. |
 | `9` | `CloseSeat` | `signer` (`seat_owner` or paused `authority`) | `market`, `seats`, `signer` | Removes a zero-balance, zero-open-order seat from `Seats` (self-close allowed any time; authority eviction of abandoned empty seats allowed while paused and permanently latches `closing = true`). |
@@ -107,19 +107,19 @@ Measured against the compiled `blubber_example_clob.so` (`v3` target, 0 stack-fr
 
 | Operation | N = 500 CU | N = 2,048 CU | N = 10,000 CU |
 | --- | ---: | ---: | ---: |
-| `OpenSeat` | 2,133 | 2,133 | 2,133 |
-| `Deposit` (single-leg quote, incl. SPL CPI) | 8,262 | 8,262 | 8,262 |
-| `Withdraw` (single-leg quote, incl. SPL CPI) | 8,298 | 8,298 | 8,298 |
-| `PlaceOrder` Limit BBO (tail append) | 4,200 | 4,383 | 4,505 |
-| `PlaceOrder` Limit Mid (mid-book insert) | 4,856 | 6,598 | 15,011 |
-| `CancelOrder` BBO (`orders.remove(&key)`) | 3,975 | 4,353 | 4,605 |
-| `CancelOrder` Mid (`orders.remove(&key)`) | 3,606 | 4,922 | 11,596 |
-| `PlaceOrder` IOC 1-fill | 4,459 | 4,459 | 4,459 |
-| `PlaceOrder` IOC 10-fill BBO sweep (`pop_last_n(10)`) | 15,840 | 15,840 | 15,840 |
-| `Swap` wallet-to-wallet 1-fill (incl. 2 SPL Token CPIs) | 11,969 | 11,969 | 11,969 |
-| `BatchUpdate` 10-cancel + 10-post at BBO | 37,054 | 40,139 | 44,136 |
-| `BatchUpdate` 10-cancel + 10-post spread | 49,560 | 84,818 | 251,995 |
-| `ReclaimRent` (`pinocchio::trim`, 8 KiB reclaimed) | 889 | 889 | 889 |
+| `OpenSeat` | 1,744 | 1,744 | 1,744 |
+| `Deposit` (single-leg quote, incl. SPL CPI) | 7,930 | 7,930 | 7,930 |
+| `Withdraw` (single-leg quote, incl. SPL CPI) | 7,966 | 7,966 | 7,966 |
+| `PlaceOrder` Limit BBO (tail append) | 3,499 | 3,559 | 3,599 |
+| `PlaceOrder` Limit Mid (mid-book insert) | 4,139 | 5,805 | 14,104 |
+| `CancelOrder` BBO (`orders.remove_if`) | 2,402 | 2,462 | 2,502 |
+| `CancelOrder` Mid (`orders.remove_if`) | 2,776 | 4,092 | 10,766 |
+| `PlaceOrder` IOC 1-fill | 3,586 | 3,586 | 3,586 |
+| `PlaceOrder` IOC 10-fill BBO sweep (`pop_last_n(10)`) | 12,159 | 12,159 | 12,159 |
+| `Swap` wallet-to-wallet 1-fill (incl. 2 SPL Token CPIs) | 11,550 | 11,550 | 11,550 |
+| `BatchUpdate` 10-cancel + 10-post at BBO (`remove_sorted` + `extend_sorted`) | 24,252 | 25,151 | 26,412 |
+| `BatchUpdate` 10-cancel + 10-post spread (`remove_sorted` + `extend_sorted`) | 31,326 | 40,638 | 71,068 |
+| `ReclaimRent` (`pinocchio::trim`, 8 KiB reclaimed) | 894 | 894 | 894 |
 
 ## How 04-clob compares to Phoenix and Manifest
 
@@ -135,7 +135,7 @@ Rent figures in the table use Solana's standard formula `((bytes + 128) * 6,960)
 | Market creation rent | 0.046 SOL (8 B label, default spare headroom, 4 PDAs + 2 vaults) | 0.596 to 12.000 SOL across 12 fixed `(bids, asks, seats)` sizes | 0.0073 SOL (336 B market + 2 vaults) |
 | Rent at N = 2,048 orders per side, 128 seats | 1.899 SOL exact (1.935 SOL with spare) | 1.965 SOL market + vaults (2.193 SOL with 128 `Seat` PDAs) | 2.360 SOL (with 2 spare blocks) |
 | Rent at N = 10,000 orders per side, 1,000 seats | 9.420 SOL exact (9.456 SOL with spare) | Unsupported (hardcoded max is 4,096 per side) | 11.701 SOL (with 2 spare blocks) |
-| Shrinking live accounts | `ReclaimRent` (`pinocchio::trim`) trims freed tail spare in 889 CU once spare reaches 4,096 B (does not evict abandoned empty seats while live) | Never shrinks while live (`realloc(0)` only after tombstoning) | Collector-only `Defrag` evicts empty seats, compacts and rebuilds trees (~750,000 to ~1,330,000 CU on large markets of 2,202 to 6,402 blocks; capped at 65,536 blocks and ~2,000 surviving seats) |
+| Shrinking live accounts | `ReclaimRent` (`pinocchio::trim`) trims freed tail spare in 894 CU once spare reaches 4,096 B (does not evict abandoned empty seats while live) | Never shrinks while live (`realloc(0)` only after tombstoning) | Collector-only `Defrag` evicts empty seats, compacts and rebuilds trees (~750,000 to ~1,330,000 CU on large markets of 2,202 to 6,402 blocks; capped at 65,536 blocks and ~2,000 surviving seats) |
 | Byte-format ceiling (10 MiB per account) | 163,839 orders per side + 145,634 seats across 3 PDAs | 4,096 bids + 4,096 asks + 8,321 seats (hardcoded) | 131,068 shared nodes across bids, asks and seats |
 | Accounts for `Swap` and batch update | 9 for `Swap`, 6 for single-side `BatchUpdate` (cancel + post) | 9 for `Swap` (5 with free funds), 10 for two-side `PlaceMultiplePostOnlyOrders` (5 with free funds; cancels are separate) | 8 for `Swap`, 3 for two-side non-global `BatchUpdate` (cancel + post) |
 | `unsafe` syntax tokens | 0 in `04-clob`, `pinocchio-guard` and Blubber crates (`#![forbid(unsafe_code)]`; Pinocchio runtime excluded) | 1 in `phoenix-v1` + 29 in `sokoban` (8 in `RedBlackTree` and `NodeAllocator`) | 12 in on-chain `manifest` core (+ 6 in off-chain `jupiter_account.rs`; excludes tests and Certora mocks) + 6 non-test (7 total) in `hypertree` |
@@ -146,14 +146,14 @@ Rent figures in the table use Solana's standard formula `((bytes + 128) * 6,960)
 
 At 64 bytes per order and 72 bytes per seat with zero tree pointers, `04-clob` uses less rent than both Phoenix and Manifest once a book fills up (`1.899` to `1.935` SOL at 2,048 orders per side and 128 seats; `9.420` to `9.456` SOL at 10,000 orders per side and 1,000 seats). Splitting `BidsBook`, `AsksBook` and `Seats` into separate 10 MiB PDAs also pushes the byte-format ceiling to 163,839 orders per side and 145,634 seats, compared with 131,068 shared nodes in Manifest and 4,096 per side in Phoenix.
 
-Because entries stay packed with no internal node indices to rewrite, `ReclaimRent` trims idle tail capacity in 889 CU. In Manifest's mainnet rent census across 3,717 markets (priced at the observed 5,080 lamports per byte live Rent sysvar rate), free-list fragmentation alone accounted for 15,809 free blocks (22.0% of allocated nodes, 6.42 SOL), alongside 28,422 abandoned empty seats (11.55 SOL) and 10.82 SOL in pre-existing excess lamports. `ReclaimRent` eliminates free-list fragmentation on live markets cheaply, while empty-seat eviction in `04-clob` only runs during permanent market wind-down.
+Because entries stay packed with no internal node indices to rewrite, `ReclaimRent` trims idle tail capacity in 894 CU. In Manifest's mainnet rent census across 3,717 markets (priced at the observed 5,080 lamports per byte live Rent sysvar rate), free-list fragmentation alone accounted for 15,809 free blocks (22.0% of allocated nodes, 6.42 SOL), alongside 28,422 abandoned empty seats (11.55 SOL) and 10.82 SOL in pre-existing excess lamports. `ReclaimRent` eliminates free-list fragmentation on live markets cheaply, while empty-seat eviction in `04-clob` only runs during permanent market wind-down.
 
-On the execution path, putting the best bid and best ask at the tail turns a 10-fill BBO sweep into a single `pop_last_n(10)` call (`15,840 CU` flat from `N = 500` to `10,000`). The program, `pinocchio-guard`, and Blubber crates compile with `#![forbid(unsafe_code)]` and `no_allocator!()`.
+On the execution path, putting the best bid and best ask at the tail turns a 10-fill BBO sweep into a single `pop_last_n(10)` call (`12,159 CU` flat from `N = 500` to `10,000`). The program, `pinocchio-guard`, and Blubber crates compile with `#![forbid(unsafe_code)]` and `no_allocator!()`.
 
 ### Where Phoenix and Manifest win
 
 - **Upfront creation rent and account count** - Manifest opens a market in 666 bytes (`0.0073 SOL`) and updates both sides in a 3-account non-global `BatchUpdate`. `04-clob` opens 4 PDAs (`0.046 SOL` with default spare headroom), updates one side per 6-account `BatchUpdate`, and passes 9 accounts to `Swap`.
-- **Random and deep-book writes** - Red-black trees already beat packed sorted arrays on mid-map inserts and single removals at `N = 1,000` (see `COMPARE.md` below), and Manifest adds O(1) index hints on cancels. Blubber shifts trailing bytes through its Verus-proved chunked mover (`move_bytes`), so single mid-book writes stay modest through `N = 10,000` (`PlaceOrder` Mid is `15,011 CU`; `CancelOrder` Mid is `11,596 CU`) while a 20-op spread `BatchUpdate` scales linearly (`251,995 CU` at `N = 10,000`) as book depth grows.
+- **Random and deep-book writes** - Red-black trees already beat packed sorted arrays on mid-map inserts and single removals at `N = 1,000` (see `COMPARE.md` below), and Manifest adds O(1) index hints on cancels. Blubber shifts trailing bytes through its Verus-proved chunked mover (`move_bytes`), so single mid-book writes stay modest through `N = 10,000` (`PlaceOrder` Mid is `14,104 CU`; `CancelOrder` Mid is `10,766 CU`) and single-pass `remove_sorted` + `extend_sorted` keeps a 20-op spread `BatchUpdate` at `71,068 CU` at `N = 10,000`, scaling linearly as book depth grows.
 - **Live empty-seat cleanup** - Manifest's `Defrag` and Phoenix's `EvictSeat` can clear abandoned empty seats while a market stays open. `04-clob` only lets the authority evict empty seats after latching `closing = true`.
 - **Production venue features** - Phoenix ships self-CPI event logging (`EventRecorder`), seat approval and governance, tail order eviction when a fixed book fills, and order expiry. Manifest ships zero protocol fees, Token-2022 support, global cross-market liquidity, reverse orders, tickless pricing, and order expiry. `04-clob` omits these so the example stays small and directly verifiable.
 

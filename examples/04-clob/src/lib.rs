@@ -1423,14 +1423,12 @@ fn remove_single_order_from_book(
         side,
         Grow::None,
         |mut orders| {
-            let slot = orders
-                .get(&order_key)?
-                .ok_or(ProgramError::from(ClobError::OrderNotFound))?;
-            require_authority(slot.maker, expected_maker)?;
-            if orders.remove(&order_key)?.is_none() {
-                return Err(ProgramError::from(ClobError::OrderNotFound).into());
-            }
-            Ok(slot)
+            orders
+                .remove_if(&order_key, |slot| {
+                    require_authority(slot.maker, expected_maker)?;
+                    Ok(true)
+                })?
+                .ok_or_else(|| ProgramError::from(ClobError::OrderNotFound).into())
         },
     )
 }
@@ -1508,24 +1506,25 @@ fn batch_cancel_and_extend_book(
     new_entries: &[(u128, OrderSlot)],
     cancelled_out: &mut [CancelledOrderInfo; MAX_BATCH_OPS],
 ) -> ProgramResult {
-    // Verify book market binding, cancel keys, and maker authority BEFORE any resize or rent CPI.
-    read_book(book, market_addr, program_id, side, |orders_ref| {
-        for (i, &key) in cancel_keys.iter().enumerate() {
-            let slot = orders_ref
-                .get(&key)?
-                .ok_or(ProgramError::from(ClobError::OrderNotFound))?;
-            require_authority(slot.maker, maker)?;
-            let (price_ticks, _) = logic::decode_order_key(side, key);
-            cancelled_out[i] = CancelledOrderInfo {
-                price_ticks,
-                base_lots: slot.base_lots,
-            };
-        }
-        Ok(())
-    })?;
-
     // Net-zero and net-shrinking batches never grow storage and pay zero rent top-up.
     let net_new = new_entries.len().saturating_sub(cancel_keys.len());
+    if net_new > 0 && !cancel_keys.is_empty() {
+        // Verify book market binding, cancel keys, and maker authority BEFORE any resize or rent CPI.
+        read_book(book, market_addr, program_id, side, |orders_ref| {
+            for (i, &key) in cancel_keys.iter().enumerate() {
+                let slot = orders_ref
+                    .get(&key)?
+                    .ok_or(ProgramError::from(ClobError::OrderNotFound))?;
+                require_authority(slot.maker, maker)?;
+                let (price_ticks, _) = logic::decode_order_key(side, key);
+                cancelled_out[i] = CancelledOrderInfo {
+                    price_ticks,
+                    base_lots: slot.base_lots,
+                };
+            }
+            Ok(())
+        })?;
+    }
     let grow = if net_new == 0 {
         Grow::None
     } else {
@@ -1538,13 +1537,28 @@ fn batch_cancel_and_extend_book(
         }
     };
     edit_book(book, market_addr, program_id, side, grow, |mut orders| {
-        for &key in cancel_keys.iter().rev() {
-            if orders.remove(&key)?.is_none() {
+        if !cancel_keys.is_empty() {
+            if net_new == 0 {
+                for (i, &key) in cancel_keys.iter().enumerate() {
+                    let slot = orders
+                        .get(&key)?
+                        .ok_or(ProgramError::from(ClobError::OrderNotFound))?;
+                    require_authority(slot.maker, maker)?;
+                    let (price_ticks, _) = logic::decode_order_key(side, key);
+                    cancelled_out[i] = CancelledOrderInfo {
+                        price_ticks,
+                        base_lots: slot.base_lots,
+                    };
+                }
+            }
+            let removed = orders.remove_sorted(cancel_keys)?;
+            if removed != cancel_keys.len() {
                 return Err(ProgramError::from(ClobError::OrderNotFound).into());
             }
         }
-        for &(key, slot) in new_entries {
-            if !orders.insert(key, slot)? {
+        if !new_entries.is_empty() {
+            let inserted = orders.extend_sorted(new_entries)?;
+            if inserted != new_entries.len() {
                 return Err(ErrorKind::DuplicateKey.into());
             }
         }
