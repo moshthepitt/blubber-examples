@@ -590,6 +590,8 @@ pub fn plan_lock_order(
                         &&& (next.quote_free as int)
                             + quote_atoms_spec(base_lots, price_ticks, params)
                             == (seat.quote_free as int)
+                        &&& (params.taker_fee_bps > 0
+                            ==> quote_atoms_spec(1, price_ticks, params) >= 2)
                     },
                     Side::Ask => {
                         &&& (next.base_locked as int)
@@ -617,9 +619,22 @@ pub fn plan_lock_order(
             let _ = base_atoms(base_lots, params.base_lot_size)?;
             let q = quote_atoms(base_lots, price_ticks, params)?;
             if params.taker_fee_bps > 0 {
-                let fee = compute_taker_fee(q, params.taker_fee_bps)?;
-                if q <= fee {
+                // Enforce single-lot net-positive settlement so partial fills can never leave
+                // an unfillable 1-lot dust bid (`q == fee`) that bricks crossing asks or CloseMarket.
+                let q1 = quote_atoms(1, price_ticks, params)?;
+                let fee1 = compute_taker_fee(q1, params.taker_fee_bps)?;
+                if q1 <= fee1 {
                     return Err(LogicError::ZeroAmount);
+                }
+                proof {
+                    assert(q1 >= 2) by (nonlinear_arith)
+                        requires
+                            q1 > 0,
+                            params.taker_fee_bps > 0,
+                            params.taker_fee_bps <= MAX_TAKER_FEE_BPS,
+                            q1 > fee1,
+                            (fee1 as int) * (BPS_DENOM as int)
+                                >= (q1 as int) * (params.taker_fee_bps as int);
                 }
             }
             if seat.quote_free < q {

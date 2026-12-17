@@ -504,10 +504,12 @@ fn ix_purge_expired(
             total_allocated: v.total_allocated(),
             total_claimed: v.total_claimed(),
         };
-        // Single-pass reverse cursor bounded by `upper`: each non-expired entry
-        // is inspected at most once, jumping past already-checked tail entries in O(log N).
+        // Single-pass reverse cursor bounded by `upper` and capped per instruction so arbitrarily
+        // large expired backlogs can always be drained across transactions within Solana CU limits.
+        const MAX_PURGES_PER_IX: usize = 32;
         let mut upper: Option<Address> = None;
-        loop {
+        let mut purged = 0usize;
+        while purged < MAX_PURGES_PER_IX {
             let mut next_expired = None;
             {
                 let quotas = v.quotas().as_ref()?;
@@ -530,6 +532,7 @@ fn ix_purge_expired(
             totals = logic::plan_revoke_quota(totals, to_quota_state(entry))
                 .map_err(map_accounting_err)?;
             let _ = v.quotas().remove(&key)?;
+            purged += 1;
         }
         v.set_total_allocated(totals.total_allocated);
         Ok(())

@@ -583,7 +583,14 @@ fn ix_graduate(
             Ok(())
         },
     )?;
-    // Refund freed allowlist rent back to `creator` (the writable signer that owns the curve).
-    pinocchio_guard::trim_with_safe_refund::<Curve>(curve, program_id, creator)?;
+    // Refund freed allowlist rent back to `creator` when rent-exempt, falling back to `payer`
+    // if `creator` is a 0-lamport / dust-funded signer so freed rent is never trapped in `Curve`.
+    let min_0 = Rent::get()?.try_minimum_balance(0)?;
+    let refund_recipient = if creator.lamports() >= min_0 {
+        creator
+    } else {
+        payer
+    };
+    pinocchio_guard::trim_with_safe_refund::<Curve>(curve, program_id, refund_recipient)?;
     Ok(())
 }

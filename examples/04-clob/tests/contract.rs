@@ -644,3 +644,34 @@ proptest! {
         );
     }
 }
+
+#[test]
+fn dust_bid_single_lot_zero_net_quote_is_rejected_for_multi_lot_orders() {
+    let params = MarketParams {
+        base_lot_size: 1,
+        quote_lot_size: 1,
+        tick_size: 1,
+        taker_fee_bps: 5,
+    };
+    let seat = SeatState {
+        base_free: 100,
+        base_locked: 0,
+        quote_free: 100,
+        quote_locked: 0,
+        open_orders: 0,
+    };
+    // 3 lots at price_ticks=1 yields quote=3, fee=1 (looks net-positive at 3 lots),
+    // but a 2-lot partial fill leaves 1 lot where quote=1 and ceil_fee=1 (net 0 -> unfillable).
+    assert_eq!(
+        logic::plan_lock_order(seat, Side::Bid, 3, 1, params),
+        Err(LogicError::ZeroAmount)
+    );
+    // price_ticks=2 has single-lot quote=2 > fee=1, so every partial fill stays net-positive.
+    assert!(logic::plan_lock_order(seat, Side::Bid, 3, 2, params).is_ok());
+    // With 0 taker fee, single-lot quote=1 has fee=0, so price_ticks=1 is permitted.
+    let zero_fee = MarketParams {
+        taker_fee_bps: 0,
+        ..params
+    };
+    assert!(logic::plan_lock_order(seat, Side::Bid, 3, 1, zero_fee).is_ok());
+}
