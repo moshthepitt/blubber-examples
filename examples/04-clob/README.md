@@ -6,7 +6,7 @@ The program forbids `unsafe` (`#![forbid(unsafe_code)]`), runs without a heap al
 
 ## Four-PDA layout
 
-Every mutable collection sits as the sole variable-width field of its own static PDA. That layout triggers Blubber v0.5.0's `Offset::Tail` fast paths (`pop_last_n`, `extend_sorted`, `remove_sorted`, and in-place `SliceFixedMapMut` edits through `get_mut` and `get_many_mut`). Each book and seat PDA also starts with pre-reserved spare capacity (`BOOK_SPARE_BYTES = 2,048`, `SEAT_SPARE_BYTES = 1,024`) to cut down byte movement and realloc churn.
+Every mutable collection sits as the sole variable-width field of its own static PDA. That layout triggers Blubber v0.5.0's `Offset::Tail` fast paths (`pop_last_n`, `extend_sorted`, `remove_sorted`, and in-place `SliceFixedMapMut` edits through `get_mut` and `get_disjoint_mut`). Each book and seat PDA also starts with pre-reserved spare capacity (`BOOK_SPARE_BYTES = 2,048`, `SEAT_SPARE_BYTES = 1,024`) to cut down byte movement and realloc churn.
 
 ```text
                  +-------------------------------------------------------------------+
@@ -63,14 +63,14 @@ Blubber maps store entries in ascending key order, so placing the best price and
 | Opcode | Name | Signers | Key accounts | Behaviour |
 | --- | --- | --- | --- | --- |
 | `0` | `CreateMarket` | `authority`, `payer` | `market`, `bids`, `asks`, `seats`, mints, vault ATAs, System, Token, ATA | Initialises the four PDAs with spare headroom and creates canonical SPL vaults via `CreateIdempotent`. |
-| `1` | `OpenSeat` | `trader` | `market`, `seats`, `trader`, System | Inserts a zeroed `SeatBalance` for `trader` in `Seats` (`Headroom::EnsureSpare`). |
+| `1` | `OpenSeat` | `trader` | `market`, `seats`, `trader`, System | Inserts a zeroed `SeatBalance` for `trader` in `Seats` (`Grow::Spare`). |
 | `2` | `Deposit` | `trader` | `market`, `seats`, `trader`, trader token accounts, vault ATAs, Token | Transfers base or quote SPL tokens (or both) into vaults and credits free seat balances. |
 | `3` | `Withdraw` | `trader` | `market`, `seats`, `trader`, trader token accounts, vault ATAs, Token | Debits free seat balances and transfers base or quote SPL tokens (or both) from vaults (allowed while paused). |
 | `4` | `PlaceOrder` | `trader` | `market`, `bids`, `asks`, `seats`, `trader`, System | Matches up to 16 fills against the opposite book tail (`Limit`, `PostOnly`, `ImmediateOrCancel`, `FillOrKill`), settles seats in one pass, and posts any non-crossing remainder (the remainder never rests across unconsumed opposite liquidity). |
 | `5` | `CancelOrder` | `trader` | `market`, `book`, `seats`, `trader` | Removes one resting order via `remove_sorted(&[key])` and unlocks locked funds (allowed while paused). |
-| `6` | `BatchUpdate` | `trader` | `market`, `own_book`, `opposite_book`, `seats`, `trader`, System | Atomic PostOnly market-maker requote: batch-cancels up to 16 sorted keys and inserts up to 16 new orders via `extend_sorted` in one book edit. Cancel-only batches (`post_len == 0`) are allowed while paused, and net-zero or net-shrinking batches (`post_len <= cancel_len`) use `Funding::Prepaid` with zero growth headroom. |
+| `6` | `BatchUpdate` | `trader` | `market`, `own_book`, `opposite_book`, `seats`, `trader`, System | Atomic PostOnly market-maker requote: batch-cancels up to 16 sorted keys and inserts up to 16 new orders via `extend_sorted` in one book edit. Cancel-only batches (`post_len == 0`) are allowed while paused, and net-zero or net-shrinking batches (`post_len <= cancel_len`) use `Grow::None`. |
 | `7` | `Swap` | `taker` | `market`, `opposite_book`, `seats`, `taker`, taker token accounts, vault ATAs, Token | Crankless wallet-to-wallet IOC swap with two-sided slippage guard (`max_in_atoms` and `min_out_atoms > 0`); requires no `Seats` entry for the taker. |
-| `8` | `ReclaimRent` | `authority` | `market`, `target`, `authority`, `recipient` | Calls `shrink_to_fit()` on `BidsBook`, `AsksBook`, or `Seats` once spare bytes reach 4,096 B and refunds freed rent lamports to `recipient`. |
+| `8` | `ReclaimRent` | `authority` | `market`, `target`, `authority`, `recipient` | Calls `pinocchio::trim` on `BidsBook`, `AsksBook`, or `Seats` once spare bytes reach 4,096 B and refunds freed rent lamports to `recipient`. |
 | `9` | `CloseSeat` | `signer` (`seat_owner` or paused `authority`) | `market`, `seats`, `signer` | Removes a zero-balance, zero-open-order seat from `Seats` (self-close allowed any time; authority eviction of abandoned empty seats allowed while paused and permanently latches `closing = true`). |
 | `10` | `WithdrawFees` | `authority` | `market`, `authority`, `quote_vault`, `fee_destination_ata`, Token | Transfers accrued `collected_quote_fees` from `quote_vault` to any SPL Token account for `quote_mint` owned by `authority` (not only the canonical ATA). |
 | `11` | `SetPaused` | `authority` | `market`, `authority` | Toggles `paused` in `MarketHeader` (unpausing is blocked once `closing` is latched). |
@@ -119,7 +119,7 @@ Measured against the compiled `blubber_example_clob.so` (`v3` target, 0 stack-fr
 | `Swap` wallet-to-wallet 1-fill (incl. 2 SPL Token CPIs) | 16,493 | 16,493 | 16,493 |
 | `BatchUpdate` 10-cancel + 10-post at BBO | 29,400 | 30,011 | 30,941 |
 | `BatchUpdate` 10-cancel + 10-post spread | 39,721 | 47,051 | 52,510 |
-| `ReclaimRent` (`shrink_to_fit`, 8 KiB reclaimed) | 2,682 | 2,682 | 2,682 |
+| `ReclaimRent` (`pinocchio::trim`, 8 KiB reclaimed) | 2,682 | 2,682 | 2,682 |
 
 ## How 04-clob compares to Phoenix and Manifest
 
@@ -135,7 +135,7 @@ Rent figures in the table use Solana's standard formula `((bytes + 128) * 6,960)
 | Market creation rent | 0.046 SOL (8 B label, default spare headroom, 4 PDAs + 2 vaults) | 0.596 to 12.000 SOL across 12 fixed `(bids, asks, seats)` sizes | 0.0073 SOL (336 B market + 2 vaults) |
 | Rent at N = 2,048 orders per side, 128 seats | 1.899 SOL exact (1.935 SOL with spare) | 1.965 SOL market + vaults (2.193 SOL with 128 `Seat` PDAs) | 2.360 SOL (with 2 spare blocks) |
 | Rent at N = 10,000 orders per side, 1,000 seats | 9.420 SOL exact (9.456 SOL with spare) | Unsupported (hardcoded max is 4,096 per side) | 11.701 SOL (with 2 spare blocks) |
-| Shrinking live accounts | `ReclaimRent` (`shrink_to_fit`) trims freed tail spare in 2,682 CU once spare reaches 4,096 B (does not evict abandoned empty seats while live) | Never shrinks while live (`realloc(0)` only after tombstoning) | Collector-only `Defrag` evicts empty seats, compacts and rebuilds trees (~750,000 to ~1,330,000 CU on large markets of 2,202 to 6,402 blocks; capped at 65,536 blocks and ~2,000 surviving seats) |
+| Shrinking live accounts | `ReclaimRent` (`pinocchio::trim`) trims freed tail spare in 2,682 CU once spare reaches 4,096 B (does not evict abandoned empty seats while live) | Never shrinks while live (`realloc(0)` only after tombstoning) | Collector-only `Defrag` evicts empty seats, compacts and rebuilds trees (~750,000 to ~1,330,000 CU on large markets of 2,202 to 6,402 blocks; capped at 65,536 blocks and ~2,000 surviving seats) |
 | Byte-format ceiling (10 MiB per account) | 163,839 orders per side + 145,634 seats across 3 PDAs | 4,096 bids + 4,096 asks + 8,321 seats (hardcoded) | 131,068 shared nodes across bids, asks and seats |
 | Accounts for `Swap` and batch update | 9 for `Swap`, 6 for single-side `BatchUpdate` (cancel + post) | 9 for `Swap` (5 with free funds), 10 for two-side `PlaceMultiplePostOnlyOrders` (5 with free funds; cancels are separate) | 8 for `Swap`, 3 for two-side non-global `BatchUpdate` (cancel + post) |
 | `unsafe` syntax tokens | 0 in `04-clob`, `pinocchio-guard` and Blubber crates (`#![forbid(unsafe_code)]`; Pinocchio runtime excluded) | 1 in `phoenix-v1` + 29 in `sokoban` (8 in `RedBlackTree` and `NodeAllocator`) | 12 in on-chain `manifest` core (+ 6 in off-chain `jupiter_account.rs`; excludes tests and Certora mocks) + 6 non-test (7 total) in `hypertree` |

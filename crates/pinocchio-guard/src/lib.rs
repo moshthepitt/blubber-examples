@@ -84,8 +84,8 @@ pub fn require_canonical_pda(
 }
 
 /// Check an already-copied address against `seeds_with_bump` using the stored
-/// bump. Use this inside `with_edit*` or `with_close` closures where Blubber
-/// holds the mutable borrow on `AccountView`.
+/// bump. Use this inside `pinocchio::edit*` or `pinocchio::close` closures
+/// where Blubber holds the mutable borrow on `AccountView`.
 #[inline(always)]
 pub fn require_pda_address_with_bump(
     actual: &Address,

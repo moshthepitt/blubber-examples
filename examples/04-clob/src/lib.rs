@@ -523,7 +523,7 @@ fn validate_deposit_or_withdraw_legs(
 /// - `5`: `CancelOrder`
 /// - `6`: `BatchUpdate` (atomic PostOnly market-maker requote)
 /// - `7`: `Swap` (crankless wallet-to-wallet IOC swap)
-/// - `8`: `ReclaimRent` (rent-hysteresis `shrink_to_fit`)
+/// - `8`: `ReclaimRent` (rent-hysteresis `pinocchio::trim`)
 /// - `9`: `CloseSeat`
 /// - `10`: `WithdrawFees`
 /// - `11`: `SetPaused`

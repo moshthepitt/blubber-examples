@@ -5218,7 +5218,7 @@ fn sbf_v3_clob_cu_benchmarks() {
         "Swap wallet-to-wallet 1-fill (incl. 2 SPL Token CPIs)",
         "BatchUpdate 10-cancel + 10-post at BBO",
         "BatchUpdate 10-cancel + 10-post spread",
-        "ReclaimRent (`shrink_to_fit`, 8 KiB reclaimed)",
+        "ReclaimRent (`pinocchio::trim`, 8 KiB reclaimed)",
     ];
     let mut results = [[0u64; 3]; 13];
 
@@ -5581,7 +5581,7 @@ fn sbf_v3_clob_cu_benchmarks() {
             results[11][col] = res.compute_units_consumed;
         }
 
-        // 13. ReclaimRent (`shrink_to_fit`, 8 KiB reclaimed)
+        // 13. ReclaimRent (`pinocchio::trim`, 8 KiB reclaimed)
         {
             let mut inflated = fx.bids_acct.clone();
             let used = BidsBook::read(&inflated.data).unwrap().used_len() as usize;

@@ -6,13 +6,13 @@ These examples split safety into two layers: checks Blubber runs on every accoun
 
 ## Checks Blubber runs
 
-Every call to `with_read*`, `with_edit*`, `create_with_options`, `close` and `with_close` checks:
+Every call to `pinocchio::read*`, `pinocchio::edit*`, `pinocchio::create`, `pinocchio::trim` and `pinocchio::close` checks:
 
 - **Account state** - the account is owned by this program, is not executable, has non-zero lamports (which blocks same-transaction revival of closed accounts), is writable for edits, and has no conflicting runtime borrow.
 - **Account header** - the 8-byte discriminator and used byte length match the Rust schema before any resize happens.
 - **Creation and growth** - the account meets rent exemption, stays within Solana's 10,240-byte single-transaction growth limit and 10 MiB max size, uses the real executable System Program, and does not alias the state account with the payer, refund recipient, or System Program.
-- **Pre-funded PDAs** - `create_with_options` handles accounts that already hold lamports, so sending 1 lamport to a PDA before creation cannot block initialisation.
-- **Closing** - `close` and `with_close` zero the 12-byte header, move all lamports with checked addition, assign the account back to the System Program, and shrink data length to zero.
+- **Pre-funded PDAs** - `pinocchio::create` handles accounts that already hold lamports, so sending 1 lamport to a PDA before creation cannot block initialisation.
+- **Closing** - `pinocchio::close` zeroes the 12-byte header, moves all lamports with checked addition, assigns the account back to the System Program, and shrinks data length to zero.
 - **Memory safety** - `blubber`, `blubber-core`, `blubber-derive`, `pinocchio-guard` and every example program forbid `unsafe` (`#![forbid(unsafe_code)]`).
 
 ## Checks each handler runs
@@ -26,9 +26,9 @@ Each instruction handler uses `pinocchio-guard` for application rules Blubber ca
 - **SPL Token accounts** - `require_spl_token_account` checks that an account is owned by SPL Token, is initialised, is not frozen, holds the expected mint, and has the expected owner. Program vault ATAs are checked with `require_spl_token_vault_ata`, which also checks the canonical ATA address from the stored bump and rejects any delegate or close authority.
 - **Separate SOL reserve vault** - `03-launchpad` holds buyers' SOL reserves in a dedicated System-owned PDA (`[b"sol_vault", mint]`) instead of co-mingling them with `Curve`'s rent balance, so post-buy account growth charges `payer` instead of absorbing buyer reserves.
 - **Pre-created token accounts and vault closure** - `02-allowlist-vault` and `04-clob` create vault Associated Token Accounts with `CreateIdempotent`, so pre-creating a vault token account cannot block setup. `04-clob`'s `CloseMarket` sweeps any unsolicited vault dust above 0 to `authority`'s SPL Token accounts for `base_mint` and `quote_mint` (any authority-owned SPL Token account for the mint works, not only the canonical ATA). Each destination token account is validated only when its vault holds dust, so a frozen or missing destination account cannot block closing a zero-dust market. Both SPL Token vaults then close before the four Blubber PDAs close.
-- **Order, fee and pause guards** - `04-clob` rejects asks where `quote_atoms + taker_fee` overflows `u64`, rejects bids whose quote notional is fully consumed by `taker_fee`, and requires `min_out_atoms > 0` on `Swap`. While paused, cancel-only `BatchUpdate` (`post_len == 0`) stays open alongside `CancelOrder`, `Withdraw`, and `CloseSeat`, and any net-zero or net-shrinking `BatchUpdate` (`post_len <= cancel_len`) uses `Funding::Prepaid` with zero growth headroom.
+- **Order, fee and pause guards** - `04-clob` rejects asks where `quote_atoms + taker_fee` overflows `u64`, rejects bids whose quote notional is fully consumed by `taker_fee`, and requires `min_out_atoms > 0` on `Swap`. While paused, cancel-only `BatchUpdate` (`post_len == 0`) stays open alongside `CancelOrder`, `Withdraw`, and `CloseSeat`, and any net-zero or net-shrinking `BatchUpdate` (`post_len <= cancel_len`) uses `Grow::None`.
 - **Exact instruction parsing** - cursor helpers (`take_*`, `take_str`, `require_eof`) reject short payloads, invalid booleans, invalid UTF-8, and trailing bytes.
-- **Fallible reads and post-CPI checks** - handlers use `try_*` field getters instead of panicking getters, and SPL Token CPI handlers (`02-allowlist-vault`'s claim handler and `04-clob`'s `Deposit`, `Withdraw`, `Swap`, and `WithdrawFees` handlers) call `with_read_checked` (`MarketHeader::with_read_checked` in `04-clob`) after their SPL Token CPIs.
+- **Fallible reads and post-CPI checks** - every Blubber v0.5 getter and iterator is fallible (`Result`, zero panicking public getters), and SPL Token CPI handlers (`02-allowlist-vault`'s claim handler and `04-clob`'s `Deposit`, `Withdraw`, `Swap`, and `WithdrawFees` handlers) call `pinocchio::read` (full checked scan) after their SPL Token CPIs.
 
 ## Attacks covered by the tests
 
