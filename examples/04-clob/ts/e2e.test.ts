@@ -1295,7 +1295,7 @@ describe('04-clob live LiteSVM E2E', () => {
     };
   }
 
-  it('exercises FillOrKill, SelfTradeBehavior (Abort & CancelMaker), and blubber-client@0.4.1 Kit helpers', { skip: skipReason }, async () => {
+  it('exercises FillOrKill, SelfTradeBehavior (Abort & CancelMaker), and blubber-client@0.5.0 Kit helpers', { skip: skipReason }, async () => {
     const f = await createClobFixture();
 
     // Bob posts 5 lots ask at 105 (seq=1).

@@ -1,16 +1,15 @@
 //! On-chain account schemas for `04-clob`.
 //!
-//! Architecture: Pure Option A on Blubber v0.4.1 - four static PDAs:
+//! Architecture: Pure Option A on Blubber v0.5.0 - four static PDAs:
 //! - [`MarketHeader`]: market config, vault addresses, sequence counter, totals and label.
 //! - [`BidsBook`]: sole-variable-field `Map<u128, OrderSlot>` with best bid at the tail.
 //! - [`AsksBook`]: sole-variable-field `Map<u128, OrderSlot>` with best ask at the tail.
-//! - [`Seats`]: sole-variable-field `Map<Address, SeatBalance>` with in-place `FixedMapMut`.
+//! - [`Seats`]: sole-variable-field `Map<Address, SeatBalance>` with in-place
+//!   [`blubber::session::SliceFixedMapMut`].
 //!
-//! Keeping each collection as the sole variable field of its account activates
-//! Blubber v0.4.1's `Offset::Tail` fast paths (`try_fixed_tail_map_upsert`,
-//! `try_fixed_tail_map_pop_n`, `try_fixed_tail_map_extend_sorted` and
-//! `try_fixed_tail_map_remove_sorted`) using `sol_memmove_` (4.1 CU/KiB) with
-//! zero pointers, zero heap allocator and zero unsafe code.
+//! Keeping each collection as the sole variable field of its account lets
+//! Blubber v0.5.0's Verus-verified splice kernel and `pop_last_n` tail-pop run
+//! with zero pointers, zero heap allocator, and zero unsafe code.
 
 use blubber::{Address, Map, Str};
 

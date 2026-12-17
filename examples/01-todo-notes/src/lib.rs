@@ -298,10 +298,8 @@ fn ix_update_task(
         }
         Ok(())
     })?;
-    if extra > 0 {
-        let refund = (payer.lamports() > 0).then_some(&mut *payer);
-        pinocchio::trim::<Board>(board, program_id, refund)?;
-    }
+    let refund = (payer.lamports() > 0).then_some(&mut *payer);
+    pinocchio::trim::<Board>(board, program_id, refund)?;
     Ok(())
 }
 
@@ -337,7 +335,8 @@ fn ix_prune_completed(
         }
         Ok(())
     })?;
-    pinocchio::trim::<Board>(board, program_id, Some(owner))?;
+    let refund = (owner.lamports() > 0).then_some(&mut *owner);
+    pinocchio::trim::<Board>(board, program_id, refund)?;
     Ok(())
 }
 

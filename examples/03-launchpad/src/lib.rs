@@ -590,7 +590,7 @@ fn ix_graduate(
             Ok(())
         },
     )?;
-    let refund = (creator.lamports() > 0).then_some(&mut *creator);
+    let refund = (payer.lamports() > 0).then_some(&mut *payer);
     pinocchio::trim::<Curve>(curve, program_id, refund)?;
     Ok(())
 }

@@ -1253,6 +1253,8 @@ fn post_resting_order(
     key: u128,
     slot: OrderSlot,
 ) -> ProgramResult {
+    // Verify market binding BEFORE any resize or rent CPI.
+    read_book(book, market_addr, program_id, side, |_| Ok(()))?;
     let grow = Grow::Spare {
         bytes: ORDER_ENTRY_BYTES as u32,
         payer: Payer::Signer {
@@ -1339,7 +1341,7 @@ fn ix_place_order(
     if summary.fill_count == 0 && post_lots == 0 {
         pinocchio::read_unchecked::<Seats>(seats, program_id, |s| {
             require_belongs_to_market(s.market(), &market_addr)?;
-            if s.entries()?.get(&trader_addr).is_none() {
+            if s.entries()?.try_get(&trader_addr)?.is_none() {
                 return Err(ProgramError::from(ClobError::SeatNotFound).into());
             }
             Ok(())
@@ -1514,23 +1516,21 @@ fn batch_cancel_and_extend_book(
     new_entries: &[(u128, OrderSlot)],
     cancelled_out: &mut [CancelledOrderInfo; MAX_BATCH_OPS],
 ) -> ProgramResult {
-    // Verify cancel keys & maker authority BEFORE any resize or rent CPI.
-    if !cancel_keys.is_empty() {
-        read_book(book, market_addr, program_id, side, |orders_ref| {
-            for (i, &key) in cancel_keys.iter().enumerate() {
-                let slot = orders_ref
-                    .get(&key)
-                    .ok_or(ProgramError::from(ClobError::OrderNotFound))?;
-                require_authority(slot.maker, maker)?;
-                let (price_ticks, _) = logic::decode_order_key(side, key);
-                cancelled_out[i] = CancelledOrderInfo {
-                    price_ticks,
-                    base_lots: slot.base_lots,
-                };
-            }
-            Ok(())
-        })?;
-    }
+    // Verify book market binding, cancel keys, and maker authority BEFORE any resize or rent CPI.
+    read_book(book, market_addr, program_id, side, |orders_ref| {
+        for (i, &key) in cancel_keys.iter().enumerate() {
+            let slot = orders_ref
+                .try_get(&key)?
+                .ok_or(ProgramError::from(ClobError::OrderNotFound))?;
+            require_authority(slot.maker, maker)?;
+            let (price_ticks, _) = logic::decode_order_key(side, key);
+            cancelled_out[i] = CancelledOrderInfo {
+                price_ticks,
+                base_lots: slot.base_lots,
+            };
+        }
+        Ok(())
+    })?;
 
     // Net-zero and net-shrinking batches never grow storage and pay zero rent top-up.
     let net_new = new_entries.len().saturating_sub(cancel_keys.len());
