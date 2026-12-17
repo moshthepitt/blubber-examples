@@ -316,8 +316,7 @@ fn ix_set_presale_cap(
                 Ok(c.presale_allowlist().remove(&buyer)?.is_some())
             })?;
         if removed {
-            let refund = (payer.lamports() > 0).then_some(&mut *payer);
-            pinocchio::trim::<Curve>(curve, program_id, refund)?;
+            pinocchio_guard::trim_with_safe_refund::<Curve>(curve, program_id, payer)?;
         }
         return Ok(());
     }
@@ -337,8 +336,7 @@ fn ix_set_presale_cap(
             Ok(())
         },
     )?;
-    let refund = (payer.lamports() > 0).then_some(&mut *payer);
-    pinocchio::trim::<Curve>(curve, program_id, refund)?;
+    pinocchio_guard::trim_with_safe_refund::<Curve>(curve, program_id, payer)?;
     Ok(())
 }
 
@@ -509,8 +507,7 @@ fn ix_update_metadata(
             Ok(())
         },
     )?;
-    let refund = (payer.lamports() > 0).then_some(&mut *payer);
-    pinocchio::trim::<Curve>(curve, program_id, refund)?;
+    pinocchio_guard::trim_with_safe_refund::<Curve>(curve, program_id, payer)?;
     Ok(())
 }
 
@@ -586,7 +583,7 @@ fn ix_graduate(
             Ok(())
         },
     )?;
-    let refund = (payer.lamports() > 0).then_some(&mut *payer);
-    pinocchio::trim::<Curve>(curve, program_id, refund)?;
+    // Refund freed allowlist rent back to `creator` (the writable signer that owns the curve).
+    pinocchio_guard::trim_with_safe_refund::<Curve>(curve, program_id, creator)?;
     Ok(())
 }

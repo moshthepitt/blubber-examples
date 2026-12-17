@@ -4715,7 +4715,7 @@ fn paused_cancel_only_batch_update_and_net_zero_batch_at_zero_spare() {
     assert_eq!(bid_keys.len(), 2);
 
     // [M-2] Truncate BidsBook to exact used_len (0 spare bytes) and give ALICE 0 lamports.
-    // Net-zero BatchUpdate (cancel 2 + post 2) MUST succeed using Funding::Prepaid with 0 CPIs!
+    // Net-zero BatchUpdate (cancel 2 + post 2) MUST succeed using Grow::None with 0 CPIs!
     let used = BidsBook::read(&m.bids_acct.data).unwrap().used_len() as usize;
     m.bids_acct.data.truncate(used);
     m.bids_acct.lamports = m.mollusk.sysvars().rent.minimum_balance(used);

@@ -195,8 +195,7 @@ fn ix_add_task(
             Ok(())
         },
     )?;
-    let refund = (payer.lamports() > 0).then_some(&mut *payer);
-    pinocchio::trim::<Board>(board, program_id, refund)?;
+    pinocchio_guard::trim_with_safe_refund::<Board>(board, program_id, payer)?;
     Ok(())
 }
 
@@ -298,8 +297,9 @@ fn ix_update_task(
         }
         Ok(())
     })?;
-    let refund = (payer.lamports() > 0).then_some(&mut *payer);
-    pinocchio::trim::<Board>(board, program_id, refund)?;
+    if extra > 0 || new_body.is_some() || new_tag_action.is_some() {
+        pinocchio_guard::trim_with_safe_refund::<Board>(board, program_id, payer)?;
+    }
     Ok(())
 }
 
@@ -335,8 +335,7 @@ fn ix_prune_completed(
         }
         Ok(())
     })?;
-    let refund = (owner.lamports() > 0).then_some(&mut *owner);
-    pinocchio::trim::<Board>(board, program_id, refund)?;
+    pinocchio_guard::trim_with_safe_refund::<Board>(board, program_id, owner)?;
     Ok(())
 }
 

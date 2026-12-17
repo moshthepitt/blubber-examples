@@ -470,10 +470,7 @@ fn ix_revoke_quota(
         Ok(())
     })?;
 
-    // Only refund freed rent into `rent_payer` if it is already rent-exempt;
-    // otherwise a small shrink (< 890,880 lamports) into a 0-lamport PDA fails runtime rent checks.
-    let refund = (rent_payer.lamports() > 0).then_some(&mut *rent_payer);
-    pinocchio::trim::<VaultConfig>(vault, program_id, refund)?;
+    pinocchio_guard::trim_with_safe_refund::<VaultConfig>(vault, program_id, rent_payer)?;
     Ok(())
 }
 
@@ -507,18 +504,29 @@ fn ix_purge_expired(
             total_allocated: v.total_allocated(),
             total_claimed: v.total_claimed(),
         };
+        // Single-pass reverse cursor bounded by `upper`: each non-expired entry
+        // is inspected at most once, jumping past already-checked tail entries in O(log N).
+        let mut upper: Option<Address> = None;
         loop {
             let mut next_expired = None;
-            for item in v.quotas().as_ref()?.iter().rev() {
-                let (key, entry) = item?;
-                if entry.expires_at.into_inner().is_some_and(|ts| now > ts) {
-                    next_expired = Some((key, entry));
-                    break;
+            {
+                let quotas = v.quotas().as_ref()?;
+                let iter = match upper.as_ref() {
+                    Some(hi) => quotas.range(..hi)?,
+                    None => quotas.iter(),
+                };
+                for item in iter.rev() {
+                    let (key, entry) = item?;
+                    if entry.expires_at.into_inner().is_some_and(|ts| now > ts) {
+                        next_expired = Some((key, entry));
+                        break;
+                    }
                 }
             }
             let Some((key, entry)) = next_expired else {
                 break;
             };
+            upper = Some(key);
             totals = logic::plan_revoke_quota(totals, to_quota_state(entry))
                 .map_err(map_accounting_err)?;
             let _ = v.quotas().remove(&key)?;
@@ -527,8 +535,7 @@ fn ix_purge_expired(
         Ok(())
     })?;
 
-    let refund = (rent_payer.lamports() > 0).then_some(&mut *rent_payer);
-    pinocchio::trim::<VaultConfig>(vault, program_id, refund)?;
+    pinocchio_guard::trim_with_safe_refund::<VaultConfig>(vault, program_id, rent_payer)?;
     Ok(())
 }
 

@@ -357,14 +357,8 @@ fn require_stored_vault(
     require_spl_token_account(vault, expected_mint, market_addr)
 }
 
-#[inline(never)]
-fn transfer_from_vault(
-    vault: &AccountView,
-    destination: &AccountView,
-    market: &AccountView,
-    snap: &MarketSnapshot,
-    amount: u64,
-) -> ProgramResult {
+#[inline(always)]
+fn with_market_signer<R>(snap: &MarketSnapshot, f: impl FnOnce(&[Signer<'_, '_>]) -> R) -> R {
     let params_seed = market_params_seed(
         snap.params.base_lot_size,
         snap.params.quote_lot_size,
@@ -381,8 +375,20 @@ fn transfer_from_vault(
         Seed::from(&bump_slice),
     ];
     let signer = Signer::from(&seeds);
-    SplTransfer::new(vault, destination, market, amount)
-        .invoke_signed(core::slice::from_ref(&signer))
+    f(core::slice::from_ref(&signer))
+}
+
+#[inline(never)]
+fn transfer_from_vault(
+    vault: &AccountView,
+    destination: &AccountView,
+    market: &AccountView,
+    snap: &MarketSnapshot,
+    amount: u64,
+) -> ProgramResult {
+    with_market_signer(snap, |signers| {
+        SplTransfer::new(vault, destination, market, amount).invoke_signed(signers)
+    })
 }
 
 #[inline(never)]
@@ -392,23 +398,9 @@ fn close_vault_account(
     market: &AccountView,
     snap: &MarketSnapshot,
 ) -> ProgramResult {
-    let params_seed = market_params_seed(
-        snap.params.base_lot_size,
-        snap.params.quote_lot_size,
-        snap.params.tick_size,
-        snap.params.taker_fee_bps,
-    );
-    let bump_slice = [snap.bump];
-    let seeds = [
-        Seed::from(MARKET_SEED),
-        Seed::from(snap.authority.as_ref()),
-        Seed::from(snap.base_mint.as_ref()),
-        Seed::from(snap.quote_mint.as_ref()),
-        Seed::from(&params_seed),
-        Seed::from(&bump_slice),
-    ];
-    let signer = Signer::from(&seeds);
-    SplCloseAccount::new(vault, recipient, market).invoke_signed(core::slice::from_ref(&signer))
+    with_market_signer(snap, |signers| {
+        SplCloseAccount::new(vault, recipient, market).invoke_signed(signers)
+    })
 }
 
 #[inline(always)]
@@ -1660,7 +1652,7 @@ fn ix_batch_update(
         }
     }
 
-    // Phase 1: Batch cancel + batch extend_sorted in a single book open.
+    // Phase 1: Batch cancel + batch insert in a single book open.
     let mut cancelled_info = [CancelledOrderInfo::EMPTY; MAX_BATCH_OPS];
     batch_cancel_and_extend_book(
         own_book,
