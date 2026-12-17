@@ -79,7 +79,7 @@ blubber::pinocchio_sdk::no_allocator!();
 #[cfg(target_os = "solana")]
 blubber::pinocchio_sdk::nostd_panic_handler!();
 
-/// Program custom error codes (disjoint from Blubber's `0xB101..=0xB121`).
+/// Program custom error codes (disjoint from Blubber's `0xB101..=0xB122`).
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ClobError {
