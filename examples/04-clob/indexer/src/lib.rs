@@ -13,7 +13,7 @@ use blubber_example_clob::{
 /// Top-of-book resting order at the best price (price in ticks and size in base lots).
 ///
 /// Reports the single highest-priority resting order returned by
-/// `orders.try_last_key_value()` (highest price and earliest sequence on bids;
+/// `orders.last_key_value()` (highest price and earliest sequence on bids;
 /// lowest price and earliest sequence on asks), **not** aggregated price-level
 /// depth across multiple orders sharing that price.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -102,22 +102,22 @@ fn snapshot_market_prefix(
     prefix: &MarketHeaderRef<'_>,
 ) -> Result<MarketFixedPrefixSnapshot, blubber::Error> {
     Ok(MarketFixedPrefixSnapshot {
-        authority: prefix.try_authority()?,
-        base_mint: prefix.try_base_mint()?,
-        quote_mint: prefix.try_quote_mint()?,
-        paused: prefix.try_paused()?,
-        closing: prefix.try_closing()?,
-        taker_fee_bps: prefix.try_taker_fee_bps()?,
-        base_lot_size: prefix.try_base_lot_size()?,
-        quote_lot_size: prefix.try_quote_lot_size()?,
-        tick_size: prefix.try_tick_size()?,
-        next_seq: prefix.try_next_seq()?,
-        collected_quote_fees: prefix.try_collected_quote_fees()?,
-        total_base_locked: prefix.try_total_base_locked()?,
-        total_quote_locked: prefix.try_total_quote_locked()?,
-        active_bids: prefix.try_active_bids()?,
-        active_asks: prefix.try_active_asks()?,
-        active_seats: prefix.try_active_seats()?,
+        authority: prefix.authority()?,
+        base_mint: prefix.base_mint()?,
+        quote_mint: prefix.quote_mint()?,
+        paused: prefix.paused()?,
+        closing: prefix.closing()?,
+        taker_fee_bps: prefix.taker_fee_bps()?,
+        base_lot_size: prefix.base_lot_size()?,
+        quote_lot_size: prefix.quote_lot_size()?,
+        tick_size: prefix.tick_size()?,
+        next_seq: prefix.next_seq()?,
+        collected_quote_fees: prefix.collected_quote_fees()?,
+        total_base_locked: prefix.total_base_locked()?,
+        total_quote_locked: prefix.total_quote_locked()?,
+        active_bids: prefix.active_bids()?,
+        active_asks: prefix.active_asks()?,
+        active_seats: prefix.active_seats()?,
     })
 }
 
@@ -172,17 +172,13 @@ fn decode_top_of_book(
     side: logic::Side,
     orders: MapRef<'_, u128, OrderSlot>,
 ) -> Result<Option<TopOfBook>, blubber::Error> {
-    Ok(orders
-        .try_iter()
-        .next_back()
-        .transpose()?
-        .map(|(key, slot)| {
-            let (price_ticks, _) = logic::decode_order_key(side, key);
-            TopOfBook {
-                price_ticks,
-                base_lots: slot.base_lots,
-            }
-        }))
+    Ok(orders.iter().next_back().transpose()?.map(|(key, slot)| {
+        let (price_ticks, _) = logic::decode_order_key(side, key);
+        TopOfBook {
+            price_ticks,
+            base_lots: slot.base_lots,
+        }
+    }))
 }
 
 /// Authenticate account metadata and decode raw account bytes from Yellowstone
@@ -244,7 +240,7 @@ pub fn decode_clob_account(data: &[u8]) -> Result<Option<IndexedAccount>, blubbe
         let best_bid = decode_top_of_book(logic::Side::Bid, orders)?;
         return Ok(Some(IndexedAccount::BidsBook {
             market: b.market(),
-            order_count: u32::try_from(orders.try_len()?).unwrap_or(u32::MAX),
+            order_count: u32::try_from(orders.len()).unwrap_or(u32::MAX),
             best_bid,
         }));
     }
@@ -254,7 +250,7 @@ pub fn decode_clob_account(data: &[u8]) -> Result<Option<IndexedAccount>, blubbe
         let best_ask = decode_top_of_book(logic::Side::Ask, orders)?;
         return Ok(Some(IndexedAccount::AsksBook {
             market: a.market(),
-            order_count: u32::try_from(orders.try_len()?).unwrap_or(u32::MAX),
+            order_count: u32::try_from(orders.len()).unwrap_or(u32::MAX),
             best_ask,
         }));
     }
@@ -262,7 +258,7 @@ pub fn decode_clob_account(data: &[u8]) -> Result<Option<IndexedAccount>, blubbe
         let s = Seats::read(data)?;
         return Ok(Some(IndexedAccount::Seats {
             market: s.market(),
-            seat_count: u32::try_from(s.entries()?.try_len()?).unwrap_or(u32::MAX),
+            seat_count: u32::try_from(s.entries()?.len()).unwrap_or(u32::MAX),
         }));
     }
     Ok(None)

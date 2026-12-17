@@ -57,33 +57,33 @@ fn host_slice_store_lifecycle_and_prune() {
         })?;
         board.set_next_id(2);
 
-        let len = board.tasks().as_ref()?.try_len()?;
+        let len = board.tasks().as_ref()?.len();
         let mut idx = len;
         while idx > 0 {
             idx -= 1;
             let keep = {
                 let tasks = board.tasks().as_ref()?;
-                let Some(task) = tasks.try_get(idx)? else {
+                let Some(task) = tasks.get(idx)? else {
                     continue;
                 };
-                logic::keep_on_prune(task.try_status()?)
+                logic::keep_on_prune(task.status()?)
             };
             if !keep {
                 board.tasks().remove(idx)?;
             }
         }
-        board.tasks().as_ref()?.try_len()
+        Ok(board.tasks().as_ref()?.len())
     })
     .unwrap();
     assert_eq!(kept, 1);
 
     let view = Board::read(&backing).unwrap();
     assert_eq!(view.title().unwrap(), "Sprint 1");
-    assert_eq!(view.tasks().unwrap().try_len().unwrap(), 1);
-    let t0 = view.tasks().unwrap().try_get(0).unwrap().unwrap();
-    assert_eq!(t0.try_body().unwrap(), "Ship Blubber examples");
-    assert_eq!(t0.try_tag().unwrap(), Some("p0"));
-    assert_eq!(t0.try_due_at().unwrap().into_inner(), Some(1_700_000_000));
+    assert_eq!(view.tasks().unwrap().len(), 1);
+    let t0 = view.tasks().unwrap().get(0).unwrap().unwrap();
+    assert_eq!(t0.body().unwrap(), "Ship Blubber examples");
+    assert_eq!(t0.tag().unwrap(), Some("p0"));
+    assert_eq!(t0.due_at().unwrap().into_inner(), Some(1_700_000_000));
 }
 
 proptest! {

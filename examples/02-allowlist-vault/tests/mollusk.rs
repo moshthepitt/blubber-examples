@@ -316,7 +316,7 @@ fn full_vault_lifecycle_with_spl_token_cpi_pda_payer_and_purge() {
     );
 
     let view = VaultConfig::read(&vault_acct.data).unwrap();
-    assert_eq!(view.quotas().unwrap().try_len().unwrap(), 1);
+    assert_eq!(view.quotas().unwrap().len(), 1);
     assert_eq!(view.total_allocated(), 1_000);
     assert_eq!(view.total_claimed(), 1_000);
 

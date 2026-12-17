@@ -853,7 +853,7 @@ fn ix_open_seat(
     // Authorize market binding and reject duplicate seat BEFORE any resize or rent CPI.
     pinocchio::read_unchecked::<Seats>(seats, program_id, |s| {
         require_belongs_to_market(s.market(), &market_addr)?;
-        if s.entries()?.try_contains_key(&trader_addr)? {
+        if s.entries()?.contains_key(&trader_addr)? {
             return Err(ProgramError::from(ClobError::SeatAlreadyExists).into());
         }
         Ok(())
@@ -1027,7 +1027,7 @@ fn read_opposite_best_price(
         opposite_side,
         |orders| {
             Ok(orders
-                .try_iter()
+                .iter()
                 .next_back()
                 .transpose()?
                 .map(|(k, _)| logic::decode_order_key(opposite_side, k).0))
@@ -1081,7 +1081,7 @@ fn match_opposite_book(
                 let mut rem = spec.base_lots;
                 let mut count = 0usize;
                 let mut full = 0usize;
-                for item in orders_ref.try_iter().rev() {
+                for item in orders_ref.iter().rev() {
                     if rem == 0 {
                         break;
                     }
@@ -1341,7 +1341,7 @@ fn ix_place_order(
     if summary.fill_count == 0 && post_lots == 0 {
         pinocchio::read_unchecked::<Seats>(seats, program_id, |s| {
             require_belongs_to_market(s.market(), &market_addr)?;
-            if s.entries()?.try_get(&trader_addr)?.is_none() {
+            if s.entries()?.get(&trader_addr)?.is_none() {
                 return Err(ProgramError::from(ClobError::SeatNotFound).into());
             }
             Ok(())
@@ -1432,7 +1432,7 @@ fn remove_single_order_from_book(
         Grow::None,
         |mut orders| {
             let slot = orders
-                .try_get(&order_key)?
+                .get(&order_key)?
                 .ok_or(ProgramError::from(ClobError::OrderNotFound))?;
             require_authority(slot.maker, expected_maker)?;
             if orders.remove(&order_key)?.is_none() {
@@ -1520,7 +1520,7 @@ fn batch_cancel_and_extend_book(
     read_book(book, market_addr, program_id, side, |orders_ref| {
         for (i, &key) in cancel_keys.iter().enumerate() {
             let slot = orders_ref
-                .try_get(&key)?
+                .get(&key)?
                 .ok_or(ProgramError::from(ClobError::OrderNotFound))?;
             require_authority(slot.maker, maker)?;
             let (price_ticks, _) = logic::decode_order_key(side, key);
@@ -2019,7 +2019,7 @@ fn ix_close_seat(
         require_belongs_to_market(s.market(), &market_addr)?;
         let cur = s
             .entries()
-            .try_get(&seat_owner)?
+            .get(&seat_owner)?
             .ok_or(ProgramError::from(ClobError::SeatNotFound))?;
         logic::check_seat_closeable(to_seat_state(cur)).map_err(map_logic_err)?;
         if s.entries().remove(&seat_owner)?.is_none() {

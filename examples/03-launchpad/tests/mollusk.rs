@@ -293,8 +293,7 @@ fn full_launchpad_lifecycle_presale_buy_metadata_and_graduation() {
             .unwrap()
             .presale_allowlist()
             .unwrap()
-            .try_len()
-            .unwrap(),
+            .len(),
         0
     );
 
@@ -431,16 +430,16 @@ fn full_launchpad_lifecycle_presale_buy_metadata_and_graduation() {
     let final_curve = res.get_account(&curve_key).unwrap().clone();
     let final_creator = res.get_account(&CREATOR).unwrap().clone();
     let view = Curve::read(&final_curve.data).unwrap();
-    assert_eq!(view.presale_allowlist().unwrap().try_len().unwrap(), 0);
+    assert_eq!(view.presale_allowlist().unwrap().len(), 0);
     assert_eq!(
         view.graduation_ts().unwrap().into_inner(),
         Some(1_800_000_000)
     );
     match view.graduation_target().unwrap() {
         GraduationTargetRef::CustomDex(dex) => {
-            assert_eq!(dex.try_label().unwrap(), "meteora-dlmm");
+            assert_eq!(dex.label().unwrap(), "meteora-dlmm");
             assert_eq!(
-                dex.try_pool().unwrap(),
+                dex.pool().unwrap(),
                 blubber::Address::new_from_array(POOL.to_bytes())
             );
         }

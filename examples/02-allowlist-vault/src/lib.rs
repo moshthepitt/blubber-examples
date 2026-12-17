@@ -295,7 +295,7 @@ fn ix_upsert_quota(
                 total_allocated: v.total_allocated(),
                 total_claimed: v.total_claimed(),
             };
-            let existing = v.quotas().try_get(&beneficiary)?.map(to_quota_state);
+            let existing = v.quotas().get(&beneficiary)?.map(to_quota_state);
             let (next_totals, next_quota) =
                 logic::plan_upsert_quota(totals, existing, max_amount, has_expiry, expires_at)
                     .map_err(map_accounting_err)?;
@@ -457,7 +457,7 @@ fn ix_revoke_quota(
         )?;
         let entry = v
             .quotas()
-            .try_get(&beneficiary)?
+            .get(&beneficiary)?
             .ok_or(ProgramError::from(VaultError::QuotaNotFound))?;
         let totals = VaultTotals {
             total_allocated: v.total_allocated(),
@@ -509,7 +509,7 @@ fn ix_purge_expired(
         };
         loop {
             let mut next_expired = None;
-            for item in v.quotas().as_ref()?.try_iter().rev() {
+            for item in v.quotas().as_ref()?.iter().rev() {
                 let (key, entry) = item?;
                 if entry.expires_at.into_inner().is_some_and(|ts| now > ts) {
                     next_expired = Some((key, entry));

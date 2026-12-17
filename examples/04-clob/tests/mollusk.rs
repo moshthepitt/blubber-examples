@@ -576,7 +576,7 @@ fn read_seat(seats_acct: &Account, trader: &Pubkey) -> SeatBalance {
     let view = Seats::read(&seats_acct.data).unwrap();
     view.entries()
         .unwrap()
-        .try_get(&to_blubber_addr(*trader))
+        .get(&to_blubber_addr(*trader))
         .unwrap()
         .expect("trader seat missing")
 }
@@ -603,9 +603,9 @@ fn assert_clob_conservation(
         taker_fee_bps: m.taker_fee_bps(),
     };
 
-    let bids_len = b.orders().unwrap().try_len().unwrap();
-    let asks_len = a.orders().unwrap().try_len().unwrap();
-    let seats_len = s.entries().unwrap().try_len().unwrap();
+    let bids_len = b.orders().unwrap().len();
+    let asks_len = a.orders().unwrap().len();
+    let seats_len = s.entries().unwrap().len();
 
     assert_eq!(m.active_bids() as usize, bids_len);
     assert_eq!(m.active_asks() as usize, asks_len);
@@ -616,7 +616,7 @@ fn assert_clob_conservation(
     let mut sum_base_locked: u128 = 0;
     let mut sum_quote_locked: u128 = 0;
     let mut sum_open_orders: u64 = 0;
-    for entry in s.entries().unwrap().try_iter() {
+    for entry in s.entries().unwrap().iter() {
         let (_, bal) = entry.unwrap();
         sum_base += u128::from(bal.base_free) + u128::from(bal.base_locked);
         sum_quote += u128::from(bal.quote_free) + u128::from(bal.quote_locked);
@@ -626,13 +626,13 @@ fn assert_clob_conservation(
     }
 
     let mut book_quote_locked: u128 = 0;
-    for entry in b.orders().unwrap().try_iter() {
+    for entry in b.orders().unwrap().iter() {
         let (k, slot) = entry.unwrap();
         let (price, _) = logic::decode_bid_key(k);
         book_quote_locked += u128::from(logic::quote_atoms(slot.base_lots, price, params).unwrap());
     }
     let mut book_base_locked: u128 = 0;
-    for entry in a.orders().unwrap().try_iter() {
+    for entry in a.orders().unwrap().iter() {
         let (_, slot) = entry.unwrap();
         book_base_locked +=
             u128::from(logic::base_atoms(slot.base_lots, params.base_lot_size).unwrap());
@@ -1291,11 +1291,11 @@ fn full_13_instruction_clob_sbf_lifecycle() {
         SelfTradeBehavior::CancelMaker,
     );
     let asks_view = AsksBook::read(&m.asks_acct.data).unwrap();
-    assert_eq!(asks_view.orders().unwrap().try_len().unwrap(), 1);
+    assert_eq!(asks_view.orders().unwrap().len(), 1);
     let (tail_ask_key, tail_ask_slot) = asks_view
         .orders()
         .unwrap()
-        .try_iter()
+        .iter()
         .next_back()
         .transpose()
         .unwrap()
@@ -1332,7 +1332,7 @@ fn full_13_instruction_clob_sbf_lifecycle() {
     let bid_keys: Vec<u128> = bids_view
         .orders()
         .unwrap()
-        .try_iter()
+        .iter()
         .map(|r| r.unwrap().0)
         .collect();
     assert_eq!(bid_keys.len(), 3);
@@ -1405,7 +1405,7 @@ fn full_13_instruction_clob_sbf_lifecycle() {
         .unwrap()
         .orders()
         .unwrap()
-        .try_iter()
+        .iter()
         .map(|r| r.unwrap().0)
         .collect();
     for chunk in all_bid_keys.chunks(16) {
@@ -1618,7 +1618,7 @@ fn full_13_instruction_clob_sbf_lifecycle() {
         .unwrap()
         .orders()
         .unwrap()
-        .try_iter()
+        .iter()
         .next()
         .unwrap()
         .unwrap()
@@ -1798,7 +1798,7 @@ fn adversarial_exploit_suite_rejects_every_attack_atomically() {
         .unwrap()
         .orders()
         .unwrap()
-        .try_iter()
+        .iter()
         .next()
         .unwrap()
         .unwrap()
@@ -1807,7 +1807,7 @@ fn adversarial_exploit_suite_rejects_every_attack_atomically() {
         .unwrap()
         .orders()
         .unwrap()
-        .try_iter()
+        .iter()
         .next()
         .unwrap()
         .unwrap()
@@ -3081,13 +3081,13 @@ fn limit_order_exhausting_max_fills_drops_remainder_without_crossing_book() {
 
     let bids_view = BidsBook::read(&m.bids_acct.data).unwrap();
     let asks_view = AsksBook::read(&m.asks_acct.data).unwrap();
-    assert_eq!(bids_view.orders().unwrap().try_len().unwrap(), 1);
-    assert_eq!(asks_view.orders().unwrap().try_len().unwrap(), 1);
+    assert_eq!(bids_view.orders().unwrap().len(), 1);
+    assert_eq!(asks_view.orders().unwrap().len(), 1);
 
     let (best_bid_key, _) = bids_view
         .orders()
         .unwrap()
-        .try_iter()
+        .iter()
         .next_back()
         .transpose()
         .unwrap()
@@ -3095,7 +3095,7 @@ fn limit_order_exhausting_max_fills_drops_remainder_without_crossing_book() {
     let (best_ask_key, _) = asks_view
         .orders()
         .unwrap()
-        .try_iter()
+        .iter()
         .next_back()
         .transpose()
         .unwrap()
@@ -3193,7 +3193,7 @@ fn max_open_orders_per_seat_rejects_129th_order() {
         .unwrap()
         .orders()
         .unwrap()
-        .try_iter()
+        .iter()
         .next_back()
         .transpose()
         .unwrap()
@@ -3237,7 +3237,7 @@ fn cancel_only_batch_update_succeeds_at_zero_spare_bytes_without_rent() {
         .unwrap()
         .orders()
         .unwrap()
-        .try_iter()
+        .iter()
         .next_back()
         .transpose()
         .unwrap()
@@ -3279,8 +3279,7 @@ fn cancel_only_batch_update_succeeds_at_zero_spare_bytes_without_rent() {
             .unwrap()
             .orders()
             .unwrap()
-            .try_len()
-            .unwrap(),
+            .len(),
         0
     );
     m.assert_invariants();
@@ -4710,7 +4709,7 @@ fn paused_cancel_only_batch_update_and_net_zero_batch_at_zero_spare() {
         .unwrap()
         .orders()
         .unwrap()
-        .try_iter()
+        .iter()
         .map(|r| r.unwrap().0)
         .collect();
     assert_eq!(bid_keys.len(), 2);
@@ -4752,7 +4751,7 @@ fn paused_cancel_only_batch_update_and_net_zero_batch_at_zero_spare() {
         .unwrap()
         .orders()
         .unwrap()
-        .try_iter()
+        .iter()
         .map(|r| r.unwrap().0)
         .collect();
     assert_eq!(new_bid_keys.len(), 2);
@@ -4823,7 +4822,7 @@ fn create_market_clean_recreation_after_close_market() {
         .unwrap()
         .orders()
         .unwrap()
-        .try_iter()
+        .iter()
         .next_back()
         .transpose()
         .unwrap()
@@ -5474,7 +5473,7 @@ fn sbf_v3_clob_cu_benchmarks() {
                 &[Check::success()],
             );
             let after_asks = AsksBook::read(&res.get_account(&fx.asks).unwrap().data).unwrap();
-            assert_eq!(after_asks.orders().unwrap().try_len().unwrap(), n - 10);
+            assert_eq!(after_asks.orders().unwrap().len(), n - 10);
             results[8][col] = res.compute_units_consumed;
         }
 

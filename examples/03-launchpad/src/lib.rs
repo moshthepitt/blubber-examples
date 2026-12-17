@@ -313,11 +313,7 @@ fn ix_set_presale_cap(
     if max_sol == 0 {
         let removed =
             pinocchio::edit_unchecked_with::<Curve, _>(curve, program_id, Grow::None, |c| {
-                let existed = c.presale_allowlist().contains_key(&buyer)?;
-                if existed {
-                    let _ = c.presale_allowlist().remove(&buyer)?;
-                }
-                Ok(existed)
+                Ok(c.presale_allowlist().remove(&buyer)?.is_some())
             })?;
         if removed {
             let refund = (payer.lamports() > 0).then_some(&mut *payer);

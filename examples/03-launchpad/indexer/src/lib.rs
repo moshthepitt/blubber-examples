@@ -58,12 +58,12 @@ fn check_account_metadata(
 
 fn snapshot_curve_prefix(prefix: &CurveRef<'_>) -> Result<CurveReserveSnapshot, blubber::Error> {
     Ok(CurveReserveSnapshot {
-        complete: prefix.try_complete()?,
-        virtual_sol_reserves: prefix.try_virtual_sol_reserves()?,
-        virtual_token_reserves: prefix.try_virtual_token_reserves()?,
-        real_sol_reserves: prefix.try_real_sol_reserves()?,
-        real_token_reserves: prefix.try_real_token_reserves()?,
-        total_fee_bps: prefix.try_total_fee_bps()?,
+        complete: prefix.complete()?,
+        virtual_sol_reserves: prefix.virtual_sol_reserves()?,
+        virtual_token_reserves: prefix.virtual_token_reserves()?,
+        real_sol_reserves: prefix.real_sol_reserves()?,
+        real_token_reserves: prefix.real_token_reserves()?,
+        total_fee_bps: prefix.total_fee_bps()?,
     })
 }
 
@@ -155,7 +155,7 @@ pub fn decode_launchpad_account(data: &[u8]) -> Result<Option<IndexedAccount>, b
         let graduation_label = match c.graduation_target()? {
             GraduationTargetRef::Pending => "pending".to_owned(),
             GraduationTargetRef::Raydium { .. } => "raydium".to_owned(),
-            GraduationTargetRef::CustomDex(dex) => dex.try_label()?.to_owned(),
+            GraduationTargetRef::CustomDex(dex) => dex.label()?.to_owned(),
         };
         return Ok(Some(IndexedAccount::Curve {
             symbol: c.symbol()?.to_owned(),
@@ -165,8 +165,8 @@ pub fn decode_launchpad_account(data: &[u8]) -> Result<Option<IndexedAccount>, b
             virtual_sol_reserves: c.virtual_sol_reserves(),
             virtual_token_reserves: c.virtual_token_reserves(),
             real_sol_reserves: c.real_sol_reserves(),
-            tag_count: u32::try_from(c.tags()?.try_len()?).unwrap_or(u32::MAX),
-            fee_split_count: u32::try_from(c.fee_splits()?.try_len()?).unwrap_or(u32::MAX),
+            tag_count: u32::try_from(c.tags()?.len()).unwrap_or(u32::MAX),
+            fee_split_count: u32::try_from(c.fee_splits()?.len()).unwrap_or(u32::MAX),
             graduation_label,
         }));
     }

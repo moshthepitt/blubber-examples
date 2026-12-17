@@ -1,12 +1,12 @@
 # 04-clob
 
-Crankless central limit order book built with Pinocchio and Blubber v0.4.1 on `@solana/kit`.
+Crankless central limit order book built with Pinocchio and Blubber v0.5.0 on `@solana/kit`.
 
 The program forbids `unsafe` (`#![forbid(unsafe_code)]`), runs without a heap allocator (`no_allocator!()`), settles maker fills inline with no crank or event queue, and verifies its matching, fee, key-ordering and custody logic directly in Rust with Verus (`--no-cheating`).
 
 ## Four-PDA layout
 
-Every mutable collection sits as the sole variable-width field of its own static PDA. That layout triggers Blubber v0.4.1's `Offset::Tail` fast paths (`pop_last_n`, `extend_sorted`, `remove_sorted`, and in-place `FixedMapMut` edits through `get_mut` and `get_two_mut`). Each book and seat PDA also starts with pre-reserved spare capacity (`BOOK_SPARE_BYTES = 2,048`, `SEAT_SPARE_BYTES = 1,024`) to cut down byte movement and realloc churn.
+Every mutable collection sits as the sole variable-width field of its own static PDA. That layout triggers Blubber v0.5.0's `Offset::Tail` fast paths (`pop_last_n`, `extend_sorted`, `remove_sorted`, and in-place `SliceFixedMapMut` edits through `get_mut` and `get_many_mut`). Each book and seat PDA also starts with pre-reserved spare capacity (`BOOK_SPARE_BYTES = 2,048`, `SEAT_SPARE_BYTES = 1,024`) to cut down byte movement and realloc churn.
 
 ```text
                  +-------------------------------------------------------------------+
@@ -31,7 +31,7 @@ Every mutable collection sits as the sole variable-width field of its own static
 
 ### Price-time key encoding
 
-Blubber maps store entries in ascending key order, so placing the best price and earliest sequence at the tail turns top-of-book sweeps into O(1) tail pops (`pop_last_n`) and O(1) BBO reads (`.last()` in TypeScript and `try_last_key_value()` in Rust):
+Blubber maps store entries in ascending key order, so placing the best price and earliest sequence at the tail turns top-of-book sweeps into O(1) tail pops (`pop_last_n`) and O(1) BBO reads (`.last()` in TypeScript and `last_key_value()` in Rust):
 
 - **Bid key (`BidsBook`)** - `((price_ticks as u128) << 64) | ((u64::MAX - seq) as u128)`
   - Higher `price_ticks` and smaller `seq` produce a larger `u128` key at the tail.
@@ -127,7 +127,7 @@ Measured against the compiled `blubber_example_clob.so` (`v3` target, 0 stack-fr
 
 Rent figures in the table use Solana's standard formula `((bytes + 128) * 6,960) / 1e9` SOL per account and include two 165-byte SPL Token vaults.
 
-| Dimension | `04-clob` (Blubber v0.4.1) | Phoenix v1 (`sokoban`) | Manifest (`hypertree`) |
+| Dimension | `04-clob` (Blubber v0.5.0) | Phoenix v1 (`sokoban`) | Manifest (`hypertree`) |
 | --- | --- | --- | --- |
 | Core data structure | Three flat sorted `blubber::Map` arrays across separate PDAs (`BidsBook`, `AsksBook`, `Seats`), best price at tail | Three fixed-capacity array-backed red-black trees inside one market account | Three interleaved red-black trees and a free list sharing 80-byte blocks inside one dynamic market account |
 | Bytes per resting order | 64 B (16 B key + 48 B `OrderSlot`) | 64 B (16 B tree registers + 16 B key + 32 B order) | 80 B (16 B `RBNode` + 64 B `RestingOrder`) |

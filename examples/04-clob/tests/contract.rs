@@ -105,19 +105,19 @@ fn host_slice_store_roundtrip_all_four_accounts_and_fixed_prefix() {
     let prefix =
         MarketHeader::load_fixed_prefix(&header_buf[..MarketHeader::FIXED_PREFIX_LEN as usize])
             .unwrap();
-    assert_eq!(prefix.try_authority().unwrap(), authority);
-    assert_eq!(prefix.try_base_mint().unwrap(), base_mint);
-    assert_eq!(prefix.try_quote_mint().unwrap(), quote_mint);
-    assert!(prefix.try_paused().unwrap());
-    assert!(!prefix.try_closing().unwrap());
-    assert_eq!(prefix.try_taker_fee_bps().unwrap(), 25);
-    assert_eq!(prefix.try_next_seq().unwrap(), 99);
-    assert_eq!(prefix.try_collected_quote_fees().unwrap(), 1_234);
-    assert_eq!(prefix.try_total_base_locked().unwrap(), 50_000);
-    assert_eq!(prefix.try_total_quote_locked().unwrap(), 900_000);
-    assert_eq!(prefix.try_active_bids().unwrap(), 1);
-    assert_eq!(prefix.try_active_asks().unwrap(), 1);
-    assert_eq!(prefix.try_active_seats().unwrap(), 2);
+    assert_eq!(prefix.authority().unwrap(), authority);
+    assert_eq!(prefix.base_mint().unwrap(), base_mint);
+    assert_eq!(prefix.quote_mint().unwrap(), quote_mint);
+    assert!(prefix.paused().unwrap());
+    assert!(!prefix.closing().unwrap());
+    assert_eq!(prefix.taker_fee_bps().unwrap(), 25);
+    assert_eq!(prefix.next_seq().unwrap(), 99);
+    assert_eq!(prefix.collected_quote_fees().unwrap(), 1_234);
+    assert_eq!(prefix.total_base_locked().unwrap(), 50_000);
+    assert_eq!(prefix.total_quote_locked().unwrap(), 900_000);
+    assert_eq!(prefix.active_bids().unwrap(), 1);
+    assert_eq!(prefix.active_asks().unwrap(), 1);
+    assert_eq!(prefix.active_seats().unwrap(), 2);
 
     // 2. BidsBook roundtrip.
     let mut bids_buf = vec![0u8; 1024];
@@ -145,7 +145,7 @@ fn host_slice_store_roundtrip_all_four_accounts_and_fixed_prefix() {
     assert_eq!(bids_view.market(), market);
     assert_eq!(bids_view.bump(), 254);
     assert_eq!(
-        bids_view.orders().unwrap().try_get(&bid_key).unwrap(),
+        bids_view.orders().unwrap().get(&bid_key).unwrap(),
         Some(bid_slot)
     );
 
@@ -175,7 +175,7 @@ fn host_slice_store_roundtrip_all_four_accounts_and_fixed_prefix() {
     assert_eq!(asks_view.market(), market);
     assert_eq!(asks_view.bump(), 253);
     assert_eq!(
-        asks_view.orders().unwrap().try_get(&ask_key).unwrap(),
+        asks_view.orders().unwrap().get(&ask_key).unwrap(),
         Some(ask_slot)
     );
 
@@ -213,13 +213,13 @@ fn host_slice_store_roundtrip_all_four_accounts_and_fixed_prefix() {
     let seats_view = Seats::read(&seats_buf[..seats_len]).unwrap();
     assert_eq!(seats_view.market(), market);
     assert_eq!(seats_view.bump(), 252);
-    assert_eq!(seats_view.entries().unwrap().try_len().unwrap(), 2);
+    assert_eq!(seats_view.entries().unwrap().len(), 2);
     assert_eq!(
-        seats_view.entries().unwrap().try_get(&alice).unwrap(),
+        seats_view.entries().unwrap().get(&alice).unwrap(),
         Some(alice_bal)
     );
     assert_eq!(
-        seats_view.entries().unwrap().try_get(&bob).unwrap(),
+        seats_view.entries().unwrap().get(&bob).unwrap(),
         Some(bob_bal)
     );
 }
