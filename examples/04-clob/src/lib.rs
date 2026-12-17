@@ -1508,8 +1508,9 @@ fn batch_cancel_and_extend_book(
 ) -> ProgramResult {
     // Net-zero and net-shrinking batches never grow storage and pay zero rent top-up.
     let net_new = new_entries.len().saturating_sub(cancel_keys.len());
-    if net_new > 0 && !cancel_keys.is_empty() {
-        // Verify book market binding, cancel keys, and maker authority BEFORE any resize or rent CPI.
+    if net_new > 0 {
+        // Verify book market binding (and cancel keys + maker authority when cancelling)
+        // BEFORE any resize or rent CPI so rejected calls never transfer lamports or realloc.
         read_book(book, market_addr, program_id, side, |orders_ref| {
             for (i, &key) in cancel_keys.iter().enumerate() {
                 let slot = orders_ref

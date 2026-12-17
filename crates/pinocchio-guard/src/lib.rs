@@ -206,7 +206,6 @@ pub fn take_str(input: &[u8], max_bytes: usize) -> Result<(&str, &[u8]), Program
     Ok((s, tail))
 }
 
-/// Check an SPL Token account's program owner, initialisation state, mint,
 /// Trims a Blubber account to its active `used_len`, refunding freed rent to
 /// `recipient` only when `recipient` already holds at least the 0-byte rent-exempt
 /// minimum (so a 0-lamport or dust-funded recipient cannot trigger runtime

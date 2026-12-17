@@ -78,7 +78,7 @@ Blubber maps store entries in ascending key order, so placing the best price and
 
 ### Custom error codes (`ClobError`)
 
-Disjoint from Blubber's `0xB101..=0xB121`:
+Disjoint from Blubber's `0xB101..=0xB122`:
 
 - `0x4001` `Paused`, `0x4002` `SameMint`, `0x4003` `InvalidFeeBps`, `0x4004` `ZeroAmount`, `0x4005` `ZeroPrice`, `0x4006` `InsufficientFunds`
 - `0x4007` `SeatAlreadyExists`, `0x4008` `SeatNotFound`, `0x4009` `OrderNotFound`, `0x400A` `PostOnlyWouldCross`, `0x400B` `FokUnfilled`, `0x400C` `SelfTradeAborted`
