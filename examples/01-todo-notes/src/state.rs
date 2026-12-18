@@ -1,11 +1,12 @@
 //! Account and nested schemas for the on-chain task board.
 //!
-//! `blubber-codegen` reads this file directly to generate `ts/schema.ts`.
+//! `xtask` exports compiled `META` via `blubber::meta::export_schema_json`
+//! and passes that JSON to `blubber-codegen` to generate `ts/schema.ts`.
 
 use blubber::{Address, FixedOption, List, Str};
 
-/// Fixed-size status enum. Every variant uses the same byte width, with unused
-/// padding bytes kept zeroed.
+/// Fixed-size status enum (`#[blubber(padded)]`). Variants have unequal payload widths,
+/// so every encoded slot is zero-padded to the widest variant's byte width.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, blubber::Fixed)]
 #[repr(u8)]
 #[blubber(padded)]

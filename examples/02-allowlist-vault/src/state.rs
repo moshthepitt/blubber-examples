@@ -1,6 +1,7 @@
 //! Account and fixed-size value schemas for the SPL Token allowlist vault.
 //!
-//! `blubber-codegen` reads this file directly to generate `ts/schema.ts`.
+//! `xtask` exports compiled `META` via `blubber::meta::export_schema_json`
+//! and passes that JSON to `blubber-codegen` to generate `ts/schema.ts`.
 
 use blubber::{Address, FixedOption, Map};
 
