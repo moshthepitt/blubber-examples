@@ -1,8 +1,8 @@
-//! Crankless, formally verified Central Limit Order Book (CLOB) built with
-//! Pinocchio and Blubber v0.5.
+//! Central Limit Order Book (CLOB) built with Pinocchio and Blubber v0.5
+//! that settles maker fills inline with no separate crank.
 //!
-//! Architecture (Pure Option A - four static PDAs, zero pointers, zero heap,
-//! `#![forbid(unsafe_code)]`):
+//! Architecture: four static PDAs with no heap allocator and
+//! `#![forbid(unsafe_code)]`:
 //! - [`MarketHeader`]: config, canonical SPL Token vaults, monotonic sequence,
 //!   conservation totals and trailing market label (`load_fixed_prefix` ready).
 //! - [`BidsBook`]: sole-variable-field `Map<u128, OrderSlot>` with best bid at

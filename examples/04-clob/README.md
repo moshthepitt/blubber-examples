@@ -46,7 +46,7 @@ Blubber maps store entries in ascending key order, so placing the best price and
 | --- | --- | --- |
 | Compute order key after `PlaceOrder` or `BatchUpdate` | Assuming `next_seq` starts at `0` or advances on immediate-or-cancel (IOC) or filled orders | `next_seq` is initialised to `1` in `CreateMarket` and only increments when a resting order is posted (`post_lots > 0`). |
 | Place a crossing `Limit` order across more than `max_fills` resting orders | Expecting the unfilled remainder to rest across unconsumed opposite orders | When a `Limit` order hits `max_fills` while resting opposite liquidity still crosses, the remainder is dropped instead of posted so the book can never become crossed. |
-| Post dust or extreme-notional orders | Submitting tiny bids consumed by fees or asks whose quote notional plus fee overflows `u64` | `plan_lock_order` rejects asks where `quote_atoms + taker_fee` overflows `u64` and rejects bids whose quote notional is fully consumed by `taker_fee`. |
+| Post dust or extreme-notional orders | Submitting tiny bids consumed by fees or asks whose quote notional plus fee overflows `u64` | `plan_lock_order` rejects asks where `quote_atoms + taker_fee` overflows `u64` and rejects bids whose single-lot quote notional would be fully consumed by `taker_fee` (`q1 <= fee1`). |
 | Post many resting orders from one seat | Exceeding the per-seat open-order cap | Each seat is capped at `MAX_OPEN_ORDERS_PER_SEAT = 128` simultaneous resting orders; exceeding it fails with `MaxOpenOrdersExceeded` (`0x4013`). |
 | Cancel multiple orders in `BatchUpdate` | Passing `cancelKeys` unsorted or with duplicates | `cancelKeys` must be strictly ascending `u128` keys (at most `MAX_BATCH_OPS = 16`); unsorted keys fail with `InvalidBatch` (`0x4010`). |
 | Requote near the spread with `BatchUpdate` | Expecting `BatchUpdate` to cross and fill resting orders | `BatchUpdate` is `PostOnly` (maker-only); any posted price crossing the opposite BBO aborts with `PostOnlyWouldCross` (`0x400A`). A net-zero or net-shrinking batch (`post_len <= cancel_len`) uses `Grow::None` with zero requested growth. |
@@ -123,7 +123,7 @@ Measured against the compiled `blubber_example_clob.so` (`v3` target, 0 stack-fr
 
 ## How 04-clob compares to Phoenix and Manifest
 
-`04-clob` is a reference example built on a general-purpose storage crate. [Phoenix](https://github.com/Ellipsis-Labs/phoenix-v1) (commit `6ae54af`, pinning `lib-sokoban` `0.3.0`; [`sokoban`](https://github.com/Ellipsis-Labs/sokoban) inspected at `f8ecce2`, `0.3.3`) and [Manifest](https://github.com/CKS-Systems/manifest) (commit `5f4272e`) are audited mainnet venues with bespoke red-black trees.
+`04-clob` is a reference example built on a general-purpose storage crate. [Phoenix](https://github.com/Ellipsis-Labs/phoenix-v1) (commit `6ae54af`, pinning `lib-sokoban` `0.3.0`; [`sokoban`](https://github.com/Ellipsis-Labs/sokoban) inspected at `f8ecce2`, `0.3.3`) and [Manifest](https://github.com/CKS-Systems/manifest) (commit `5f4272e`) are audited mainnet venues with custom red-black trees.
 
 Rent figures in the table use Solana's standard formula `((bytes + 128) * 6,960) / 1e9` SOL per account and include two 165-byte SPL Token vaults.
 

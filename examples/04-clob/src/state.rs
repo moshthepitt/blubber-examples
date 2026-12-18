@@ -1,6 +1,6 @@
 //! On-chain account schemas for `04-clob`.
 //!
-//! Architecture: Pure Option A on Blubber v0.5.0 - four static PDAs:
+//! Architecture: four static PDAs on Blubber v0.5.0:
 //! - [`MarketHeader`]: market config, vault addresses, sequence counter, totals and label.
 //! - [`BidsBook`]: sole-variable-field `Map<u128, OrderSlot>` with best bid at the tail.
 //! - [`AsksBook`]: sole-variable-field `Map<u128, OrderSlot>` with best ask at the tail.
@@ -8,8 +8,8 @@
 //!   [`blubber::session::SliceFixedMapMut`].
 //!
 //! Keeping each collection as the sole variable field of its account lets
-//! Blubber v0.5.0's Verus-verified splice kernel and `pop_last_n` tail-pop run
-//! with zero pointers, zero heap allocator, and zero unsafe code.
+//! Blubber v0.5.0's Verus-verified byte splicer and `pop_last_n` tail-pop run
+//! without heap allocation or `unsafe`.
 
 use blubber::{Address, Map, Str};
 
