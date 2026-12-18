@@ -1,6 +1,6 @@
 //! Account schemas for the bonding-curve token launchpad.
 //!
-//! Defining two `#[blubber::schema(account)]` structs in this file causes
+//! Defining two `#[blubber::account]` structs in this file causes
 //! `blubber-codegen --kit` to emit `AccountsRegistry = b.registry([GlobalConfig, Curve])`.
 //!
 //! All trading reserves sit in the fixed part of `Curve` before the first
