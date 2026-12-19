@@ -26,8 +26,6 @@ The flagship example (`04-clob`) is a central limit order book that settles make
 
 ## Run the checks
 
-This workspace points `Cargo.toml` and `examples/*/ts/package.json` at a sibling `../blubber` checkout for local development (run `npm --prefix ../blubber/clients/typescript ci --ignore-scripts && npm --prefix ../blubber/clients/typescript run build` first so `dist/` exists). Standalone forks outside this workspace can depend on `0.5.0` from crates.io and npm.
-
 Everything is green when every command below exits 0 with zero clippy warnings, zero SBF stack warnings (`<= 3,840 B` on v0 and v3), zero Verus errors, and all 14 TypeScript tests passing (6 off-chain codec tests plus 8 live LiteSVM tests):
 
 ```bash

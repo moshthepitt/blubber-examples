@@ -6,7 +6,7 @@ license.workspace = true
 publish = false
 
 [dependencies]
-blubber = { path = "../../blubber/crates/blubber", default-features = false, features = ["alloc", "derive"] }
+blubber = { version = "0.5.0", default-features = false, features = ["alloc", "derive"] }
 blubber-codegen.workspace = true
 blubber-example-todo-notes = { path = "../examples/01-todo-notes" }
 blubber-example-allowlist-vault = { path = "../examples/02-allowlist-vault" }
