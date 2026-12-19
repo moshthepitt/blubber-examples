@@ -1,7 +1,8 @@
 //! Codegen helper (`cargo run -p xtask -- codegen [--check]`).
 //!
-//! Calls the `blubber-codegen` library pinned in `Cargo.lock` so local runs
-//! and CI always produce identical TypeScript files.
+//! Exports compiler-resolved `AccountMeta` schemas directly from the compiled
+//! Rust example crates via `blubber::meta::export_schema_json` and renders
+//! TypeScript (`blubber-client` + `@solana/kit`) modules via `blubber-codegen`.
 
 #![forbid(unsafe_code)]
 
@@ -10,26 +11,37 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use blubber_codegen::{emit_typescript, parse_paths, TsEmitOptions};
+use blubber::meta::{export_schema_json, AccountMeta};
+use blubber_codegen::{emit_typescript, load_schema_json, TsEmitOptions};
 
-const EXAMPLES: &[(&str, &str)] = &[
-    (
-        "examples/01-todo-notes/src/state.rs",
-        "examples/01-todo-notes/ts/schema.ts",
-    ),
-    (
-        "examples/02-allowlist-vault/src/state.rs",
-        "examples/02-allowlist-vault/ts/schema.ts",
-    ),
-    (
-        "examples/03-launchpad/src/state.rs",
-        "examples/03-launchpad/ts/schema.ts",
-    ),
-    (
-        "examples/04-clob/src/state.rs",
-        "examples/04-clob/ts/schema.ts",
-    ),
-];
+fn examples() -> Vec<(&'static str, Vec<AccountMeta>)> {
+    vec![
+        (
+            "examples/01-todo-notes/ts/schema.ts",
+            vec![blubber_example_todo_notes::Board::META],
+        ),
+        (
+            "examples/02-allowlist-vault/ts/schema.ts",
+            vec![blubber_example_allowlist_vault::VaultConfig::META],
+        ),
+        (
+            "examples/03-launchpad/ts/schema.ts",
+            vec![
+                blubber_example_launchpad::GlobalConfig::META,
+                blubber_example_launchpad::Curve::META,
+            ],
+        ),
+        (
+            "examples/04-clob/ts/schema.ts",
+            vec![
+                blubber_example_clob::MarketHeader::META,
+                blubber_example_clob::BidsBook::META,
+                blubber_example_clob::AsksBook::META,
+                blubber_example_clob::Seats::META,
+            ],
+        ),
+    ]
+}
 
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -41,13 +53,11 @@ fn repo_root() -> PathBuf {
 fn run_codegen(check: bool) -> Result<(), String> {
     let root = repo_root();
     let mut generated = 0usize;
-    for &(src_rel, dst_rel) in EXAMPLES {
-        let src = root.join(src_rel);
-        if !src.is_file() {
-            return Err(format!("missing schema source `{}`", src.display()));
-        }
-        let doc = parse_paths(std::slice::from_ref(&src))
-            .map_err(|e| format!("codegen parse failed for `{src_rel}`: {e}"))?;
+    for (dst_rel, accounts) in examples() {
+        let json = export_schema_json(&accounts)
+            .map_err(|e| format!("schema export failed for `{dst_rel}`: {e}"))?;
+        let doc = load_schema_json(&json)
+            .map_err(|e| format!("codegen load failed for `{dst_rel}`: {e}"))?;
         let ts = emit_typescript(
             &doc,
             &TsEmitOptions {

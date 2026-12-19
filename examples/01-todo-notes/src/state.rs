@@ -1,11 +1,12 @@
 //! Account and nested schemas for the on-chain task board.
 //!
-//! `blubber-codegen` reads this file directly to generate `ts/schema.ts`.
+//! `xtask` exports compiled `META` via `blubber::meta::export_schema_json`
+//! and passes that JSON to `blubber-codegen` to generate `ts/schema.ts`.
 
 use blubber::{Address, FixedOption, List, Str};
 
-/// Fixed-size status enum. Every variant uses the same byte width, with unused
-/// padding bytes kept zeroed.
+/// Fixed-size status enum (`#[blubber(padded)]`). Variants have unequal payload widths,
+/// so every encoded slot is zero-padded to the widest variant's byte width.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, blubber::Fixed)]
 #[repr(u8)]
 #[blubber(padded)]
@@ -22,7 +23,7 @@ pub enum TaskStatus {
 }
 
 /// One task stored inside `Board.tasks`.
-#[blubber::schema]
+#[blubber::record]
 pub struct Task {
     /// Task number assigned sequentially per board.
     pub id: u32,
@@ -37,7 +38,7 @@ pub struct Task {
 }
 
 /// Per-owner task board PDA (`seeds = [b"board", owner]`).
-#[blubber::schema(account)]
+#[blubber::account]
 pub struct Board {
     /// Signer allowed to edit and close this board.
     pub owner: Address,

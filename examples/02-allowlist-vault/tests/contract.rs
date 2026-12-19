@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 
-use blubber::{Address, FixedOption, SliceStore};
+use blubber::{Address, FixedOption};
 use blubber_example_allowlist_vault::logic::{self, QuotaState, VaultTotals};
 use blubber_example_allowlist_vault::{QuotaEntry, VaultConfig, VaultConfigInit};
 use proptest::prelude::*;
@@ -12,8 +12,15 @@ use proptest::prelude::*;
 #[test]
 fn generated_ts_matches_rustc_contract() {
     let ts = include_str!("../ts/schema.ts");
-    blubber_codegen::assert_ts_contract::<VaultConfig>(ts)
-        .expect("VaultConfig TS contract drifted from rustc");
+    let json = blubber::meta::export_schema_json(&[VaultConfig::META]).expect("export schema IR");
+    let doc = blubber_codegen::load_schema_json(&json).expect("load schema IR");
+    let expected = blubber_codegen::emit_typescript(
+        &doc,
+        &blubber_codegen::TsEmitOptions {
+            emit_kit_helpers: true,
+        },
+    );
+    assert_eq!(ts, expected, "VaultConfig TS contract drifted from rustc");
 }
 
 #[test]
@@ -22,10 +29,9 @@ fn host_slice_store_quota_map_roundtrip() {
     let mint = Address::new_from_array([2; 32]);
     let alice = Address::new_from_array([3; 32]);
     let mut backing = vec![0u8; 4096];
-    let mut store = SliceStore::new(&mut backing);
 
-    let mut vault = VaultConfig::initialize(
-        &mut store,
+    VaultConfig::init(
+        &mut backing,
         VaultConfigInit {
             authority: auth,
             mint,
@@ -39,21 +45,21 @@ fn host_slice_store_quota_map_roundtrip() {
         },
     )
     .unwrap();
-    vault
-        .quotas_mut()
-        .insert(
+    VaultConfig::edit(&mut backing, |vault| {
+        vault.quotas().insert(
             alice,
             QuotaEntry {
                 max_amount: 1_000,
                 claimed: 0,
                 expires_at: FixedOption::some(2_000_000_000),
             },
-        )
-        .unwrap();
-    vault.commit().unwrap();
+        )?;
+        Ok(())
+    })
+    .unwrap();
 
-    let view = VaultConfig::load(&backing).unwrap();
-    let entry = view.quotas().try_get(&alice).unwrap().unwrap();
+    let view = VaultConfig::read(&backing).unwrap();
+    let entry = view.quotas().unwrap().get(&alice).unwrap().unwrap();
     assert_eq!(entry.max_amount, 1_000);
     assert_eq!(entry.expires_at.into_inner(), Some(2_000_000_000));
 }

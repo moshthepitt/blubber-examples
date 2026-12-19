@@ -350,9 +350,9 @@ dependencies = [
 
 [[package]]
 name = "blubber"
-version = "0.4.1"
+version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "afb0d69e13e85c006f1245208fb9480df586d301536286f8f3ce03d7992c5444"
+checksum = "fe0a19d1023f14a27a22f23ca067a0151b8d24ce72ea06d450d0236b889e8dee"
 dependencies = [
  "blubber-core",
  "blubber-derive",
@@ -365,21 +365,20 @@ dependencies = [
 
 [[package]]
 name = "blubber-codegen"
-version = "0.4.1"
+version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9456f751aab3252e2ef358c3a1aacd1250e1e8c07b6997e53f5fb55351f44579"
+checksum = "934c91504149390b77c97594deaa5a6ed5dc42622942a9dcc6c9684544ce36a2"
 dependencies = [
  "blubber",
  "serde",
  "serde_json",
- "syn 2.0.119",
 ]
 
 [[package]]
 name = "blubber-core"
-version = "0.4.1"
+version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "97953a9f92e29cdbf3ce4d54929b3a7dbb15617d7fc101216fb5202544e74059"
+checksum = "574953c5f2e4fee6b0b73ac4e9697855ee9cec8dbc73fe9b88d3d665ac616775"
 dependencies = [
  "solana-program-error",
  "vstd",
@@ -387,9 +386,9 @@ dependencies = [
 
 [[package]]
 name = "blubber-derive"
-version = "0.4.1"
+version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3594ece18e047a9c4a7fe2f56255551923dcd2553c47c2672b67c6c1a286c3f7"
+checksum = "806d9732d102f0d25e6b38903c2d33a53e438b7b0770fea59be3b68dd7cebc74"
 dependencies = [
  "proc-macro-crate",
  "proc-macro2",
@@ -3905,7 +3904,12 @@ dependencies = [
 name = "xtask"
 version = "0.1.0"
 dependencies = [
+ "blubber",
  "blubber-codegen",
+ "blubber-example-allowlist-vault",
+ "blubber-example-clob",
+ "blubber-example-launchpad",
+ "blubber-example-todo-notes",
 ]
 
 [[package]]

@@ -1,35 +1,37 @@
 # blubber-examples
 
-> Solana program examples built with Pinocchio (`0.12`), `blubber` (`0.4.1`), `blubber-codegen` (`0.4.1`) and `blubber-client` (`0.4.1`) on `@solana/kit`.
+> Solana program examples built with Pinocchio (`0.12`), `blubber` (`0.5.0`), `blubber-codegen` (`0.5.0`) and `blubber-client` (`0.5.0`) on `@solana/kit`.
 
 ## Repo map
 
-- `README.md`: example overview and commands to run every check.
-- `SECURITY.md`: split between Blubber's checks, `pinocchio-guard`, Mollusk exploit tests, and Verus.
-- `crates/pinocchio-guard/src/lib.rs`: `#![no_std]` `#![forbid(unsafe_code)]` checks for signers, authorities, PDAs, duplicate accounts, CPI targets, SPL Token accounts, and exact payload parsing.
-- `crates/test-support/src/lib.rs`: host-only Mollusk test helpers.
-- `xtask/src/main.rs`: generates and checks `ts/schema.ts` via `cargo run -p xtask -- codegen [--check]`.
-- `scripts/sbf-stack-check.sh`: compiles all four programs for SBF (`v3` or `v0`) with `-Zemit-stack-sizes`, fails on any 4,096-byte LLVM stack diagnostic, and enforces a 3,840-byte max stack frame from `.stack_sizes`.
+- `README.md` - example overview and commands to run every check.
+- `SECURITY.md` - split between Blubber's checks, `pinocchio-guard`, Mollusk exploit tests and Verus.
+- `crates/pinocchio-guard/src/lib.rs` - `#![no_std]` `#![forbid(unsafe_code)]` checks for signers, authorities, PDAs, duplicate accounts, CPI targets, SPL Token accounts and exact payload parsing.
+- `crates/test-support/src/lib.rs` - host-only Mollusk test helpers.
+- `xtask/src/main.rs` - generates and checks `ts/schema.ts` via `cargo run -p xtask -- codegen [--check]`.
+- `scripts/sbf-stack-check.sh` - compiles all four programs for SBF (`v3` or `v0`) with `-Zemit-stack-sizes`, fails on any 4,096-byte LLVM stack diagnostic, and enforces a 3,840-byte max stack frame from `.stack_sizes`.
 
 ## Examples
 
-- `examples/01-todo-notes`: per-owner task board (`Board`, `Task`, padded `TaskStatus`, `List<Task>`, `Str`, `Option<Str>`, `FixedOption<i64>`, `try_retain`, `shrink_to_fit` + `with_refund`, `with_close`, `where:` RPC filters).
-- `examples/02-allowlist-vault`: SPL Token quota vault (`VaultConfig`, `Map<Address, QuotaEntry>`, `CreateOptions::with_reserve`, `PdaPayer`, `Headroom::EnsureSpare`, `CreateIdempotent`, SPL Token CPI, Verus-verified `src/logic.rs`).
-- `examples/03-launchpad`: bonding-curve launchpad (`GlobalConfig` + `Curve`, `dataSlice` prefix streaming via `load_fixed_prefix`, `FixedMapMut` presale caps, `List<Str>`, `List<FeeShare>`, `Map<Address, u64>`, variable `GraduationTarget` enum, `AccountsRegistry`, and Rust indexer in `examples/03-launchpad/indexer`).
-- `examples/04-clob`: crankless central limit order book (read `examples/04-clob/README.md` for the four-PDA layout, price-time key encoding, batch, pause, dust and wind-down traps, wire-view safety, CU benchmarks, and the comparison with Phoenix and Manifest; `MarketHeader`, `BidsBook`, `AsksBook`, `Seats`; best-at-tail `Map<u128, OrderSlot>`, `pop_last_n` sweeps, `remove_sorted` and `extend_sorted` batch requotes, `FixedMapMut::get_two_mut` settlement, wallet-to-wallet `Swap`, rent-hysteresis `shrink_to_fit`, `blubber-client/kit` `viewBlubberAccount` wire reads, Verus-verified `src/logic.rs`, and Rust indexer in `examples/04-clob/indexer`).
+- `examples/01-todo-notes` - per-owner task board (`Board`, `Task`, padded `TaskStatus`, `List<Task>`, `Str`, `Option<Str>`, `FixedOption<i64>`, `pinocchio::trim` rent refunds, `pinocchio::close`, `where:` RPC filters).
+- `examples/02-allowlist-vault` - SPL Token quota vault (`VaultConfig`, `Map<Address, QuotaEntry>`, `pinocchio::create` with spare reserve, `Payer::Pda`, `Grow::Spare`, `CreateIdempotent`, SPL Token CPI, Verus-verified `src/logic.rs`).
+- `examples/03-launchpad` - bonding-curve launchpad (`GlobalConfig` + `Curve`, `dataSlice` prefix streaming via `load_fixed_prefix`, `SliceFixedMapMut` presale caps, `List<Str>`, `List<FeeShare>`, `Map<Address, u64>`, variable `GraduationTarget` enum, `AccountsRegistry` and Rust indexer in `examples/03-launchpad/indexer`).
+- `examples/04-clob` - central limit order book settling inline without a crank (read `examples/04-clob/README.md` for the four-PDA layout, price-time key encoding, batch, pause, dust and wind-down traps, wire-view safety, CU benchmarks and the comparison with Phoenix and Manifest; `MarketHeader`, `BidsBook`, `AsksBook`, `Seats`; best-at-tail `Map<u128, OrderSlot>`, `pop_last_n` sweeps, atomic batch cancel-and-post requotes, `SliceFixedMapMut::get_disjoint_by_index_mut` settlement, wallet-to-wallet `Swap`, threshold-gated `pinocchio::trim`, `blubber-client/kit` `viewBlubberAccount` wire reads, Verus-verified `src/logic.rs` and Rust indexer in `examples/04-clob/indexer`).
 
 ## Rules for agents
 
 1. Import `AccountView`, `Address`, `ProgramError` and `ProgramResult` from `blubber::pinocchio_sdk`. Never add a separate `pinocchio` dependency.
 2. Keep `#![forbid(unsafe_code)]` in every crate and `no_allocator!()` in every SBF program.
-3. Put all `#[blubber::schema]` and `#[derive(blubber::Fixed)]` types in `src/state.rs`. After editing `src/state.rs`, run `cargo run -p xtask -- codegen` and check `cargo test --workspace --locked` (`assert_ts_contract`).
-4. Always finish instruction payload parsing with `require_eof(rest)?`, and use fallible `try_*` field getters in SBF handlers instead of panicking getters.
-5. Include the bump byte as the last slice when passing PDA seeds to `.with_pda_seeds(...)` or `PdaPayer`.
-6. Call `shrink_to_fit()` inside the edit closure whenever you expect `.with_refund(...)` to return rent lamports.
+3. Put all `#[blubber::account]`, `#[blubber::record]` and `#[derive(blubber::Fixed)]` types in `src/state.rs`. After editing `src/state.rs`, run `cargo run -p xtask -- codegen` and verify `cargo run -p xtask -- codegen --check` and `cargo test --workspace --locked`.
+4. Always finish instruction payload parsing with `require_eof(rest)?`, and propagate errors from fallible Blubber v0.5 getters and iterators with `?`.
+5. Include the bump byte as the last slice when passing PDA seeds to `pinocchio::create(..., Some(account_seeds), init)` or `Payer::Pda { seeds, .. }`.
+6. Call `pinocchio::trim` after a shrinking `pinocchio::edit*` whenever you want to return freed rent lamports (guarding against 0-lamport refund recipients).
 7. Mark non-trivial instruction handlers `#[inline(never)]` and run `scripts/sbf-stack-check.sh` on both `v0` and `v3` to enforce the 3,840-byte SBF stack-frame ceiling.
 8. After editing `examples/02-allowlist-vault/src/logic.rs` or `examples/04-clob/src/logic.rs`, re-run `verus --crate-type=lib --no-cheating` on the edited file (Verus requires Rust toolchain `1.99.1`).
 
 ## Verify commands
+
+A change is ready only when every command below exits 0 with zero clippy warnings, zero SBF stack-frame warnings (peak frame `<= 3,840 B` on both `v0` and `v3`), zero Verus errors, and all Mollusk + live LiteSVM tests passing (`REQUIRE_SBF=1` requires compiled `.so` binaries from `sbf-stack-check.sh v3`):
 
 ```bash
 cargo fmt --all -- --check

@@ -255,13 +255,13 @@ fn full_lifecycle_grow_edit_prune_refund_and_close() {
     assert!(board_after.data.len() < board_len_before);
     assert!(owner_after.lamports > owner_before, "expected rent refund");
 
-    let view = Board::load(&board_after.data).unwrap();
-    assert_eq!(view.try_bump().unwrap(), bump);
-    assert_eq!(view.try_next_id().unwrap(), 2);
-    assert_eq!(view.tasks().try_len().unwrap(), 1);
-    let remaining = view.tasks().try_get(0).unwrap().unwrap();
-    assert_eq!(remaining.try_id().unwrap(), 1);
-    assert_eq!(remaining.try_tag().unwrap(), Some("docs"));
+    let view = Board::read(&board_after.data).unwrap();
+    assert_eq!(view.bump(), bump);
+    assert_eq!(view.next_id(), 2);
+    assert_eq!(view.tasks().unwrap().len(), 1);
+    let remaining = view.tasks().unwrap().get(0).unwrap().unwrap();
+    assert_eq!(remaining.id().unwrap(), 1);
+    assert_eq!(remaining.tag().unwrap(), Some("docs"));
 
     accounts[0].1 = board_after.clone();
     accounts[1].1 = owner_after.clone();

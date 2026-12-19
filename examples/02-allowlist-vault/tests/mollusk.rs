@@ -224,7 +224,7 @@ fn full_vault_lifecycle_with_spl_token_cpi_pda_payer_and_purge() {
     let mut alice_ata_acct = spl_token_account(&MINT, &ALICE, 0, false);
 
     // 2. Upsert 5 quotas so entries 1-4 fit inside the 256B reserve (0 inner CPIs)
-    // and entry #5 crosses the reserve threshold, executing the signed `PdaPayer` System CPI!
+    // and entry #5 crosses the reserve threshold, executing the signed `Payer::Pda` System CPI!
     let extra_users = [
         Pubkey::new_from_array([0x41; 32]),
         Pubkey::new_from_array([0x42; 32]),
@@ -235,7 +235,7 @@ fn full_vault_lifecycle_with_spl_token_cpi_pda_payer_and_purge() {
         (BOB, 500, Some(1_500), 0),
         (extra_users[0], 100, Some(1_500), 0),
         (extra_users[1], 100, Some(1_500), 0),
-        // 5th insert: remaining spare drops below 64B -> triggers PdaPayer top-up CPI.
+        // 5th insert: remaining spare drops below 64B -> triggers Payer::Pda top-up CPI.
         (extra_users[2], 100, Some(1_500), 1),
     ];
     for &(user, max_amt, exp, expected_cpis) in inserts {
@@ -259,7 +259,7 @@ fn full_vault_lifecycle_with_spl_token_cpi_pda_payer_and_purge() {
         if expected_cpis > 0 {
             assert!(
                 rp_acct.lamports < rp_before,
-                "PdaPayer top-up must draw rent lamports from rent_payer"
+                "Payer::Pda top-up must draw rent lamports from rent_payer"
             );
         }
     }
@@ -315,10 +315,10 @@ fn full_vault_lifecycle_with_spl_token_cpi_pda_payer_and_purge() {
         "PurgeExpired must refund rent to rent_payer"
     );
 
-    let view = VaultConfig::load(&vault_acct.data).unwrap();
-    assert_eq!(view.quotas().try_len().unwrap(), 1);
-    assert_eq!(view.try_total_allocated().unwrap(), 1_000);
-    assert_eq!(view.try_total_claimed().unwrap(), 1_000);
+    let view = VaultConfig::read(&vault_acct.data).unwrap();
+    assert_eq!(view.quotas().unwrap().len(), 1);
+    assert_eq!(view.total_allocated(), 1_000);
+    assert_eq!(view.total_claimed(), 1_000);
 
     // 5. Revoke Alice's completed entry and verify RevokeQuota also works with a 0-lamport rent_payer.
     let revoke_zero_rp = vec![

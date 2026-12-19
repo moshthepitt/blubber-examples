@@ -1,65 +1,49 @@
 # blubber-examples
 
-Four Solana programs built with [Pinocchio](https://github.com/anza-xyz/pinocchio) (`0.12`), [`blubber`](https://crates.io/crates/blubber) (`0.4.1`), [`blubber-codegen`](https://crates.io/crates/blubber-codegen) (`0.4.1`) and [`blubber-client`](https://www.npmjs.com/package/blubber-client) (`0.4.1`) on `@solana/kit`.
+Four Solana programs built with [Pinocchio](https://github.com/anza-xyz/pinocchio) (`0.12`) and [`blubber`](https://crates.io/crates/blubber) (`0.5.0`): a task board, an allowlist vault, a token launchpad and an on-chain order book.
 
-Pinocchio gives you direct control over account bytes with low compute cost, while Blubber lets you store growable lists, strings and maps inside one account. Because Pinocchio does not run Anchor's account checks for you, every example here wires its safety checks explicitly, generates its TypeScript client from the Rust schema, and runs security and end-to-end tests against compiled SBF binaries.
+Every program in this repo enforces `#![forbid(unsafe_code)]` and runs with no heap allocator (`no_allocator!()`). Peak SBF (Solana's on-chain bytecode) stack frames stay at or below `3,008 B` on both v0 and v3, well under Solana's `4,096 B` limit. Each example generates its `@solana/kit` TypeScript client straight from Rust metadata (`blubber-codegen`) and includes an adversarial exploit suite plus live LiteSVM (in-process Solana VM) tests. I haven't run an external audit on these examples, so treat them as reference code.
 
-All four programs forbid `unsafe`, run without a heap allocator (`no_allocator!()`), and pass a 3,840-byte SBF stack-frame check on both `v0` and `v3`.
+The flagship example (`04-clob`) is a central limit order book that settles maker fills inline with no off-chain crank. A 10-fill sweep runs in **12,159 CU** (compute units) flat from 500 to 10,000 resting orders per side, and `ReclaimRent` trims idle tail space in **894 CU**. At 2,048 orders per side and 128 seats, rent beats both Phoenix and Manifest (two mainnet Solana order books). [Verus](https://github.com/verus-lang/verus) (`--no-cheating`) proves all 63 matching, fee and custody items on the exact Rust compiled into the `.so` program binary.
 
-## Examples
+- **Security model, exploit tests and Verus scope** - Read [`SECURITY.md`](SECURITY.md).
+- **Coding agents** - Start at [`llms.txt`](llms.txt).
 
-| Example | What it builds | What it shows |
+## Pick an example
+
+| Example | Pick this when you need | Key techniques and checks |
 | --- | --- | --- |
-| [`examples/01-todo-notes`](examples/01-todo-notes/src/lib.rs) | Per-owner task board | Growing and editing strings and task lists in place, padded enums, `Option<Str>` vs `FixedOption<i64>`, pruning tasks with `try_retain` and `shrink_to_fit`, refunding rent, filtering accounts with `where:`, and safe account closing |
-| [`examples/02-allowlist-vault`](examples/02-allowlist-vault/src/lib.rs) | SPL Token allowlist and claim vault | Storing per-user quotas in one `Map<Address, QuotaEntry>`, reserving spare bytes up front, paying rent growth from a PDA, creating the vault token account with `CreateIdempotent`, SPL Token CPIs, and verifying `src/logic.rs` directly with Verus |
-| [`examples/03-launchpad`](examples/03-launchpad/src/lib.rs) | Bonding-curve token launchpad and Rust indexer | Keeping swap reserves in the fixed part of the account so clients can stream prices over RPC with `dataSlice` (`load_fixed_prefix`), updating presale caps in place with `FixedMapMut`, holding buyer SOL in a separate vault PDA, storing fee splits and growing tags in the same account, switching to a variable enum on graduation, decoding multiple account types with `AccountsRegistry`, and decoding raw bytes in Rust ([`indexer/`](examples/03-launchpad/indexer/src/lib.rs)) |
-| [`examples/04-clob`](examples/04-clob/README.md) | Crankless central limit order book and Rust indexer | Four static PDAs (`MarketHeader`, `BidsBook`, `AsksBook`, `Seats`) with best-at-tail `Map<u128, OrderSlot>` books, `pop_last_n` BBO sweeps, `remove_sorted` and `extend_sorted` atomic market-maker requotes, `FixedMapMut::get_two_mut` multi-maker settlement, crankless wallet-to-wallet `Swap`, rent-hysteresis `shrink_to_fit()`, `blubber-client/view` zero-decode wire reads, Verus-verified `src/logic.rs`, and a Rust indexer ([`indexer/`](examples/04-clob/indexer/src/lib.rs)) |
+| [`01-todo-notes`](examples/01-todo-notes/src/lib.rs) | Growable strings/lists, padded enums, rent refunds, safe account close | `List<Task>`, `#[blubber(padded)]` enum, `Option<Str>` vs `FixedOption<i64>`, `pinocchio::trim`, `pinocchio::close`, fixed-field RPC filters (`where:`), max `1,920 B` stack |
+| [`02-allowlist-vault`](examples/02-allowlist-vault/src/lib.rs) | Sorted maps, SPL Token Cross-Program Invocations (CPIs), Program Derived Address (PDA) rent payers, Verus accounting proofs | `Map<Address, QuotaEntry>`, `Payer::Pda`, `CreateIdempotent`, SPL Token CPIs, Verus `--no-cheating` on `src/logic.rs` (`8` verified), max `1,920 B` stack |
+| [`03-launchpad`](examples/03-launchpad/src/lib.rs) | Fixed-prefix RPC byte-range streaming (`dataSlice`), multi-account registries, Rust indexer | `load_fixed_prefix` price streaming, in-place fixed map updates (`SliceFixedMapMut`), separate SOL reserve PDA, variable graduation enum, `AccountsRegistry`, [Rust indexer](examples/03-launchpad/indexer/src/lib.rs), max `1,280 B` stack |
+| [`04-clob`](examples/04-clob/README.md) | Full order book, batch map updates, disjoint slot edits, Phoenix/Manifest comparison | 4 static PDAs, best-at-tail `Map<u128, OrderSlot>`, `pop_last_n` sweeps, `remove_sorted`/`extend_sorted` requotes, multi-slot settlement (`get_disjoint_by_index_mut`), inline `Swap`, lazy wire views (`blubber-client/view`), Verus `--no-cheating` (`63` verified), [Rust indexer](examples/04-clob/indexer/src/lib.rs), max `3,008 B` stack |
 
 ## Shared helpers
 
-- [`crates/pinocchio-guard`](crates/pinocchio-guard/src/lib.rs): single-file `#![no_std]` crate with explicit checks for signers, stored authorities, PDAs, duplicate accounts, CPI program IDs, SPL Token accounts, and exact instruction parsing. To copy one example into its own repo, copy this file as `src/guard.rs` (drop `#![no_std]`, and for SPL Token examples remove `#[cfg(feature = "spl-token")]`).
-- [`crates/test-support`](crates/test-support/src/lib.rs): host-only test helpers for Mollusk.
-- [`xtask`](xtask/src/main.rs): runs `blubber-codegen` using the version pinned in `Cargo.lock` (`cargo run -p xtask -- codegen [--check]`).
+- [`crates/pinocchio-guard`](crates/pinocchio-guard/src/lib.rs) - Single-file `#![no_std]` guard crate for signers, stored authorities, PDAs, duplicate accounts, CPI program IDs, SPL Token accounts and exact payload parsing. If you fork an example into its own repo, copy this file as `src/guard.rs`, remove `#![no_std]`, and remove `#[cfg(feature = "spl-token")]` when using SPL Token.
+- [`crates/test-support`](crates/test-support/src/lib.rs) - Host-only Mollusk (SBF test harness) helpers.
+- [`xtask`](xtask/src/main.rs) - Regenerates and checks all four `ts/schema.ts` files (`cargo run -p xtask -- codegen [--check]`).
 
 ## Run the checks
 
-### 1. Rust unit tests, property tests and schema drift check
-
-Needs Rust 1.100 (from `rust-toolchain.toml`). No Solana SBF tools required:
+Everything is green when every command below exits 0 with zero clippy warnings, zero SBF stack warnings (`<= 3,840 B` on v0 and v3), zero Verus errors, and all 14 TypeScript tests passing (6 off-chain codec tests plus 8 live LiteSVM tests):
 
 ```bash
+# 1. Host tests, lints and schema drift check (Rust 1.100.0; no SBF tools needed)
 cargo run -p xtask -- codegen --check
+cargo clippy --workspace --all-targets --features sbf-tests --locked -- -D warnings
 cargo test --workspace --locked
-```
 
-### 2. SBF build, stack-frame check and Mollusk tests
-
-Needs `cargo-build-sbf` with `platform-tools v1.53`:
-
-```bash
+# 2. SBF builds, 3,840 B stack-frame checks (v0 and v3) and Mollusk exploit + lifecycle suites (cargo-build-sbf 4.0.0 / platform-tools v1.53)
+SBF_OUT_DIR="$PWD/target/sbf-out-v0" bash scripts/sbf-stack-check.sh v0
 bash scripts/sbf-stack-check.sh v3
 SBF_OUT_DIR="$PWD/target/sbf-out" cargo test --workspace --features sbf-tests --locked
-```
 
-### 3. TypeScript typecheck and LiteSVM end-to-end tests
-
-Needs Node `22.18.0` or newer and the compiled `.so` files from step 2:
-
-```bash
+# 3. TypeScript typecheck and tests against the compiled .so files (Node 22.18+)
 npm ci --ignore-scripts
 REQUIRE_SBF=1 npm test
-```
 
-### 4. Verus proofs for `02-allowlist-vault` and `04-clob`
-
-Needs Verus `0.2026.10.18.7d82994` and Rust toolchain `1.99.1` (`rustup toolchain install 1.99.1`). Checks the exact Rust accounting and matching functions that compile into the SBF binaries (with no `assume` or `admit`):
-
-```bash
+# 4. Verus proofs on the exact SBF logic files (Verus 0.2026.10.18.7d82994 + Rust 1.99.1)
 verus --crate-type=lib --no-cheating examples/02-allowlist-vault/src/logic.rs
 verus --crate-type=lib --no-cheating examples/04-clob/src/logic.rs
 ```
-
-## Further reading
-
-- [`SECURITY.md`](SECURITY.md): what Blubber checks automatically, what handlers check explicitly, what the tests attack, and what Verus covers.
-- [`llms.txt`](llms.txt): compact repo map and rules for coding agents.

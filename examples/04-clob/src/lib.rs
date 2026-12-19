@@ -1,8 +1,8 @@
-//! Crankless, formally verified Central Limit Order Book (CLOB) built with
-//! Pinocchio and Blubber v0.4.1.
+//! Central Limit Order Book (CLOB) built with Pinocchio and Blubber v0.5
+//! that settles maker fills inline with no separate crank.
 //!
-//! Architecture (Pure Option A - four static PDAs, zero pointers, zero heap,
-//! `#![forbid(unsafe_code)]`):
+//! Architecture: four static PDAs with no heap allocator and
+//! `#![forbid(unsafe_code)]`:
 //! - [`MarketHeader`]: config, canonical SPL Token vaults, monotonic sequence,
 //!   conservation totals and trailing market label (`load_fixed_prefix` ready).
 //! - [`BidsBook`]: sole-variable-field `Map<u128, OrderSlot>` with best bid at
@@ -10,7 +10,7 @@
 //! - [`AsksBook`]: sole-variable-field `Map<u128, OrderSlot>` with best ask at
 //!   the tail (`((u64::MAX - price) << 64) | (u64::MAX - seq)`).
 //! - [`Seats`]: sole-variable-field `Map<Address, SeatBalance>` settled in place
-//!   with [`blubber::FixedMapMut`] (`get_mut` / `get_two_mut`).
+//!   with [`blubber::session::SliceFixedMapMut`] (`get_mut` / `get_disjoint_by_index_mut`).
 //!
 //! Every pricing, fee, matching and custody transition delegates to [`logic`],
 //! whose exact Rust bodies are verified by Verus (`--no-cheating`).
@@ -22,18 +22,20 @@ pub mod logic;
 pub mod state;
 
 pub use state::{
-    AsksBook, AsksBookInit, AsksBookRef, BidsBook, BidsBookInit, BidsBookRef, MarketHeader,
-    MarketHeaderInit, MarketHeaderRef, OrderSlot, SeatBalance, Seats, SeatsInit, SeatsRef,
+    AsksBook, AsksBookEdit, AsksBookInit, AsksBookView, BidsBook, BidsBookEdit, BidsBookInit,
+    BidsBookView, MarketHeader, MarketHeaderEdit, MarketHeaderInit, MarketHeaderRef,
+    MarketHeaderView, OrderSlot, SeatBalance, Seats, SeatsEdit, SeatsInit, SeatsView,
 };
 
-use blubber::pinocchio::{CreateOptions, EditOptions, Funding};
+use blubber::pinocchio::{self, Grow, Payer};
 use blubber::pinocchio_sdk::{
     address::address_eq,
     cpi::{Seed, Signer},
     error::ProgramError,
     AccountView, Address, ProgramResult,
 };
-use blubber::{Entry, ErrorKind, MapMut, MapRef};
+use blubber::session::VarMapMut;
+use blubber::{ErrorKind, MapRef};
 use pinocchio_associated_token_account::instructions::CreateIdempotent;
 use pinocchio_guard::{
     require_authority, require_canonical_pda, require_distinct, require_eof, require_program,
@@ -77,7 +79,7 @@ blubber::pinocchio_sdk::no_allocator!();
 #[cfg(target_os = "solana")]
 blubber::pinocchio_sdk::nostd_panic_handler!();
 
-/// Program custom error codes (disjoint from Blubber's `0xB101..=0xB121`).
+/// Program custom error codes (disjoint from Blubber's `0xB101..=0xB122`).
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ClobError {
@@ -301,31 +303,31 @@ fn load_market_snapshot(
     // MarketHeader accounts are only created by `ix_create_market` after
     // `require_canonical_pda`, and Blubber authenticates program ownership,
     // discriminator and non-closed state on every open.
-    let snap = MarketHeader::with_read(market, program_id, |m| {
+    let snap = pinocchio::read_unchecked_with::<MarketHeader, _>(market, program_id, |m| {
         Ok(MarketSnapshot {
-            authority: m.try_authority()?,
-            base_mint: m.try_base_mint()?,
-            quote_mint: m.try_quote_mint()?,
-            base_vault: m.try_base_vault()?,
-            quote_vault: m.try_quote_vault()?,
-            bump: m.try_bump()?,
-            paused: m.try_paused()?,
-            closing: m.try_closing()?,
+            authority: m.authority(),
+            base_mint: m.base_mint(),
+            quote_mint: m.quote_mint(),
+            base_vault: m.base_vault(),
+            quote_vault: m.quote_vault(),
+            bump: m.bump(),
+            paused: m.paused()?,
+            closing: m.closing()?,
             params: MarketParams {
-                base_lot_size: m.try_base_lot_size()?,
-                quote_lot_size: m.try_quote_lot_size()?,
-                tick_size: m.try_tick_size()?,
-                taker_fee_bps: m.try_taker_fee_bps()?,
+                base_lot_size: m.base_lot_size(),
+                quote_lot_size: m.quote_lot_size(),
+                tick_size: m.tick_size(),
+                taker_fee_bps: m.taker_fee_bps(),
             },
-            next_seq: m.try_next_seq()?,
+            next_seq: m.next_seq(),
             totals: MarketTotals {
-                total_base_locked: m.try_total_base_locked()?,
-                total_quote_locked: m.try_total_quote_locked()?,
-                collected_quote_fees: m.try_collected_quote_fees()?,
+                total_base_locked: m.total_base_locked(),
+                total_quote_locked: m.total_quote_locked(),
+                collected_quote_fees: m.collected_quote_fees(),
             },
-            active_bids: m.try_active_bids()?,
-            active_asks: m.try_active_asks()?,
-            active_seats: m.try_active_seats()?,
+            active_bids: m.active_bids(),
+            active_asks: m.active_asks(),
+            active_seats: m.active_seats(),
         })
     })?;
     Ok(snap)
@@ -355,14 +357,8 @@ fn require_stored_vault(
     require_spl_token_account(vault, expected_mint, market_addr)
 }
 
-#[inline(never)]
-fn transfer_from_vault(
-    vault: &AccountView,
-    destination: &AccountView,
-    market: &AccountView,
-    snap: &MarketSnapshot,
-    amount: u64,
-) -> ProgramResult {
+#[inline(always)]
+fn with_market_signer<R>(snap: &MarketSnapshot, f: impl FnOnce(&[Signer<'_, '_>]) -> R) -> R {
     let params_seed = market_params_seed(
         snap.params.base_lot_size,
         snap.params.quote_lot_size,
@@ -379,8 +375,20 @@ fn transfer_from_vault(
         Seed::from(&bump_slice),
     ];
     let signer = Signer::from(&seeds);
-    SplTransfer::new(vault, destination, market, amount)
-        .invoke_signed(core::slice::from_ref(&signer))
+    f(core::slice::from_ref(&signer))
+}
+
+#[inline(never)]
+fn transfer_from_vault(
+    vault: &AccountView,
+    destination: &AccountView,
+    market: &AccountView,
+    snap: &MarketSnapshot,
+    amount: u64,
+) -> ProgramResult {
+    with_market_signer(snap, |signers| {
+        SplTransfer::new(vault, destination, market, amount).invoke_signed(signers)
+    })
 }
 
 #[inline(never)]
@@ -390,23 +398,9 @@ fn close_vault_account(
     market: &AccountView,
     snap: &MarketSnapshot,
 ) -> ProgramResult {
-    let params_seed = market_params_seed(
-        snap.params.base_lot_size,
-        snap.params.quote_lot_size,
-        snap.params.tick_size,
-        snap.params.taker_fee_bps,
-    );
-    let bump_slice = [snap.bump];
-    let seeds = [
-        Seed::from(MARKET_SEED),
-        Seed::from(snap.authority.as_ref()),
-        Seed::from(snap.base_mint.as_ref()),
-        Seed::from(snap.quote_mint.as_ref()),
-        Seed::from(&params_seed),
-        Seed::from(&bump_slice),
-    ];
-    let signer = Signer::from(&seeds);
-    SplCloseAccount::new(vault, recipient, market).invoke_signed(core::slice::from_ref(&signer))
+    with_market_signer(snap, |signers| {
+        SplCloseAccount::new(vault, recipient, market).invoke_signed(signers)
+    })
 }
 
 #[inline(always)]
@@ -418,13 +412,13 @@ fn read_book<R>(
     f: impl FnOnce(MapRef<'_, u128, OrderSlot>) -> blubber::Result<R>,
 ) -> Result<R, ProgramError> {
     let out = match side {
-        Side::Bid => BidsBook::with_read(book, program_id, |b| {
-            require_belongs_to_market(b.try_market()?, market_addr)?;
-            f(b.orders())
+        Side::Bid => pinocchio::read_unchecked_with::<BidsBook, _>(book, program_id, |b| {
+            require_belongs_to_market(b.market(), market_addr)?;
+            f(b.orders()?)
         })?,
-        Side::Ask => AsksBook::with_read(book, program_id, |a| {
-            require_belongs_to_market(a.try_market()?, market_addr)?;
-            f(a.orders())
+        Side::Ask => pinocchio::read_unchecked_with::<AsksBook, _>(book, program_id, |a| {
+            require_belongs_to_market(a.market(), market_addr)?;
+            f(a.orders()?)
         })?,
     };
     Ok(out)
@@ -436,17 +430,17 @@ fn edit_book<'o, R>(
     market_addr: &Address,
     program_id: &Address,
     side: Side,
-    opts: EditOptions<'o>,
-    f: impl FnOnce(MapMut<'_, u128, OrderSlot>) -> blubber::Result<R>,
+    grow: Grow<'o>,
+    f: impl FnOnce(VarMapMut<'_, u128, OrderSlot>) -> blubber::Result<R>,
 ) -> Result<R, ProgramError> {
-    let (out, _) = match side {
-        Side::Bid => BidsBook::with_edit_options(book, program_id, opts, |b| {
-            require_belongs_to_market(b.try_market()?, market_addr)?;
-            f(b.orders_mut())
+    let out = match side {
+        Side::Bid => pinocchio::edit_unchecked_with::<BidsBook, _>(book, program_id, grow, |b| {
+            require_belongs_to_market(b.market(), market_addr)?;
+            f(b.orders())
         })?,
-        Side::Ask => AsksBook::with_edit_options(book, program_id, opts, |a| {
-            require_belongs_to_market(a.try_market()?, market_addr)?;
-            f(a.orders_mut())
+        Side::Ask => pinocchio::edit_unchecked_with::<AsksBook, _>(book, program_id, grow, |a| {
+            require_belongs_to_market(a.market(), market_addr)?;
+            f(a.orders())
         })?,
     };
     Ok(out)
@@ -460,16 +454,15 @@ fn edit_single_seat<R>(
     trader: &Address,
     f: impl FnOnce(SeatState) -> blubber::Result<(SeatState, R)>,
 ) -> Result<R, ProgramError> {
-    let (out, _) = Seats::with_edit(seats, program_id, Funding::Prepaid, |s| {
-        require_belongs_to_market(s.try_market()?, market_addr)?;
-        let mut entries_mut = s.entries_mut();
-        let mut map = entries_mut.fixed_mut()?;
+    let out = pinocchio::edit_unchecked_with::<Seats, _>(seats, program_id, Grow::None, |s| {
+        require_belongs_to_market(s.market(), market_addr)?;
+        let mut map = s.entries().fixed_mut()?;
         let mut seat_mut = map
             .get_mut(trader)?
             .ok_or(ProgramError::from(ClobError::SeatNotFound))?;
-        let cur = to_seat_state(seat_mut.try_get()?);
+        let cur = to_seat_state(seat_mut.get()?);
         let (next_seat, out) = f(cur)?;
-        seat_mut.set(from_seat_state(next_seat))?;
+        seat_mut.set(from_seat_state(next_seat));
         Ok(out)
     })?;
     Ok(out)
@@ -522,7 +515,7 @@ fn validate_deposit_or_withdraw_legs(
 /// - `5`: `CancelOrder`
 /// - `6`: `BatchUpdate` (atomic PostOnly market-maker requote)
 /// - `7`: `Swap` (crankless wallet-to-wallet IOC swap)
-/// - `8`: `ReclaimRent` (rent-hysteresis `shrink_to_fit`)
+/// - `8`: `ReclaimRent` (rent-hysteresis `pinocchio::trim`)
 /// - `9`: `CloseSeat`
 /// - `10`: `WithdrawFees`
 /// - `11`: `SetPaused`
@@ -735,14 +728,15 @@ fn create_market_pdas(
         &params_seed,
         &market_bump_slice,
     ];
-    MarketHeader::create_with_options(
+    pinocchio::create::<MarketHeader>(
         market,
         program_id,
-        CreateOptions::new(Funding::TopUp {
+        Payer::Signer {
             payer,
             system_program,
-        })
-        .with_pda_seeds(&market_seeds),
+        },
+        0,
+        Some(&market_seeds),
         MarketHeaderInit {
             authority,
             base_mint,
@@ -774,15 +768,15 @@ fn create_market_pdas(
 
     let bids_bump_slice = [bids_bump];
     let bids_seeds: [&[u8]; 3] = [BIDS_SEED, market_addr.as_ref(), &bids_bump_slice];
-    BidsBook::create_with_options(
+    pinocchio::create::<BidsBook>(
         bids,
         program_id,
-        CreateOptions::new(Funding::TopUp {
+        Payer::Signer {
             payer,
             system_program,
-        })
-        .with_reserve(BOOK_SPARE_BYTES)
-        .with_pda_seeds(&bids_seeds),
+        },
+        BOOK_SPARE_BYTES,
+        Some(&bids_seeds),
         BidsBookInit {
             market: market_addr,
             bump: bids_bump,
@@ -792,15 +786,15 @@ fn create_market_pdas(
 
     let asks_bump_slice = [asks_bump];
     let asks_seeds: [&[u8]; 3] = [ASKS_SEED, market_addr.as_ref(), &asks_bump_slice];
-    AsksBook::create_with_options(
+    pinocchio::create::<AsksBook>(
         asks,
         program_id,
-        CreateOptions::new(Funding::TopUp {
+        Payer::Signer {
             payer,
             system_program,
-        })
-        .with_reserve(BOOK_SPARE_BYTES)
-        .with_pda_seeds(&asks_seeds),
+        },
+        BOOK_SPARE_BYTES,
+        Some(&asks_seeds),
         AsksBookInit {
             market: market_addr,
             bump: asks_bump,
@@ -810,15 +804,15 @@ fn create_market_pdas(
 
     let seats_bump_slice = [seats_bump];
     let seats_seeds: [&[u8]; 3] = [SEATS_SEED, market_addr.as_ref(), &seats_bump_slice];
-    Seats::create_with_options(
+    pinocchio::create::<Seats>(
         seats,
         program_id,
-        CreateOptions::new(Funding::TopUp {
+        Payer::Signer {
             payer,
             system_program,
-        })
-        .with_reserve(SEAT_SPARE_BYTES)
-        .with_pda_seeds(&seats_seeds),
+        },
+        SEAT_SPARE_BYTES,
+        Some(&seats_seeds),
         SeatsInit {
             market: market_addr,
             bump: seats_bump,
@@ -848,37 +842,46 @@ fn ix_open_seat(
         return Err(ClobError::Paused.into());
     }
 
-    Seats::with_edit_options(
+    // Authorize market binding and reject duplicate seat BEFORE any resize or rent CPI.
+    pinocchio::read_unchecked::<Seats>(seats, program_id, |s| {
+        require_belongs_to_market(s.market(), &market_addr)?;
+        if s.entries()?.contains_key(&trader_addr)? {
+            return Err(ProgramError::from(ClobError::SeatAlreadyExists).into());
+        }
+        Ok(())
+    })?;
+
+    pinocchio::edit_unchecked::<Seats>(
         seats,
         program_id,
-        EditOptions::new(Funding::TopUp {
-            payer: trader,
-            system_program,
-        })
-        .with_spare(SEAT_ENTRY_BYTES),
+        Grow::Spare {
+            bytes: SEAT_ENTRY_BYTES as u32,
+            payer: Payer::Signer {
+                payer: trader,
+                system_program,
+            },
+        },
         |s| {
-            require_belongs_to_market(s.try_market()?, &market_addr)?;
-            match s.entries_mut().entry(trader_addr)? {
-                Entry::Occupied(_) => {
-                    return Err(ProgramError::from(ClobError::SeatAlreadyExists).into());
-                }
-                Entry::Vacant(vacant) => {
-                    vacant.insert(SeatBalance {
-                        base_free: 0,
-                        base_locked: 0,
-                        quote_free: 0,
-                        quote_locked: 0,
-                        open_orders: 0,
-                    })?;
-                }
+            let inserted = s.entries().insert(
+                trader_addr,
+                SeatBalance {
+                    base_free: 0,
+                    base_locked: 0,
+                    quote_free: 0,
+                    quote_locked: 0,
+                    open_orders: 0,
+                },
+            )?;
+            if !inserted {
+                return Err(ProgramError::from(ClobError::SeatAlreadyExists).into());
             }
             Ok(())
         },
     )?;
 
     let next_seats = checked_add_u32(snap.active_seats, 1)?;
-    MarketHeader::with_edit(market, program_id, Funding::Prepaid, |m| {
-        m.active_seats_mut().set(next_seats)?;
+    pinocchio::edit_unchecked::<MarketHeader>(market, program_id, Grow::None, |m| {
+        m.set_active_seats(next_seats);
         Ok(())
     })?;
     Ok(())
@@ -926,11 +929,9 @@ fn ix_deposit(program_id: &Address, accounts: &mut [AccountView], payload: &[u8]
         logic::plan_deposit(cur, snap.totals, base_amount, quote_amount).map_err(map_logic_err)
     })?;
 
-    MarketHeader::with_edit(market, program_id, Funding::Prepaid, |m| {
-        m.total_base_locked_mut()
-            .set(next_totals.total_base_locked)?;
-        m.total_quote_locked_mut()
-            .set(next_totals.total_quote_locked)?;
+    pinocchio::edit_unchecked::<MarketHeader>(market, program_id, Grow::None, |m| {
+        m.set_total_base_locked(next_totals.total_base_locked);
+        m.set_total_quote_locked(next_totals.total_quote_locked);
         Ok(())
     })?;
 
@@ -940,7 +941,7 @@ fn ix_deposit(program_id: &Address, accounts: &mut [AccountView], payload: &[u8]
     if quote_amount > 0 {
         SplTransfer::new(trader_quote_ata, quote_vault, trader, quote_amount).invoke()?;
     }
-    MarketHeader::with_read_checked(market, program_id, |_| Ok(()))?;
+    pinocchio::read::<MarketHeader>(market, program_id, |_| Ok(()))?;
     Ok(())
 }
 
@@ -988,11 +989,9 @@ fn ix_withdraw(
         logic::plan_withdraw(cur, snap.totals, base_amount, quote_amount).map_err(map_logic_err)
     })?;
 
-    MarketHeader::with_edit(market, program_id, Funding::Prepaid, |m| {
-        m.total_base_locked_mut()
-            .set(next_totals.total_base_locked)?;
-        m.total_quote_locked_mut()
-            .set(next_totals.total_quote_locked)?;
+    pinocchio::edit_unchecked::<MarketHeader>(market, program_id, Grow::None, |m| {
+        m.set_total_base_locked(next_totals.total_base_locked);
+        m.set_total_quote_locked(next_totals.total_quote_locked);
         Ok(())
     })?;
 
@@ -1002,7 +1001,7 @@ fn ix_withdraw(
     if quote_amount > 0 {
         transfer_from_vault(quote_vault, trader_quote_ata, market, &snap, quote_amount)?;
     }
-    MarketHeader::with_read_checked(market, program_id, |_| Ok(()))?;
+    pinocchio::read::<MarketHeader>(market, program_id, |_| Ok(()))?;
     Ok(())
 }
 
@@ -1020,7 +1019,9 @@ fn read_opposite_best_price(
         opposite_side,
         |orders| {
             Ok(orders
-                .try_last_key_value()?
+                .iter()
+                .next_back()
+                .transpose()?
                 .map(|(k, _)| logic::decode_order_key(opposite_side, k).0))
         },
     )
@@ -1065,14 +1066,14 @@ fn match_opposite_book(
         market_addr,
         program_id,
         opposite_side,
-        EditOptions::new(Funding::Prepaid),
+        Grow::None,
         |mut orders| {
             {
-                let orders_ref = orders.try_read()?;
+                let orders_ref = orders.reborrow().as_ref()?;
                 let mut rem = spec.base_lots;
                 let mut count = 0usize;
                 let mut full = 0usize;
-                for item in orders_ref.try_iter().rev() {
+                for item in orders_ref.iter().rev() {
                     if rem == 0 {
                         break;
                     }
@@ -1146,12 +1147,10 @@ fn match_opposite_book(
                     .len()
                     .checked_sub(1)
                     .ok_or(ProgramError::from(ClobError::OrderNotFound))?;
-                let mut slot_mut = map
-                    .value_at_mut(last_idx)?
-                    .ok_or(ProgramError::from(ClobError::OrderNotFound))?;
-                let mut slot = slot_mut.try_get()?;
+                let [mut slot_mut] = map.get_disjoint_by_index_mut([last_idx])?;
+                let mut slot = slot_mut.get()?;
                 slot.base_lots = new_lots;
-                slot_mut.set(slot)?;
+                slot_mut.set(slot);
             }
             Ok(())
         },
@@ -1174,21 +1173,18 @@ fn settle_place_order_seats(
     mut totals: MarketTotals,
 ) -> Result<MarketTotals, ProgramError> {
     let resting_side = taker_side.opposite();
-    Seats::with_edit(seats, program_id, Funding::Prepaid, |s| {
-        require_belongs_to_market(s.try_market()?, market_addr)?;
-        let mut entries_mut = s.entries_mut();
-        let mut map = entries_mut.fixed_mut()?;
+    pinocchio::edit_unchecked::<Seats>(seats, program_id, Grow::None, |s| {
+        require_belongs_to_market(s.market(), market_addr)?;
+        let mut map = s.entries().fixed_mut()?;
         let taker_idx = map
             .search(taker)?
             .ok_or(ProgramError::from(ClobError::SeatNotFound))?;
 
         for fill in &summary.fills[..summary.fill_count] {
             if fill.is_self_trade {
-                let mut t_mut = map
-                    .value_at_mut(taker_idx)?
-                    .ok_or(ProgramError::from(ClobError::SeatNotFound))?;
+                let [mut t_mut] = map.get_disjoint_by_index_mut([taker_idx])?;
                 let next_taker = logic::plan_fill_self_trade(
-                    to_seat_state(t_mut.try_get()?),
+                    to_seat_state(t_mut.get()?),
                     resting_side,
                     fill.fill_lots,
                     fill.price_ticks,
@@ -1196,17 +1192,16 @@ fn settle_place_order_seats(
                     params,
                 )
                 .map_err(map_logic_err)?;
-                t_mut.set(from_seat_state(next_taker))?;
+                t_mut.set(from_seat_state(next_taker));
             } else {
                 let maker_idx = map
                     .search(&fill.maker)?
                     .ok_or(ProgramError::from(ClobError::SeatNotFound))?;
-                let (mut m_mut, mut t_mut) = map
-                    .get_two_mut(maker_idx, taker_idx)?
-                    .ok_or(ProgramError::from(ClobError::SeatNotFound))?;
+                let [mut m_mut, mut t_mut] =
+                    map.get_disjoint_by_index_mut([maker_idx, taker_idx])?;
                 let (next_maker, next_taker, next_totals) = logic::plan_fill_distinct(
-                    to_seat_state(m_mut.try_get()?),
-                    to_seat_state(t_mut.try_get()?),
+                    to_seat_state(m_mut.get()?),
+                    to_seat_state(t_mut.get()?),
                     totals,
                     taker_side,
                     fill.fill_lots,
@@ -1215,25 +1210,23 @@ fn settle_place_order_seats(
                     params,
                 )
                 .map_err(map_logic_err)?;
-                m_mut.set(from_seat_state(next_maker))?;
-                t_mut.set(from_seat_state(next_taker))?;
+                m_mut.set(from_seat_state(next_maker));
+                t_mut.set(from_seat_state(next_taker));
                 totals = next_totals;
             }
         }
 
         if post_lots > 0 {
-            let mut t_mut = map
-                .value_at_mut(taker_idx)?
-                .ok_or(ProgramError::from(ClobError::SeatNotFound))?;
+            let [mut t_mut] = map.get_disjoint_by_index_mut([taker_idx])?;
             let next_taker = logic::plan_lock_order(
-                to_seat_state(t_mut.try_get()?),
+                to_seat_state(t_mut.get()?),
                 taker_side,
                 post_lots,
                 price_ticks,
                 params,
             )
             .map_err(map_logic_err)?;
-            t_mut.set(from_seat_state(next_taker))?;
+            t_mut.set(from_seat_state(next_taker));
         }
         Ok(())
     })?;
@@ -1252,13 +1245,17 @@ fn post_resting_order(
     key: u128,
     slot: OrderSlot,
 ) -> ProgramResult {
-    let opts = EditOptions::new(Funding::TopUp {
-        payer,
-        system_program,
-    })
-    .with_spare(ORDER_ENTRY_BYTES);
-    edit_book(book, market_addr, program_id, side, opts, |mut orders| {
-        if orders.insert(key, slot)?.is_some() {
+    // Verify market binding BEFORE any resize or rent CPI.
+    read_book(book, market_addr, program_id, side, |_| Ok(()))?;
+    let grow = Grow::Spare {
+        bytes: ORDER_ENTRY_BYTES as u32,
+        payer: Payer::Signer {
+            payer,
+            system_program,
+        },
+    };
+    edit_book(book, market_addr, program_id, side, grow, |mut orders| {
+        if !orders.insert(key, slot)? {
             return Err(ErrorKind::DuplicateKey.into());
         }
         Ok(())
@@ -1334,9 +1331,9 @@ fn ix_place_order(
     // Fast path for no-op IOC orders: verify seat existence read-only without
     // opening writable `Seats` or `MarketHeader` edit leases.
     if summary.fill_count == 0 && post_lots == 0 {
-        Seats::with_read(seats, program_id, |s| {
-            require_belongs_to_market(s.try_market()?, &market_addr)?;
-            if s.entries().try_get(&trader_addr)?.is_none() {
+        pinocchio::read_unchecked::<Seats>(seats, program_id, |s| {
+            require_belongs_to_market(s.market(), &market_addr)?;
+            if s.entries()?.get(&trader_addr)?.is_none() {
                 return Err(ProgramError::from(ClobError::SeatNotFound).into());
             }
             Ok(())
@@ -1398,16 +1395,13 @@ fn ix_place_order(
     }
 
     // Phase 4: Commit updated header counters & totals.
-    MarketHeader::with_edit(market, program_id, Funding::Prepaid, |m| {
-        m.next_seq_mut().set(next_seq)?;
-        m.collected_quote_fees_mut()
-            .set(next_totals.collected_quote_fees)?;
-        m.total_base_locked_mut()
-            .set(next_totals.total_base_locked)?;
-        m.total_quote_locked_mut()
-            .set(next_totals.total_quote_locked)?;
-        m.active_bids_mut().set(active_bids)?;
-        m.active_asks_mut().set(active_asks)?;
+    pinocchio::edit_unchecked::<MarketHeader>(market, program_id, Grow::None, |m| {
+        m.set_next_seq(next_seq);
+        m.set_collected_quote_fees(next_totals.collected_quote_fees);
+        m.set_total_base_locked(next_totals.total_base_locked);
+        m.set_total_quote_locked(next_totals.total_quote_locked);
+        m.set_active_bids(active_bids);
+        m.set_active_asks(active_asks);
         Ok(())
     })?;
     Ok(())
@@ -1422,25 +1416,19 @@ fn remove_single_order_from_book(
     order_key: u128,
     expected_maker: &Address,
 ) -> Result<OrderSlot, ProgramError> {
-    let keys = [order_key];
     edit_book(
         book,
         market_addr,
         program_id,
         side,
-        EditOptions::new(Funding::Prepaid),
+        Grow::None,
         |mut orders| {
-            let slot = orders
-                .try_read()?
-                .try_get(&order_key)?
-                .ok_or(ProgramError::from(ClobError::OrderNotFound))?;
-            require_authority(slot.maker, expected_maker)?;
-            // remove_sorted(&[key]) activates the sparse copy_within fast path (2x faster at N=10k).
-            let removed = orders.remove_sorted(&keys)?;
-            if removed != 1 {
-                return Err(ProgramError::from(ClobError::OrderNotFound).into());
-            }
-            Ok(slot)
+            orders
+                .remove_if(&order_key, |slot| {
+                    require_authority(slot.maker, expected_maker)?;
+                    Ok(true)
+                })?
+                .ok_or_else(|| ProgramError::from(ClobError::OrderNotFound).into())
         },
     )
 }
@@ -1482,21 +1470,21 @@ fn ix_cancel_order(
         Ok((next, ()))
     })?;
 
-    MarketHeader::with_edit(market, program_id, Funding::Prepaid, |m| {
+    pinocchio::edit_unchecked::<MarketHeader>(market, program_id, Grow::None, |m| {
         match side {
             Side::Bid => {
                 let next = snap
                     .active_bids
                     .checked_sub(1)
                     .ok_or(ErrorKind::ArithmeticOverflow)?;
-                m.active_bids_mut().set(next)?;
+                m.set_active_bids(next);
             }
             Side::Ask => {
                 let next = snap
                     .active_asks
                     .checked_sub(1)
                     .ok_or(ErrorKind::ArithmeticOverflow)?;
-                m.active_asks_mut().set(next)?;
+                m.set_active_asks(next);
             }
         }
         Ok(())
@@ -1520,22 +1508,41 @@ fn batch_cancel_and_extend_book(
 ) -> ProgramResult {
     // Net-zero and net-shrinking batches never grow storage and pay zero rent top-up.
     let net_new = new_entries.len().saturating_sub(cancel_keys.len());
-    let opts = if net_new == 0 {
-        EditOptions::new(Funding::Prepaid)
+    if net_new > 0 {
+        // Verify book market binding (and cancel keys + maker authority when cancelling)
+        // BEFORE any resize or rent CPI so rejected calls never transfer lamports or realloc.
+        read_book(book, market_addr, program_id, side, |orders_ref| {
+            for (i, &key) in cancel_keys.iter().enumerate() {
+                let slot = orders_ref
+                    .get(&key)?
+                    .ok_or(ProgramError::from(ClobError::OrderNotFound))?;
+                require_authority(slot.maker, maker)?;
+                let (price_ticks, _) = logic::decode_order_key(side, key);
+                cancelled_out[i] = CancelledOrderInfo {
+                    price_ticks,
+                    base_lots: slot.base_lots,
+                };
+            }
+            Ok(())
+        })?;
+    }
+    let grow = if net_new == 0 {
+        Grow::None
     } else {
-        EditOptions::new(Funding::TopUp {
-            payer,
-            system_program,
-        })
-        .with_spare(net_new.saturating_mul(ORDER_ENTRY_BYTES))
+        Grow::Spare {
+            bytes: net_new.saturating_mul(ORDER_ENTRY_BYTES) as u32,
+            payer: Payer::Signer {
+                payer,
+                system_program,
+            },
+        }
     };
-    edit_book(book, market_addr, program_id, side, opts, |mut orders| {
+    edit_book(book, market_addr, program_id, side, grow, |mut orders| {
         if !cancel_keys.is_empty() {
-            {
-                let orders_ref = orders.try_read()?;
+            if net_new == 0 {
                 for (i, &key) in cancel_keys.iter().enumerate() {
-                    let slot = orders_ref
-                        .try_get(&key)?
+                    let slot = orders
+                        .get(&key)?
                         .ok_or(ProgramError::from(ClobError::OrderNotFound))?;
                     require_authority(slot.maker, maker)?;
                     let (price_ticks, _) = logic::decode_order_key(side, key);
@@ -1660,7 +1667,7 @@ fn ix_batch_update(
         }
     }
 
-    // Phase 1: Batch cancel + batch extend_sorted in a single book open.
+    // Phase 1: Batch cancel + batch insert in a single book open.
     let mut cancelled_info = [CancelledOrderInfo::EMPTY; MAX_BATCH_OPS];
     batch_cancel_and_extend_book(
         own_book,
@@ -1698,8 +1705,8 @@ fn ix_batch_update(
     // Phase 3: Update header sequence and active order count.
     let cancel_u32 = u32::try_from(cancel_len).map_err(|_| overflow_err())?;
     let post_u32 = u32::try_from(post_len).map_err(|_| overflow_err())?;
-    MarketHeader::with_edit(market, program_id, Funding::Prepaid, |m| {
-        m.next_seq_mut().set(next_seq)?;
+    pinocchio::edit_unchecked::<MarketHeader>(market, program_id, Grow::None, |m| {
+        m.set_next_seq(next_seq);
         match side {
             Side::Bid => {
                 let next = snap
@@ -1707,7 +1714,7 @@ fn ix_batch_update(
                     .checked_sub(cancel_u32)
                     .and_then(|v| v.checked_add(post_u32))
                     .ok_or(ErrorKind::ArithmeticOverflow)?;
-                m.active_bids_mut().set(next)?;
+                m.set_active_bids(next);
             }
             Side::Ask => {
                 let next = snap
@@ -1715,7 +1722,7 @@ fn ix_batch_update(
                     .checked_sub(cancel_u32)
                     .and_then(|v| v.checked_add(post_u32))
                     .ok_or(ErrorKind::ArithmeticOverflow)?;
-                m.active_asks_mut().set(next)?;
+                m.set_active_asks(next);
             }
         }
         Ok(())
@@ -1736,16 +1743,15 @@ fn settle_wallet_swap_seats(
     let mut total_taker_in = 0u64;
     let mut total_taker_out = 0u64;
 
-    Seats::with_edit(seats, program_id, Funding::Prepaid, |s| {
-        require_belongs_to_market(s.try_market()?, market_addr)?;
-        let mut entries_mut = s.entries_mut();
-        let mut map = entries_mut.fixed_mut()?;
+    pinocchio::edit_unchecked::<Seats>(seats, program_id, Grow::None, |s| {
+        require_belongs_to_market(s.market(), market_addr)?;
+        let mut map = s.entries().fixed_mut()?;
         for fill in &summary.fills[..summary.fill_count] {
             let mut m_mut = map
                 .get_mut(&fill.maker)?
                 .ok_or(ProgramError::from(ClobError::SeatNotFound))?;
             let step = logic::plan_wallet_swap_fill(
-                to_seat_state(m_mut.try_get()?),
+                to_seat_state(m_mut.get()?),
                 totals,
                 taker_side,
                 fill.fill_lots,
@@ -1754,7 +1760,7 @@ fn settle_wallet_swap_seats(
                 params,
             )
             .map_err(map_logic_err)?;
-            m_mut.set(from_seat_state(step.next_maker))?;
+            m_mut.set(from_seat_state(step.next_maker));
             totals = step.next_totals;
             total_taker_in = total_taker_in
                 .checked_add(step.taker_in_atoms)
@@ -1870,27 +1876,24 @@ fn ix_swap(program_id: &Address, accounts: &mut [AccountView], payload: &[u8]) -
     }
 
     let removed_u32 = u32::try_from(summary.full_fills).map_err(|_| overflow_err())?;
-    MarketHeader::with_edit(market, program_id, Funding::Prepaid, |m| {
-        m.collected_quote_fees_mut()
-            .set(next_totals.collected_quote_fees)?;
-        m.total_base_locked_mut()
-            .set(next_totals.total_base_locked)?;
-        m.total_quote_locked_mut()
-            .set(next_totals.total_quote_locked)?;
+    pinocchio::edit_unchecked::<MarketHeader>(market, program_id, Grow::None, |m| {
+        m.set_collected_quote_fees(next_totals.collected_quote_fees);
+        m.set_total_base_locked(next_totals.total_base_locked);
+        m.set_total_quote_locked(next_totals.total_quote_locked);
         match taker_side {
             Side::Bid => {
                 let next = snap
                     .active_asks
                     .checked_sub(removed_u32)
                     .ok_or(ErrorKind::ArithmeticOverflow)?;
-                m.active_asks_mut().set(next)?;
+                m.set_active_asks(next);
             }
             Side::Ask => {
                 let next = snap
                     .active_bids
                     .checked_sub(removed_u32)
                     .ok_or(ErrorKind::ArithmeticOverflow)?;
-                m.active_bids_mut().set(next)?;
+                m.set_active_bids(next);
             }
         }
         Ok(())
@@ -1914,7 +1917,7 @@ fn ix_swap(program_id: &Address, accounts: &mut [AccountView], payload: &[u8]) -
             }
         }
     }
-    MarketHeader::with_read_checked(market, program_id, |_| Ok(()))?;
+    pinocchio::read::<MarketHeader>(market, program_id, |_| Ok(()))?;
     Ok(())
 }
 
@@ -1954,43 +1957,39 @@ fn ix_reclaim_rent(
     require_authority(snap.authority, &authority_addr)?;
 
     let physical_len = target.data_len();
-    let opts = EditOptions::new(Funding::Prepaid).with_refund(recipient);
     match target_kind {
         0 => {
-            BidsBook::with_edit_options(target, program_id, opts, |b| {
+            pinocchio::read_unchecked::<BidsBook>(target, program_id, |b| {
                 check_reclaim_eligibility(
-                    b.try_market()?,
+                    b.market(),
                     &market_addr,
                     physical_len,
                     b.used_len() as usize,
-                )?;
-                b.shrink_to_fit()?;
-                Ok(())
+                )
             })?;
+            pinocchio::trim::<BidsBook>(target, program_id, Some(recipient))?;
         }
         1 => {
-            AsksBook::with_edit_options(target, program_id, opts, |a| {
+            pinocchio::read_unchecked::<AsksBook>(target, program_id, |a| {
                 check_reclaim_eligibility(
-                    a.try_market()?,
+                    a.market(),
                     &market_addr,
                     physical_len,
                     a.used_len() as usize,
-                )?;
-                a.shrink_to_fit()?;
-                Ok(())
+                )
             })?;
+            pinocchio::trim::<AsksBook>(target, program_id, Some(recipient))?;
         }
         2 => {
-            Seats::with_edit_options(target, program_id, opts, |s| {
+            pinocchio::read_unchecked::<Seats>(target, program_id, |s| {
                 check_reclaim_eligibility(
-                    s.try_market()?,
+                    s.market(),
                     &market_addr,
                     physical_len,
                     s.used_len() as usize,
-                )?;
-                s.shrink_to_fit()?;
-                Ok(())
+                )
             })?;
+            pinocchio::trim::<Seats>(target, program_id, Some(recipient))?;
         }
         _ => return Err(ProgramError::InvalidInstructionData),
     }
@@ -2023,31 +2022,29 @@ fn ix_close_seat(
         return Err(blubber::Error::from(ErrorKind::Unauthorized).into());
     }
 
-    let keys = [seat_owner];
-    Seats::with_edit(seats, program_id, Funding::Prepaid, |s| {
-        require_belongs_to_market(s.try_market()?, &market_addr)?;
+    pinocchio::edit_unchecked::<Seats>(seats, program_id, Grow::None, |s| {
+        require_belongs_to_market(s.market(), &market_addr)?;
         let cur = s
             .entries()
-            .try_get(&seat_owner)?
+            .get(&seat_owner)?
             .ok_or(ProgramError::from(ClobError::SeatNotFound))?;
         logic::check_seat_closeable(to_seat_state(cur)).map_err(map_logic_err)?;
-        let removed = s.entries_mut().remove_sorted(&keys)?;
-        if removed != 1 {
+        if s.entries().remove(&seat_owner)?.is_none() {
             return Err(ProgramError::from(ClobError::SeatNotFound).into());
         }
         Ok(())
     })?;
 
-    MarketHeader::with_edit(market, program_id, Funding::Prepaid, |m| {
+    pinocchio::edit_unchecked::<MarketHeader>(market, program_id, Grow::None, |m| {
         let next = snap
             .active_seats
             .checked_sub(1)
             .ok_or(ErrorKind::ArithmeticOverflow)?;
-        m.active_seats_mut().set(next)?;
+        m.set_active_seats(next);
         // Permanently latch wind-down mode on authority eviction so an authority
         // cannot cycle pause -> evict -> reclaim -> unpause to harvest seat rent.
         if !is_self && !snap.closing {
-            m.closing_mut().set(true)?;
+            m.set_closing(true);
         }
         Ok(())
     })?;
@@ -2092,13 +2089,13 @@ fn ix_withdraw_fees(
     let _ = require_spl_token_account(fee_destination_ata, &snap.quote_mint, &authority_addr)?;
 
     let next_fees = snap.totals.collected_quote_fees - amount;
-    MarketHeader::with_edit(market, program_id, Funding::Prepaid, |m| {
-        m.collected_quote_fees_mut().set(next_fees)?;
+    pinocchio::edit_unchecked::<MarketHeader>(market, program_id, Grow::None, |m| {
+        m.set_collected_quote_fees(next_fees);
         Ok(())
     })?;
 
     transfer_from_vault(quote_vault, fee_destination_ata, market, &snap, amount)?;
-    MarketHeader::with_read_checked(market, program_id, |_| Ok(()))?;
+    pinocchio::read::<MarketHeader>(market, program_id, |_| Ok(()))?;
     Ok(())
 }
 
@@ -2121,8 +2118,8 @@ fn ix_set_paused(
         return Err(ClobError::Paused.into());
     }
 
-    MarketHeader::with_edit(market, program_id, Funding::Prepaid, |m| {
-        m.paused_mut().set(paused)?;
+    pinocchio::edit_unchecked::<MarketHeader>(market, program_id, Grow::None, |m| {
+        m.set_paused(paused);
         Ok(())
     })?;
     Ok(())
@@ -2184,20 +2181,20 @@ fn ix_close_market(
     }
 
     read_book(bids, &market_addr, program_id, Side::Bid, |orders| {
-        if !orders.try_is_empty()? {
+        if !orders.is_empty() {
             return Err(ProgramError::from(ClobError::MarketNotEmpty).into());
         }
         Ok(())
     })?;
     read_book(asks, &market_addr, program_id, Side::Ask, |orders| {
-        if !orders.try_is_empty()? {
+        if !orders.is_empty() {
             return Err(ProgramError::from(ClobError::MarketNotEmpty).into());
         }
         Ok(())
     })?;
-    Seats::with_read(seats, program_id, |s| {
-        require_belongs_to_market(s.try_market()?, &market_addr)?;
-        if !s.entries().try_is_empty()? {
+    pinocchio::read_unchecked::<Seats>(seats, program_id, |s| {
+        require_belongs_to_market(s.market(), &market_addr)?;
+        if !s.entries()?.is_empty() {
             return Err(ProgramError::from(ClobError::MarketNotEmpty).into());
         }
         Ok(())
@@ -2213,9 +2210,9 @@ fn ix_close_market(
     close_vault_account(base_vault, recipient, market, &snap)?;
     close_vault_account(quote_vault, recipient, market, &snap)?;
 
-    BidsBook::close(bids, program_id, recipient)?;
-    AsksBook::close(asks, program_id, recipient)?;
-    Seats::close(seats, program_id, recipient)?;
-    MarketHeader::close(market, program_id, recipient)?;
+    pinocchio::close::<BidsBook>(bids, program_id, recipient)?;
+    pinocchio::close::<AsksBook>(asks, program_id, recipient)?;
+    pinocchio::close::<Seats>(seats, program_id, recipient)?;
+    pinocchio::close::<MarketHeader>(market, program_id, recipient)?;
     Ok(())
 }

@@ -1,10 +1,10 @@
-//! SPL Token allowlist and claim vault built with Pinocchio and Blubber.
+//! SPL Token allowlist and claim vault built with Pinocchio and Blubber v0.5.
 //!
 //! Shows:
 //! - Storing all per-user quotas in one sorted `Map<Address, QuotaEntry>`
-//! - Reserving spare bytes on creation (`with_reserve`) and paying growth from a PDA (`PdaPayer` + `EnsureSpare`)
+//! - Reserving spare bytes on creation and paying growth from a PDA (`Payer::Pda` + `Grow::Spare`)
 //! - Creating the vault ATA with `CreateIdempotent` so pre-creating it cannot block setup
-//! - Updating state before the SPL Token CPI, then checking the account with `with_read_checked`
+//! - Updating state before the SPL Token CPI, then re-checking the account with `pinocchio::read`
 //! - Verifying the compiled accounting functions in `src/logic.rs` directly with Verus
 
 #![cfg_attr(target_os = "solana", no_std)]
@@ -13,9 +13,9 @@
 pub mod logic;
 pub mod state;
 
-pub use state::{QuotaEntry, VaultConfig, VaultConfigInit, VaultConfigRef};
+pub use state::{QuotaEntry, VaultConfig, VaultConfigEdit, VaultConfigInit, VaultConfigView};
 
-use blubber::pinocchio::{CreateOptions, EditOptions, Funding, PdaPayer};
+use blubber::pinocchio::{self, Grow, Payer};
 use blubber::pinocchio_sdk::{
     cpi::{Seed, Signer},
     error::ProgramError,
@@ -48,7 +48,7 @@ blubber::pinocchio_sdk::no_allocator!();
 #[cfg(target_os = "solana")]
 blubber::pinocchio_sdk::nostd_panic_handler!();
 
-/// Program custom error codes (disjoint from Blubber's `0xB101..=0xB121`).
+/// Program custom error codes (disjoint from Blubber's `0xB101..=0xB122`).
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum VaultError {
@@ -112,7 +112,7 @@ fn from_quota_state(q: QuotaState) -> QuotaEntry {
 /// - `1`: `UpsertQuota { beneficiary, max_amount, expires_at }` (grows map using PDA rent payer)
 /// - `2`: `Claim { amount }` (beneficiary signs, updates accounting, transfers SPL tokens, re-checks account)
 /// - `3`: `RevokeQuota { beneficiary }` (removes entry, shrinks and refunds rent to rent payer PDA)
-/// - `4`: `PurgeExpired` (removes expired quotas with `try_retain`, shrinks and refunds rent)
+/// - `4`: `PurgeExpired` (removes expired quotas in place, shrinks and refunds rent)
 /// - `5`: `SetPaused { paused }` (flips pause flag with no resize or CPI)
 /// - `6`: `CloseVault` (requires zero quotas and zero tokens, returns rent to authority)
 pub fn process_instruction(
@@ -187,15 +187,15 @@ fn ix_init_vault(
         &bump_slice,
     ];
 
-    VaultConfig::create_with_options(
+    pinocchio::create::<VaultConfig>(
         vault,
         program_id,
-        CreateOptions::new(Funding::TopUp {
+        Payer::Signer {
             payer,
             system_program,
-        })
-        .with_reserve(INITIAL_SPARE_BYTES)
-        .with_pda_seeds(&vault_seeds),
+        },
+        INITIAL_SPARE_BYTES,
+        Some(&vault_seeds),
         VaultConfigInit {
             authority: authority_addr,
             mint: mint_addr,
@@ -256,11 +256,12 @@ fn ix_upsert_quota(
     require_distinct(vault, authority)?;
     require_distinct(vault, rent_payer)?;
 
-    // Read canonical bumps first so we can build `PdaPayer` seeds cleanly.
-    let (mint_addr, bump, rent_payer_bump) = VaultConfig::with_read(vault, program_id, |v| {
-        require_authority(v.try_authority()?, &authority_addr)?;
-        Ok((v.try_mint()?, v.try_bump()?, v.try_rent_payer_bump()?))
-    })?;
+    // Read canonical bumps and authorize BEFORE any resize or rent CPI.
+    let (mint_addr, bump, rent_payer_bump) =
+        pinocchio::read_unchecked_with::<VaultConfig, _>(vault, program_id, |v| {
+            require_authority(v.authority(), &authority_addr)?;
+            Ok((v.mint(), v.bump(), v.rent_payer_bump()))
+        })?;
     let bump_slice = [bump];
     require_pda_address_with_bump(
         &vault_addr,
@@ -276,30 +277,32 @@ fn ix_upsert_quota(
     let rp_seeds: [&[u8]; 3] = [RENT_PAYER_SEED, vault_addr.as_ref(), &rp_bump_slice];
     require_pda_address_with_bump(&rent_payer_addr, &rp_seeds, program_id)?;
 
-    let pda_payer = PdaPayer {
-        payer: rent_payer,
-        system_program,
-        seeds: &rp_seeds,
-    };
-
-    // `with_spare(64)` uses `Headroom::EnsureSpare(64)`: skips `resize` completely
+    // `Grow::Spare { bytes: 64, .. }` skips `resize` and `Rent::get()` completely
     // whenever existing spare bytes already cover a new 57-byte map entry.
-    VaultConfig::with_edit_options(
+    pinocchio::edit_unchecked::<VaultConfig>(
         vault,
         program_id,
-        EditOptions::new(Funding::TopUpSigned(&pda_payer)).with_spare(64),
+        Grow::Spare {
+            bytes: 64,
+            payer: Payer::Pda {
+                payer: rent_payer,
+                system_program,
+                seeds: &rp_seeds,
+            },
+        },
         |v| {
             let totals = VaultTotals {
-                total_allocated: v.try_total_allocated()?,
-                total_claimed: v.try_total_claimed()?,
+                total_allocated: v.total_allocated(),
+                total_claimed: v.total_claimed(),
             };
-            let existing = v.quotas().try_get(&beneficiary)?.map(to_quota_state);
+            let existing = v.quotas().get(&beneficiary)?.map(to_quota_state);
             let (next_totals, next_quota) =
                 logic::plan_upsert_quota(totals, existing, max_amount, has_expiry, expires_at)
                     .map_err(map_accounting_err)?;
-            v.total_allocated_mut().set(next_totals.total_allocated)?;
-            v.total_claimed_mut().set(next_totals.total_claimed)?;
-            v.quotas_mut()
+            v.set_total_allocated(next_totals.total_allocated);
+            v.set_total_claimed(next_totals.total_claimed);
+            let _ = v
+                .quotas()
                 .insert(beneficiary, from_quota_state(next_quota))?;
             Ok(())
         },
@@ -324,52 +327,46 @@ fn ix_claim(program_id: &Address, accounts: &mut [AccountView], payload: &[u8]) 
     let now = Clock::get()?.unix_timestamp;
 
     // Commit updated Blubber state BEFORE calling SPL Token.
-    let ((authority_addr, mint_addr, bump, vault_ata_bump), _commit) =
-        VaultConfig::with_edit_options(
-            vault,
-            program_id,
-            EditOptions::new(Funding::Prepaid),
-            |v| {
-                let authority_addr = v.try_authority()?;
-                let mint_addr = v.try_mint()?;
-                let bump = v.try_bump()?;
-                let vault_ata_bump = v.try_vault_ata_bump()?;
-                let bump_slice = [bump];
-                require_pda_address_with_bump(
-                    &vault_addr,
-                    &[
-                        VAULT_SEED,
-                        authority_addr.as_ref(),
-                        mint_addr.as_ref(),
-                        &bump_slice,
-                    ],
-                    program_id,
-                )?;
+    let (authority_addr, mint_addr, bump, vault_ata_bump) =
+        pinocchio::edit_unchecked_with::<VaultConfig, _>(vault, program_id, Grow::None, |v| {
+            let authority_addr = v.authority();
+            let mint_addr = v.mint();
+            let bump = v.bump();
+            let vault_ata_bump = v.vault_ata_bump();
+            let bump_slice = [bump];
+            require_pda_address_with_bump(
+                &vault_addr,
+                &[
+                    VAULT_SEED,
+                    authority_addr.as_ref(),
+                    mint_addr.as_ref(),
+                    &bump_slice,
+                ],
+                program_id,
+            )?;
 
-                let totals = VaultTotals {
-                    total_allocated: v.try_total_allocated()?,
-                    total_claimed: v.try_total_claimed()?,
-                };
-                let paused = v.try_paused()?;
-                let next_totals = {
-                    let mut quotas_mut = v.quotas_mut();
-                    let mut quotas = quotas_mut.fixed_mut()?;
-                    let mut entry_mut = quotas
-                        .get_mut(&beneficiary_addr)?
-                        .ok_or(ProgramError::from(VaultError::QuotaNotFound))?;
-                    let entry = entry_mut.try_get()?;
-                    let (next_totals, next_quota) =
-                        logic::plan_claim(totals, to_quota_state(entry), amount, now, paused)
-                            .map_err(map_accounting_err)?;
-                    entry_mut.set(from_quota_state(next_quota))?;
-                    next_totals
-                };
+            let totals = VaultTotals {
+                total_allocated: v.total_allocated(),
+                total_claimed: v.total_claimed(),
+            };
+            let paused = v.paused()?;
+            let next_totals = {
+                let mut quotas = v.quotas().fixed_mut()?;
+                let mut entry_mut = quotas
+                    .get_mut(&beneficiary_addr)?
+                    .ok_or(ProgramError::from(VaultError::QuotaNotFound))?;
+                let entry = entry_mut.get()?;
+                let (next_totals, next_quota) =
+                    logic::plan_claim(totals, to_quota_state(entry), amount, now, paused)
+                        .map_err(map_accounting_err)?;
+                entry_mut.set(from_quota_state(next_quota));
+                next_totals
+            };
 
-                v.total_allocated_mut().set(next_totals.total_allocated)?;
-                v.total_claimed_mut().set(next_totals.total_claimed)?;
-                Ok((authority_addr, mint_addr, bump, vault_ata_bump))
-            },
-        )?;
+            v.set_total_allocated(next_totals.total_allocated);
+            v.set_total_claimed(next_totals.total_claimed);
+            Ok((authority_addr, mint_addr, bump, vault_ata_bump))
+        })?;
 
     // Validate canonical vault ATA (owner, mint, no delegate/close authority) and beneficiary token account.
     let vault_balance = require_spl_token_vault_ata(
@@ -396,21 +393,21 @@ fn ix_claim(program_id: &Address, accounts: &mut [AccountView], payload: &[u8]) 
     Transfer::new(vault_ata, beneficiary_ata, vault, amount).invoke_signed(&[signer])?;
 
     // Re-check the account after the external CPI returns.
-    VaultConfig::with_read_checked(vault, program_id, |_| Ok(()))?;
+    pinocchio::read::<VaultConfig>(vault, program_id, |_| Ok(()))?;
     Ok(())
 }
 
 #[inline(always)]
 fn verify_vault_and_rent_payer(
-    v: &state::VaultConfigMut<'_>,
+    v: &VaultConfigEdit<'_>,
     authority_addr: &Address,
     vault_addr: &Address,
     rent_payer_addr: Option<&Address>,
     program_id: &Address,
 ) -> Result<(), blubber::Error> {
-    require_authority(v.try_authority()?, authority_addr)?;
-    let mint_addr = v.try_mint()?;
-    let bump_slice = [v.try_bump()?];
+    require_authority(v.authority(), authority_addr)?;
+    let mint_addr = v.mint();
+    let bump_slice = [v.bump()];
     require_pda_address_with_bump(
         vault_addr,
         &[
@@ -422,7 +419,7 @@ fn verify_vault_and_rent_payer(
         program_id,
     )?;
     if let Some(rp_addr) = rent_payer_addr {
-        let rp_bump = [v.try_rent_payer_bump()?];
+        let rp_bump = [v.rent_payer_bump()];
         require_pda_address_with_bump(
             rp_addr,
             &[RENT_PAYER_SEED, vault_addr.as_ref(), &rp_bump],
@@ -450,14 +447,7 @@ fn ix_revoke_quota(
     require_distinct(vault, authority)?;
     require_distinct(vault, rent_payer)?;
 
-    // Only refund freed rent into `rent_payer` if it is already rent-exempt;
-    // otherwise a small shrink (< 890,880 lamports) into a 0-lamport PDA fails runtime rent checks.
-    let mut opts = EditOptions::new(Funding::Prepaid);
-    if rent_payer.lamports() > 0 {
-        opts = opts.with_refund(rent_payer);
-    }
-
-    VaultConfig::with_edit_options(vault, program_id, opts, |v| {
+    pinocchio::edit_unchecked::<VaultConfig>(vault, program_id, Grow::None, |v| {
         verify_vault_and_rent_payer(
             v,
             &authority_addr,
@@ -467,19 +457,20 @@ fn ix_revoke_quota(
         )?;
         let entry = v
             .quotas()
-            .try_get(&beneficiary)?
+            .get(&beneficiary)?
             .ok_or(ProgramError::from(VaultError::QuotaNotFound))?;
         let totals = VaultTotals {
-            total_allocated: v.try_total_allocated()?,
-            total_claimed: v.try_total_claimed()?,
+            total_allocated: v.total_allocated(),
+            total_claimed: v.total_claimed(),
         };
         let next_totals =
             logic::plan_revoke_quota(totals, to_quota_state(entry)).map_err(map_accounting_err)?;
-        v.total_allocated_mut().set(next_totals.total_allocated)?;
-        v.quotas_mut().remove(&beneficiary)?;
-        v.shrink_to_fit()?;
+        v.set_total_allocated(next_totals.total_allocated);
+        let _ = v.quotas().remove(&beneficiary)?;
         Ok(())
     })?;
+
+    pinocchio_guard::trim_with_safe_refund::<VaultConfig>(vault, program_id, rent_payer)?;
     Ok(())
 }
 
@@ -501,14 +492,7 @@ fn ix_purge_expired(
     require_distinct(vault, rent_payer)?;
     let now = Clock::get()?.unix_timestamp;
 
-    // Only refund freed rent into `rent_payer` if it is already rent-exempt;
-    // otherwise a small shrink (< 890,880 lamports) into a 0-lamport PDA fails runtime rent checks.
-    let mut opts = EditOptions::new(Funding::Prepaid);
-    if rent_payer.lamports() > 0 {
-        opts = opts.with_refund(rent_payer);
-    }
-
-    VaultConfig::with_edit_options(vault, program_id, opts, |v| {
+    pinocchio::edit_unchecked::<VaultConfig>(vault, program_id, Grow::None, |v| {
         verify_vault_and_rent_payer(
             v,
             &authority_addr,
@@ -517,23 +501,44 @@ fn ix_purge_expired(
             program_id,
         )?;
         let mut totals = VaultTotals {
-            total_allocated: v.try_total_allocated()?,
-            total_claimed: v.try_total_claimed()?,
+            total_allocated: v.total_allocated(),
+            total_claimed: v.total_claimed(),
         };
-        v.quotas_mut().try_retain(|_, entry| {
-            let expired = entry.expires_at.into_inner().is_some_and(|ts| now > ts);
-            if expired {
-                totals = logic::plan_revoke_quota(totals, to_quota_state(entry))
-                    .map_err(map_accounting_err)?;
-                Ok(false)
-            } else {
-                Ok(true)
+        // Single-pass reverse cursor bounded by `upper` and capped per instruction so arbitrarily
+        // large expired backlogs can always be drained across transactions within Solana CU limits.
+        const MAX_PURGES_PER_IX: usize = 32;
+        let mut upper: Option<Address> = None;
+        let mut purged = 0usize;
+        while purged < MAX_PURGES_PER_IX {
+            let mut next_expired = None;
+            {
+                let quotas = v.quotas().as_ref()?;
+                let iter = match upper.as_ref() {
+                    Some(hi) => quotas.range(..hi)?,
+                    None => quotas.iter(),
+                };
+                for item in iter.rev() {
+                    let (key, entry) = item?;
+                    if entry.expires_at.into_inner().is_some_and(|ts| now > ts) {
+                        next_expired = Some((key, entry));
+                        break;
+                    }
+                }
             }
-        })?;
-        v.total_allocated_mut().set(totals.total_allocated)?;
-        v.shrink_to_fit()?;
+            let Some((key, entry)) = next_expired else {
+                break;
+            };
+            upper = Some(key);
+            totals = logic::plan_revoke_quota(totals, to_quota_state(entry))
+                .map_err(map_accounting_err)?;
+            let _ = v.quotas().remove(&key)?;
+            purged += 1;
+        }
+        v.set_total_allocated(totals.total_allocated);
         Ok(())
     })?;
+
+    pinocchio_guard::trim_with_safe_refund::<VaultConfig>(vault, program_id, rent_payer)?;
     Ok(())
 }
 
@@ -553,9 +558,9 @@ fn ix_set_paused(
     let vault_addr = *vault.address();
     require_distinct(vault, authority)?;
 
-    VaultConfig::with_edit_options(vault, program_id, EditOptions::new(Funding::Prepaid), |v| {
+    pinocchio::edit_unchecked::<VaultConfig>(vault, program_id, Grow::None, |v| {
         verify_vault_and_rent_payer(v, &authority_addr, &vault_addr, None, program_id)?;
-        v.paused_mut().set(paused)?;
+        v.set_paused(paused);
         Ok(())
     })?;
     Ok(())
@@ -586,50 +591,51 @@ fn ix_close_vault(
     require_program(system_program, &pinocchio_system::ID)?;
 
     // Verify authority, canonical PDAs, canonical vault ATA balance, and close safety before any CPI.
-    let (mint_addr, bump, rent_payer_bump) = VaultConfig::with_read(vault, program_id, |v| {
-        let stored_auth = v.try_authority()?;
-        require_authority(stored_auth, &authority_addr)?;
-        require_authority(stored_auth, &dest_addr)?;
-        let mint_addr = v.try_mint()?;
-        let bump = v.try_bump()?;
-        let rent_payer_bump = v.try_rent_payer_bump()?;
-        let vault_ata_bump = v.try_vault_ata_bump()?;
+    let (mint_addr, bump, rent_payer_bump) =
+        pinocchio::read_unchecked_with::<VaultConfig, _>(vault, program_id, |v| {
+            let stored_auth = v.authority();
+            require_authority(stored_auth, &authority_addr)?;
+            require_authority(stored_auth, &dest_addr)?;
+            let mint_addr = v.mint();
+            let bump = v.bump();
+            let rent_payer_bump = v.rent_payer_bump();
+            let vault_ata_bump = v.vault_ata_bump();
 
-        let bump_slice = [bump];
-        require_pda_address_with_bump(
-            &vault_addr,
-            &[
-                VAULT_SEED,
-                authority_addr.as_ref(),
-                mint_addr.as_ref(),
-                &bump_slice,
-            ],
-            program_id,
-        )?;
-        let rp_bump_slice = [rent_payer_bump];
-        require_pda_address_with_bump(
-            &rent_payer_addr,
-            &[RENT_PAYER_SEED, vault_addr.as_ref(), &rp_bump_slice],
-            program_id,
-        )?;
+            let bump_slice = [bump];
+            require_pda_address_with_bump(
+                &vault_addr,
+                &[
+                    VAULT_SEED,
+                    authority_addr.as_ref(),
+                    mint_addr.as_ref(),
+                    &bump_slice,
+                ],
+                program_id,
+            )?;
+            let rp_bump_slice = [rent_payer_bump];
+            require_pda_address_with_bump(
+                &rent_payer_addr,
+                &[RENT_PAYER_SEED, vault_addr.as_ref(), &rp_bump_slice],
+                program_id,
+            )?;
 
-        let vault_token_balance = require_spl_token_vault_ata(
-            vault_ata,
-            &mint_addr,
-            &vault_addr,
-            vault_ata_bump,
-            &pinocchio_associated_token_account::ID,
-        )?;
-        let totals = VaultTotals {
-            total_allocated: v.try_total_allocated()?,
-            total_claimed: v.try_total_claimed()?,
-        };
-        let active_entries = u32::try_from(v.quotas().try_len()?).unwrap_or(u32::MAX);
-        if !logic::can_close_vault(totals, active_entries, vault_token_balance) {
-            return Err(ProgramError::from(VaultError::VaultNotEmpty).into());
-        }
-        Ok((mint_addr, bump, rent_payer_bump))
-    })?;
+            let vault_token_balance = require_spl_token_vault_ata(
+                vault_ata,
+                &mint_addr,
+                &vault_addr,
+                vault_ata_bump,
+                &pinocchio_associated_token_account::ID,
+            )?;
+            let totals = VaultTotals {
+                total_allocated: v.total_allocated(),
+                total_claimed: v.total_claimed(),
+            };
+            let active_entries = u32::try_from(v.quotas()?.len()).unwrap_or(u32::MAX);
+            if !logic::can_close_vault(totals, active_entries, vault_token_balance) {
+                return Err(ProgramError::from(VaultError::VaultNotEmpty).into());
+            }
+            Ok((mint_addr, bump, rent_payer_bump))
+        })?;
 
     // Close the canonical vault ATA so its rent returns to `destination`.
     let bump_slice = [bump];
@@ -661,9 +667,10 @@ fn ix_close_vault(
     }
 
     // Finally close the Blubber `VaultConfig` account itself.
-    VaultConfig::with_close(vault, program_id, destination, |v| {
-        require_authority(v.try_authority()?, &authority_addr)?;
+    pinocchio::read_unchecked::<VaultConfig>(vault, program_id, |v| {
+        require_authority(v.authority(), &authority_addr)?;
         Ok(())
     })?;
+    pinocchio::close::<VaultConfig>(vault, program_id, destination)?;
     Ok(())
 }

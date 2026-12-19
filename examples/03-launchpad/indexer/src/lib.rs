@@ -58,12 +58,12 @@ fn check_account_metadata(
 
 fn snapshot_curve_prefix(prefix: &CurveRef<'_>) -> Result<CurveReserveSnapshot, blubber::Error> {
     Ok(CurveReserveSnapshot {
-        complete: prefix.try_complete()?,
-        virtual_sol_reserves: prefix.try_virtual_sol_reserves()?,
-        virtual_token_reserves: prefix.try_virtual_token_reserves()?,
-        real_sol_reserves: prefix.try_real_sol_reserves()?,
-        real_token_reserves: prefix.try_real_token_reserves()?,
-        total_fee_bps: prefix.try_total_fee_bps()?,
+        complete: prefix.complete()?,
+        virtual_sol_reserves: prefix.virtual_sol_reserves()?,
+        virtual_token_reserves: prefix.virtual_token_reserves()?,
+        real_sol_reserves: prefix.real_sol_reserves()?,
+        real_token_reserves: prefix.real_token_reserves()?,
+        total_fee_bps: prefix.total_fee_bps()?,
     })
 }
 
@@ -143,30 +143,30 @@ pub fn decode_launchpad_account(data: &[u8]) -> Result<Option<IndexedAccount>, b
         return Ok(None);
     };
     if disc == GlobalConfig::DISCRIMINATOR {
-        let g = GlobalConfig::load(data)?;
+        let g = GlobalConfig::read(data)?;
         return Ok(Some(IndexedAccount::Global {
-            protocol_name: g.try_protocol_name()?.to_owned(),
-            default_fee_bps: g.try_default_fee_bps()?,
-            paused: g.try_paused()?,
+            protocol_name: g.protocol_name()?.to_owned(),
+            default_fee_bps: g.default_fee_bps(),
+            paused: g.paused()?,
         }));
     }
     if disc == Curve::DISCRIMINATOR {
-        let c = Curve::load(data)?;
-        let graduation_label = match c.try_graduation_target()? {
+        let c = Curve::read(data)?;
+        let graduation_label = match c.graduation_target()? {
             GraduationTargetRef::Pending => "pending".to_owned(),
             GraduationTargetRef::Raydium { .. } => "raydium".to_owned(),
-            GraduationTargetRef::CustomDex(dex) => dex.try_label()?.to_owned(),
+            GraduationTargetRef::CustomDex(dex) => dex.label()?.to_owned(),
         };
         return Ok(Some(IndexedAccount::Curve {
-            symbol: c.try_symbol()?.to_owned(),
-            name: c.try_name()?.to_owned(),
-            uri: c.try_uri()?.to_owned(),
-            complete: c.try_complete()?,
-            virtual_sol_reserves: c.try_virtual_sol_reserves()?,
-            virtual_token_reserves: c.try_virtual_token_reserves()?,
-            real_sol_reserves: c.try_real_sol_reserves()?,
-            tag_count: u32::try_from(c.tags().try_len()?).unwrap_or(u32::MAX),
-            fee_split_count: u32::try_from(c.fee_splits().try_len()?).unwrap_or(u32::MAX),
+            symbol: c.symbol()?.to_owned(),
+            name: c.name()?.to_owned(),
+            uri: c.uri()?.to_owned(),
+            complete: c.complete()?,
+            virtual_sol_reserves: c.virtual_sol_reserves(),
+            virtual_token_reserves: c.virtual_token_reserves(),
+            real_sol_reserves: c.real_sol_reserves(),
+            tag_count: u32::try_from(c.tags()?.len()).unwrap_or(u32::MAX),
+            fee_split_count: u32::try_from(c.fee_splits()?.len()).unwrap_or(u32::MAX),
             graduation_label,
         }));
     }
@@ -176,7 +176,7 @@ pub fn decode_launchpad_account(data: &[u8]) -> Result<Option<IndexedAccount>, b
 #[cfg(test)]
 mod tests {
     use super::*;
-    use blubber::{Address, FixedOption, SliceStore};
+    use blubber::{Address, FixedOption};
     use blubber_example_launchpad::{CurveInit, FeeShare, GlobalConfigInit, GraduationTargetInit};
 
     #[test]
@@ -186,9 +186,8 @@ mod tests {
         let pool = Address::new_from_array([3; 32]);
 
         let mut global_buf = vec![0u8; 512];
-        let mut store = SliceStore::new(&mut global_buf);
-        let g = GlobalConfig::initialize(
-            &mut store,
+        let g_len = GlobalConfig::init(
+            &mut global_buf,
             GlobalConfigInit {
                 admin,
                 fee_vault: admin,
@@ -201,8 +200,7 @@ mod tests {
                 protocol_name: "BlubberPump",
             },
         )
-        .unwrap();
-        let g_len = g.commit().unwrap().used_len as usize;
+        .unwrap() as usize;
 
         assert_eq!(
             decode_launchpad_account(&global_buf[..g_len]).unwrap(),
@@ -214,9 +212,8 @@ mod tests {
         );
 
         let mut curve_buf = vec![0u8; 1024];
-        let mut store = SliceStore::new(&mut curve_buf);
-        let c = Curve::initialize(
-            &mut store,
+        let c_len = Curve::init(
+            &mut curve_buf,
             CurveInit {
                 mint,
                 creator: admin,
@@ -244,8 +241,7 @@ mod tests {
                 },
             },
         )
-        .unwrap();
-        let c_len = c.commit().unwrap().used_len as usize;
+        .unwrap() as usize;
 
         let indexed = decode_launchpad_account(&curve_buf[..c_len])
             .unwrap()
@@ -297,9 +293,8 @@ mod tests {
         let mint = Address::new_from_array([2; 32]);
         let pool = Address::new_from_array([3; 32]);
         let mut curve_buf = vec![0u8; 1024];
-        let mut store = SliceStore::new(&mut curve_buf);
-        let c = Curve::initialize(
-            &mut store,
+        let c_len = Curve::init(
+            &mut curve_buf,
             CurveInit {
                 mint,
                 creator: admin,
@@ -327,8 +322,7 @@ mod tests {
                 },
             },
         )
-        .unwrap();
-        let c_len = c.commit().unwrap().used_len as usize;
+        .unwrap() as usize;
         (curve_buf, c_len)
     }
 

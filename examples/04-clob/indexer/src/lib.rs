@@ -13,7 +13,7 @@ use blubber_example_clob::{
 /// Top-of-book resting order at the best price (price in ticks and size in base lots).
 ///
 /// Reports the single highest-priority resting order returned by
-/// `orders.try_last_key_value()` (highest price and earliest sequence on bids;
+/// `orders.last_key_value()` (highest price and earliest sequence on bids;
 /// lowest price and earliest sequence on asks), **not** aggregated price-level
 /// depth across multiple orders sharing that price.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -102,22 +102,22 @@ fn snapshot_market_prefix(
     prefix: &MarketHeaderRef<'_>,
 ) -> Result<MarketFixedPrefixSnapshot, blubber::Error> {
     Ok(MarketFixedPrefixSnapshot {
-        authority: prefix.try_authority()?,
-        base_mint: prefix.try_base_mint()?,
-        quote_mint: prefix.try_quote_mint()?,
-        paused: prefix.try_paused()?,
-        closing: prefix.try_closing()?,
-        taker_fee_bps: prefix.try_taker_fee_bps()?,
-        base_lot_size: prefix.try_base_lot_size()?,
-        quote_lot_size: prefix.try_quote_lot_size()?,
-        tick_size: prefix.try_tick_size()?,
-        next_seq: prefix.try_next_seq()?,
-        collected_quote_fees: prefix.try_collected_quote_fees()?,
-        total_base_locked: prefix.try_total_base_locked()?,
-        total_quote_locked: prefix.try_total_quote_locked()?,
-        active_bids: prefix.try_active_bids()?,
-        active_asks: prefix.try_active_asks()?,
-        active_seats: prefix.try_active_seats()?,
+        authority: prefix.authority()?,
+        base_mint: prefix.base_mint()?,
+        quote_mint: prefix.quote_mint()?,
+        paused: prefix.paused()?,
+        closing: prefix.closing()?,
+        taker_fee_bps: prefix.taker_fee_bps()?,
+        base_lot_size: prefix.base_lot_size()?,
+        quote_lot_size: prefix.quote_lot_size()?,
+        tick_size: prefix.tick_size()?,
+        next_seq: prefix.next_seq()?,
+        collected_quote_fees: prefix.collected_quote_fees()?,
+        total_base_locked: prefix.total_base_locked()?,
+        total_quote_locked: prefix.total_quote_locked()?,
+        active_bids: prefix.active_bids()?,
+        active_asks: prefix.active_asks()?,
+        active_seats: prefix.active_seats()?,
     })
 }
 
@@ -172,7 +172,7 @@ fn decode_top_of_book(
     side: logic::Side,
     orders: MapRef<'_, u128, OrderSlot>,
 ) -> Result<Option<TopOfBook>, blubber::Error> {
-    Ok(orders.try_last_key_value()?.map(|(key, slot)| {
+    Ok(orders.iter().next_back().transpose()?.map(|(key, slot)| {
         let (price_ticks, _) = logic::decode_order_key(side, key);
         TopOfBook {
             price_ticks,
@@ -211,54 +211,54 @@ pub fn decode_clob_account(data: &[u8]) -> Result<Option<IndexedAccount>, blubbe
         return Ok(None);
     };
     if disc == MarketHeader::DISCRIMINATOR {
-        let m = MarketHeader::load(data)?;
+        let m = MarketHeader::read(data)?;
         return Ok(Some(IndexedAccount::MarketHeader {
-            authority: m.try_authority()?,
-            base_mint: m.try_base_mint()?,
-            quote_mint: m.try_quote_mint()?,
-            base_vault: m.try_base_vault()?,
-            quote_vault: m.try_quote_vault()?,
-            paused: m.try_paused()?,
-            closing: m.try_closing()?,
-            taker_fee_bps: m.try_taker_fee_bps()?,
-            base_lot_size: m.try_base_lot_size()?,
-            quote_lot_size: m.try_quote_lot_size()?,
-            tick_size: m.try_tick_size()?,
-            next_seq: m.try_next_seq()?,
-            collected_quote_fees: m.try_collected_quote_fees()?,
-            total_base_locked: m.try_total_base_locked()?,
-            total_quote_locked: m.try_total_quote_locked()?,
-            active_bids: m.try_active_bids()?,
-            active_asks: m.try_active_asks()?,
-            active_seats: m.try_active_seats()?,
-            label: m.try_label()?.to_owned(),
+            authority: m.authority(),
+            base_mint: m.base_mint(),
+            quote_mint: m.quote_mint(),
+            base_vault: m.base_vault(),
+            quote_vault: m.quote_vault(),
+            paused: m.paused()?,
+            closing: m.closing()?,
+            taker_fee_bps: m.taker_fee_bps(),
+            base_lot_size: m.base_lot_size(),
+            quote_lot_size: m.quote_lot_size(),
+            tick_size: m.tick_size(),
+            next_seq: m.next_seq(),
+            collected_quote_fees: m.collected_quote_fees(),
+            total_base_locked: m.total_base_locked(),
+            total_quote_locked: m.total_quote_locked(),
+            active_bids: m.active_bids(),
+            active_asks: m.active_asks(),
+            active_seats: m.active_seats(),
+            label: m.label()?.to_owned(),
         }));
     }
     if disc == BidsBook::DISCRIMINATOR {
-        let b = BidsBook::load(data)?;
-        let orders = b.orders();
+        let b = BidsBook::read(data)?;
+        let orders = b.orders()?;
         let best_bid = decode_top_of_book(logic::Side::Bid, orders)?;
         return Ok(Some(IndexedAccount::BidsBook {
-            market: b.try_market()?,
-            order_count: u32::try_from(orders.try_len()?).unwrap_or(u32::MAX),
+            market: b.market(),
+            order_count: u32::try_from(orders.len()).unwrap_or(u32::MAX),
             best_bid,
         }));
     }
     if disc == AsksBook::DISCRIMINATOR {
-        let a = AsksBook::load(data)?;
-        let orders = a.orders();
+        let a = AsksBook::read(data)?;
+        let orders = a.orders()?;
         let best_ask = decode_top_of_book(logic::Side::Ask, orders)?;
         return Ok(Some(IndexedAccount::AsksBook {
-            market: a.try_market()?,
-            order_count: u32::try_from(orders.try_len()?).unwrap_or(u32::MAX),
+            market: a.market(),
+            order_count: u32::try_from(orders.len()).unwrap_or(u32::MAX),
             best_ask,
         }));
     }
     if disc == Seats::DISCRIMINATOR {
-        let s = Seats::load(data)?;
+        let s = Seats::read(data)?;
         return Ok(Some(IndexedAccount::Seats {
-            market: s.try_market()?,
-            seat_count: u32::try_from(s.entries().try_len()?).unwrap_or(u32::MAX),
+            market: s.market(),
+            seat_count: u32::try_from(s.entries()?.len()).unwrap_or(u32::MAX),
         }));
     }
     Ok(None)
@@ -267,7 +267,6 @@ pub fn decode_clob_account(data: &[u8]) -> Result<Option<IndexedAccount>, blubbe
 #[cfg(test)]
 mod tests {
     use super::*;
-    use blubber::SliceStore;
     use blubber_example_clob::{
         AsksBookInit, BidsBookInit, MarketHeaderInit, OrderSlot, SeatBalance, SeatsInit,
     };
@@ -285,9 +284,8 @@ mod tests {
 
         // 1. MarketHeader + fixed-prefix dataSlice.
         let mut header_buf = vec![0u8; 512];
-        let mut store = SliceStore::new(&mut header_buf);
-        let h = MarketHeader::initialize(
-            &mut store,
+        let h_len = MarketHeader::init(
+            &mut header_buf,
             MarketHeaderInit {
                 authority,
                 base_mint,
@@ -316,8 +314,7 @@ mod tests {
                 label: "SOL/USDC",
             },
         )
-        .unwrap();
-        let h_len = h.commit().unwrap().used_len as usize;
+        .unwrap() as usize;
 
         assert_eq!(
             decode_clob_account(&header_buf[..h_len]).unwrap(),
@@ -370,18 +367,16 @@ mod tests {
 
         // 2. BidsBook: highest price, earliest sequence sits at tail.
         let mut bids_buf = vec![0u8; 1024];
-        let mut store = SliceStore::new(&mut bids_buf);
-        let bids = BidsBook::initialize(
-            &mut store,
+        let empty_bids_len = BidsBook::init(
+            &mut bids_buf,
             BidsBookInit {
                 market,
                 bump: 254,
                 orders: &[],
             },
         )
-        .unwrap();
+        .unwrap() as usize;
         // Empty book returns best_bid = None.
-        let empty_bids_len = bids.commit().unwrap().used_len as usize;
         assert_eq!(
             decode_clob_account(&bids_buf[..empty_bids_len]).unwrap(),
             Some(IndexedAccount::BidsBook {
@@ -392,9 +387,8 @@ mod tests {
         );
 
         let mut bids_buf = vec![0u8; 1024];
-        let mut store = SliceStore::new(&mut bids_buf);
-        let mut bids = BidsBook::initialize(
-            &mut store,
+        BidsBook::init(
+            &mut bids_buf,
             BidsBookInit {
                 market,
                 bump: 254,
@@ -402,38 +396,35 @@ mod tests {
             },
         )
         .unwrap();
-        bids.orders_mut()
-            .insert(
+        let bids_len = BidsBook::edit(&mut bids_buf, |bids| {
+            bids.orders().insert(
                 logic::encode_bid_key(100, 1),
                 OrderSlot {
                     maker: alice,
                     base_lots: 5,
                     client_order_id: 1,
                 },
-            )
-            .unwrap();
-        bids.orders_mut()
-            .insert(
+            )?;
+            bids.orders().insert(
                 logic::encode_bid_key(105, 3),
                 OrderSlot {
                     maker: bob,
                     base_lots: 9,
                     client_order_id: 2,
                 },
-            )
-            .unwrap();
-        // Earlier seq at same best price (105, seq 2) beats (105, seq 3).
-        bids.orders_mut()
-            .insert(
+            )?;
+            // Earlier seq at same best price (105, seq 2) beats (105, seq 3).
+            bids.orders().insert(
                 logic::encode_bid_key(105, 2),
                 OrderSlot {
                     maker: alice,
                     base_lots: 12,
                     client_order_id: 3,
                 },
-            )
-            .unwrap();
-        let bids_len = bids.commit().unwrap().used_len as usize;
+            )?;
+            Ok(bids.used_len() as usize)
+        })
+        .unwrap();
         assert_eq!(
             decode_clob_account(&bids_buf[..bids_len]).unwrap(),
             Some(IndexedAccount::BidsBook {
@@ -448,9 +439,8 @@ mod tests {
 
         // 3. AsksBook: lowest price, earliest sequence sits at tail.
         let mut asks_buf = vec![0u8; 1024];
-        let mut store = SliceStore::new(&mut asks_buf);
-        let mut asks = AsksBook::initialize(
-            &mut store,
+        AsksBook::init(
+            &mut asks_buf,
             AsksBookInit {
                 market,
                 bump: 253,
@@ -458,38 +448,35 @@ mod tests {
             },
         )
         .unwrap();
-        asks.orders_mut()
-            .insert(
+        let asks_len = AsksBook::edit(&mut asks_buf, |asks| {
+            asks.orders().insert(
                 logic::encode_ask_key(112, 1),
                 OrderSlot {
                     maker: bob,
                     base_lots: 8,
                     client_order_id: 10,
                 },
-            )
-            .unwrap();
-        asks.orders_mut()
-            .insert(
+            )?;
+            asks.orders().insert(
                 logic::encode_ask_key(108, 5),
                 OrderSlot {
                     maker: bob,
                     base_lots: 4,
                     client_order_id: 11,
                 },
-            )
-            .unwrap();
-        // Earlier seq at same lowest price (108, seq 4) beats (108, seq 5).
-        asks.orders_mut()
-            .insert(
+            )?;
+            // Earlier seq at same lowest price (108, seq 4) beats (108, seq 5).
+            asks.orders().insert(
                 logic::encode_ask_key(108, 4),
                 OrderSlot {
                     maker: alice,
                     base_lots: 7,
                     client_order_id: 12,
                 },
-            )
-            .unwrap();
-        let asks_len = asks.commit().unwrap().used_len as usize;
+            )?;
+            Ok(asks.used_len() as usize)
+        })
+        .unwrap();
         assert_eq!(
             decode_clob_account(&asks_buf[..asks_len]).unwrap(),
             Some(IndexedAccount::AsksBook {
@@ -504,9 +491,8 @@ mod tests {
 
         // 4. Seats.
         let mut seats_buf = vec![0u8; 1024];
-        let mut store = SliceStore::new(&mut seats_buf);
-        let mut seats = Seats::initialize(
-            &mut store,
+        Seats::init(
+            &mut seats_buf,
             SeatsInit {
                 market,
                 bump: 252,
@@ -521,9 +507,12 @@ mod tests {
             quote_locked: 0,
             open_orders: 0,
         };
-        seats.entries_mut().insert(alice, zero).unwrap();
-        seats.entries_mut().insert(bob, zero).unwrap();
-        let seats_len = seats.commit().unwrap().used_len as usize;
+        let seats_len = Seats::edit(&mut seats_buf, |seats| {
+            seats.entries().insert(alice, zero)?;
+            seats.entries().insert(bob, zero)?;
+            Ok(seats.used_len() as usize)
+        })
+        .unwrap();
         assert_eq!(
             decode_clob_account(&seats_buf[..seats_len]).unwrap(),
             Some(IndexedAccount::Seats {
@@ -534,17 +523,15 @@ mod tests {
 
         // 5. Empty AsksBook and empty Seats decode cleanly.
         let mut empty_asks_buf = vec![0u8; 256];
-        let mut store = SliceStore::new(&mut empty_asks_buf);
-        let empty_asks = AsksBook::initialize(
-            &mut store,
+        let empty_asks_len = AsksBook::init(
+            &mut empty_asks_buf,
             AsksBookInit {
                 market,
                 bump: 253,
                 orders: &[],
             },
         )
-        .unwrap();
-        let empty_asks_len = empty_asks.commit().unwrap().used_len as usize;
+        .unwrap() as usize;
         assert_eq!(
             decode_clob_account(&empty_asks_buf[..empty_asks_len]).unwrap(),
             Some(IndexedAccount::AsksBook {
@@ -555,17 +542,15 @@ mod tests {
         );
 
         let mut empty_seats_buf = vec![0u8; 256];
-        let mut store = SliceStore::new(&mut empty_seats_buf);
-        let empty_seats = Seats::initialize(
-            &mut store,
+        let empty_seats_len = Seats::init(
+            &mut empty_seats_buf,
             SeatsInit {
                 market,
                 bump: 252,
                 entries: &[],
             },
         )
-        .unwrap();
-        let empty_seats_len = empty_seats.commit().unwrap().used_len as usize;
+        .unwrap() as usize;
         assert_eq!(
             decode_clob_account(&empty_seats_buf[..empty_seats_len]).unwrap(),
             Some(IndexedAccount::Seats {
@@ -593,9 +578,8 @@ mod tests {
         let base_vault = Address::new_from_array([4; 32]);
         let quote_vault = Address::new_from_array([5; 32]);
         let mut buf = vec![0u8; 512];
-        let mut store = SliceStore::new(&mut buf);
-        let h = MarketHeader::initialize(
-            &mut store,
+        let len = MarketHeader::init(
+            &mut buf,
             MarketHeaderInit {
                 authority,
                 base_mint,
@@ -624,8 +608,7 @@ mod tests {
                 label,
             },
         )
-        .unwrap();
-        let len = h.commit().unwrap().used_len as usize;
+        .unwrap() as usize;
         (buf, len)
     }
 
@@ -770,9 +753,8 @@ mod tests {
 
         // Unsorted map entries in BidsBook fail with UnsortedKeys.
         let mut bids_buf = vec![0u8; 1024];
-        let mut store = SliceStore::new(&mut bids_buf);
-        let mut bids = BidsBook::initialize(
-            &mut store,
+        BidsBook::init(
+            &mut bids_buf,
             BidsBookInit {
                 market,
                 bump: 254,
@@ -787,9 +769,12 @@ mod tests {
             base_lots: 5,
             client_order_id: 1,
         };
-        bids.orders_mut().insert(k1, slot).unwrap();
-        bids.orders_mut().insert(k2, slot).unwrap();
-        let bids_len = bids.commit().unwrap().used_len as usize;
+        let bids_len = BidsBook::edit(&mut bids_buf, |bids| {
+            bids.orders().insert(k1, slot)?;
+            bids.orders().insert(k2, slot)?;
+            Ok(bids.used_len() as usize)
+        })
+        .unwrap();
         let mut corrupt_bids = bids_buf[..bids_len].to_vec();
         let p1 = corrupt_bids
             .windows(16)
@@ -810,9 +795,8 @@ mod tests {
 
         // Unsorted map entries in AsksBook fail with UnsortedKeys.
         let mut asks_buf = vec![0u8; 1024];
-        let mut store = SliceStore::new(&mut asks_buf);
-        let mut asks = AsksBook::initialize(
-            &mut store,
+        AsksBook::init(
+            &mut asks_buf,
             AsksBookInit {
                 market,
                 bump: 253,
@@ -822,9 +806,12 @@ mod tests {
         .unwrap();
         let ak1 = logic::encode_ask_key(112, 1);
         let ak2 = logic::encode_ask_key(108, 2);
-        asks.orders_mut().insert(ak1, slot).unwrap();
-        asks.orders_mut().insert(ak2, slot).unwrap();
-        let asks_len = asks.commit().unwrap().used_len as usize;
+        let asks_len = AsksBook::edit(&mut asks_buf, |asks| {
+            asks.orders().insert(ak1, slot)?;
+            asks.orders().insert(ak2, slot)?;
+            Ok(asks.used_len() as usize)
+        })
+        .unwrap();
         let mut corrupt_asks = asks_buf[..asks_len].to_vec();
         let ap1 = corrupt_asks
             .windows(16)
@@ -845,9 +832,8 @@ mod tests {
 
         // Unsorted map entries in Seats fail with UnsortedKeys.
         let mut seats_buf = vec![0u8; 1024];
-        let mut store = SliceStore::new(&mut seats_buf);
-        let mut seats = Seats::initialize(
-            &mut store,
+        Seats::init(
+            &mut seats_buf,
             SeatsInit {
                 market,
                 bump: 252,
@@ -862,9 +848,12 @@ mod tests {
             quote_locked: 0,
             open_orders: 0,
         };
-        seats.entries_mut().insert(alice, bal).unwrap();
-        seats.entries_mut().insert(bob, bal).unwrap();
-        let seats_len = seats.commit().unwrap().used_len as usize;
+        let seats_len = Seats::edit(&mut seats_buf, |seats| {
+            seats.entries().insert(alice, bal)?;
+            seats.entries().insert(bob, bal)?;
+            Ok(seats.used_len() as usize)
+        })
+        .unwrap();
         let mut corrupt_seats = seats_buf[..seats_len].to_vec();
         let sp1 = corrupt_seats
             .windows(32)

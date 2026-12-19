@@ -13,8 +13,13 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
-use blubber::pinocchio_sdk::{address::address_eq, error::ProgramError, AccountView, Address};
-use blubber::{Error as BlubberError, ErrorKind};
+use blubber::pinocchio_sdk::{
+    address::address_eq,
+    error::ProgramError,
+    sysvars::{rent::Rent, Sysvar},
+    AccountView, Address,
+};
+use blubber::{pinocchio, Account, Error as BlubberError, ErrorKind};
 
 #[inline(always)]
 fn blubber_err(kind: ErrorKind) -> ProgramError {
@@ -84,8 +89,8 @@ pub fn require_canonical_pda(
 }
 
 /// Check an already-copied address against `seeds_with_bump` using the stored
-/// bump. Use this inside `with_edit*` or `with_close` closures where Blubber
-/// holds the mutable borrow on `AccountView`.
+/// bump. Use this inside `pinocchio::edit*` or `pinocchio::close` closures
+/// where Blubber holds the mutable borrow on `AccountView`.
 #[inline(always)]
 pub fn require_pda_address_with_bump(
     actual: &Address,
@@ -201,14 +206,28 @@ pub fn take_str(input: &[u8], max_bytes: usize) -> Result<(&str, &[u8]), Program
     Ok((s, tail))
 }
 
-/// Check an SPL Token account's program owner, initialisation state, mint,
-/// owner and non-frozen status (enabled by the `spl-token` feature).
-#[cfg(feature = "spl-token")]
+/// Trims a Blubber account to its active `used_len`, refunding freed rent to
+/// `recipient` only when `recipient` already holds at least the 0-byte rent-exempt
+/// minimum (so a 0-lamport or dust-funded recipient cannot trigger runtime
+/// `InsufficientFundsForRent` on a small shrink).
 #[inline(never)]
-pub fn require_spl_token_account(
+pub fn trim_with_safe_refund<A: Account>(
+    state: &mut AccountView,
+    owner: &Address,
+    recipient: &mut AccountView,
+) -> Result<u32, ProgramError> {
+    let min_0 = Rent::get()?.try_minimum_balance(0)?;
+    let refund = (recipient.lamports() >= min_0).then_some(recipient);
+    pinocchio::trim::<A>(state, owner, refund).map_err(ProgramError::from)
+}
+
+#[cfg(feature = "spl-token")]
+#[inline(always)]
+fn check_spl_token_account_raw(
     account: &AccountView,
     expected_mint: &Address,
     expected_owner: &Address,
+    forbid_delegates: bool,
 ) -> Result<u64, ProgramError> {
     if !account.owned_by(&pinocchio_token::ID) {
         return Err(ProgramError::IllegalOwner);
@@ -223,7 +242,22 @@ pub fn require_spl_token_account(
     if !address_eq(state.owner(), expected_owner) {
         return Err(blubber_err(ErrorKind::Unauthorized));
     }
+    if forbid_delegates && (state.has_delegate() || state.has_close_authority()) {
+        return Err(blubber_err(ErrorKind::Unauthorized));
+    }
     Ok(state.amount())
+}
+
+/// Check that an SPL Token account is owned by SPL Token, initialised, matches
+/// owner and non-frozen status (enabled by the `spl-token` feature).
+#[cfg(feature = "spl-token")]
+#[inline(never)]
+pub fn require_spl_token_account(
+    account: &AccountView,
+    expected_mint: &Address,
+    expected_owner: &Address,
+) -> Result<u64, ProgramError> {
+    check_spl_token_account_raw(account, expected_mint, expected_owner, false)
 }
 
 /// Check a program-owned vault ATA: verifies the canonical ATA address from
@@ -249,23 +283,7 @@ pub fn require_spl_token_vault_ata(
         ],
         ata_program_id,
     )?;
-    if !account.owned_by(&pinocchio_token::ID) {
-        return Err(ProgramError::IllegalOwner);
-    }
-    let state = pinocchio_token::state::Account::from_account_view(account)?;
-    if !state.is_initialized() || state.is_frozen() {
-        return Err(ProgramError::InvalidAccountData);
-    }
-    if !address_eq(state.mint(), expected_mint) {
-        return Err(ProgramError::InvalidAccountData);
-    }
-    if !address_eq(state.owner(), expected_owner) {
-        return Err(blubber_err(ErrorKind::Unauthorized));
-    }
-    if state.has_delegate() || state.has_close_authority() {
-        return Err(blubber_err(ErrorKind::Unauthorized));
-    }
-    Ok(state.amount())
+    check_spl_token_account_raw(account, expected_mint, expected_owner, true)
 }
 
 #[cfg(test)]

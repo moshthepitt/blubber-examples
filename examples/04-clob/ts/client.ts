@@ -569,7 +569,7 @@ export function swapInstruction(params: {
   };
 }
 
-/** Opcode 8: `ReclaimRent` (rent-hysteresis `shrink_to_fit` on `BidsBook`, `AsksBook`, or `Seats`). */
+/** Opcode 8: `ReclaimRent` (rent-hysteresis `pinocchio::trim` on `BidsBook`, `AsksBook`, or `Seats`). */
 export function reclaimRentInstruction(params: {
   programAddress: Address;
   market: Address;

@@ -1295,7 +1295,7 @@ describe('04-clob live LiteSVM E2E', () => {
     };
   }
 
-  it('exercises FillOrKill, SelfTradeBehavior (Abort & CancelMaker), and blubber-client@0.4.1 Kit helpers', { skip: skipReason }, async () => {
+  it('exercises FillOrKill, SelfTradeBehavior (Abort & CancelMaker), and blubber-client@0.5.0 Kit helpers', { skip: skipReason }, async () => {
     const f = await createClobFixture();
 
     // Bob posts 5 lots ask at 105 (seq=1).
@@ -1425,7 +1425,7 @@ describe('04-clob live LiteSVM E2E', () => {
     assert.equal(headerAfterStp.data.active_bids, 1);
     assert.equal(headerAfterStp.data.collected_quote_fees, 14n);
 
-    // blubber-client@0.4.1 Kit behaviours:
+    // blubber-client@0.5.0 Kit behaviours:
     // 1. Sync decodeMarketHeader & decodeMarketHeaderFixedPrefix helpers.
     const rawHeader = f.client.svm.getAccount(f.marketPda);
     assert.equal(rawHeader.exists, true);
