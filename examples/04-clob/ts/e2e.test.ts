@@ -19,8 +19,6 @@ import {
 } from '@solana/kit';
 import { litesvmConnection } from '@solana/kit-plugin-litesvm';
 import { BlubberError } from 'blubber-client';
-import { viewBlubberAccount } from 'blubber-client/kit';
-import { viewAccount } from 'blubber-client/view';
 import {
   ClobError,
   MAX_FILLS_PER_IX,
@@ -58,18 +56,19 @@ import {
   BidsBook,
   MarketHeader,
   Seats,
-  decodeMarketHeader,
-  decodeMarketHeaderFixedPrefix,
-  fetchAllAccountsRegistry,
-  fetchAllMarketHeaderFixedPrefixes,
-  fetchAllMaybeAccountsRegistry,
-  fetchMarketHeader,
-  fetchProgramAccountsRegistry,
-  fetchProgramMarketHeaderFixedPrefixes,
-  fetchSeats,
+  createAccountsRegistryKit,
+  createAsksBookKit,
+  createBidsBookKit,
+  createMarketHeaderKit,
+  createSeatsKit,
 } from './schema.ts';
 
 const PROGRAM_ID = address('CLoBMarket111111111111111111111111111111111');
+const marketHeaderKit = createMarketHeaderKit(PROGRAM_ID);
+const bidsBookKit = createBidsBookKit(PROGRAM_ID);
+const asksBookKit = createAsksBookKit(PROGRAM_ID);
+const seatsKit = createSeatsKit(PROGRAM_ID);
+const registryKit = createAccountsRegistryKit(PROGRAM_ID);
 const SBF_DIR = process.env.SBF_OUT_DIR ?? resolve(import.meta.dirname, '../../../target/sbf-out');
 const SO_PATH = resolve(SBF_DIR, 'blubber_example_clob.so');
 const addrEnc = getAddressEncoder();
@@ -140,7 +139,7 @@ describe('04-clob off-chain codec, keys & AccountsRegistry', () => {
     assert.throws(() => decodeAskKey(1n << 128n), RangeError);
   });
 
-  it('rejects wrong owner and executable accounts in viewBlubberAccount and validates maxFills', async () => {
+  it('rejects wrong owner and executable accounts in kitAccount.view and validates maxFills', async () => {
     const market = address('11111111111111111111111111111111');
     const wrongOwner = address('TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA');
     const bidsBytes = BidsBook.encode({
@@ -151,35 +150,27 @@ describe('04-clob off-chain codec, keys & AccountsRegistry', () => {
 
     assert.throws(
       () =>
-        viewBlubberAccount(
-          {
-            address: market,
-            data: bidsBytes,
-            executable: false,
-            lamports: lamports(1_000_000n),
-            programAddress: wrongOwner,
-            space: BigInt(bidsBytes.length),
-          },
-          BidsBook,
-          { programAddress: PROGRAM_ID },
-        ),
+        bidsBookKit.view({
+          address: market,
+          data: bidsBytes,
+          executable: false,
+          lamports: lamports(1_000_000n),
+          programAddress: wrongOwner,
+          space: BigInt(bidsBytes.length),
+        }),
       (err: unknown) => err instanceof BlubberError && err.kind === 'WrongOwner',
     );
 
     assert.throws(
       () =>
-        viewBlubberAccount(
-          {
-            address: market,
-            data: bidsBytes,
-            executable: true,
-            lamports: lamports(1_000_000n),
-            programAddress: PROGRAM_ID,
-            space: BigInt(bidsBytes.length),
-          },
-          BidsBook,
-          { programAddress: PROGRAM_ID },
-        ),
+        bidsBookKit.view({
+          address: market,
+          data: bidsBytes,
+          executable: true,
+          lamports: lamports(1_000_000n),
+          programAddress: PROGRAM_ID,
+          space: BigInt(bidsBytes.length),
+        }),
       (err: unknown) => err instanceof BlubberError && err.kind === 'Unauthorized',
     );
 
@@ -276,17 +267,17 @@ describe('04-clob off-chain codec, keys & AccountsRegistry', () => {
     const decodedBids = AccountsRegistry.decode(bidsBytes);
     assert.equal(decodedBids.namespace, BidsBook.namespace);
 
-    // Zero-decode raw wire view from blubber-client/view: O(log N) lookup & O(1) tail BBO.
-    const bidsView = viewAccount(BidsBook, bidsBytes);
+    // Zero-decode raw wire view: O(log N) lookup and tail BBO.
+    const bidsView = BidsBook.view(bidsBytes);
     const bidsMap = bidsView.get('orders');
     assert.equal(bidsMap.len, 2);
     assert.equal(bidsMap.get(bestBidKey)?.get('base_lots'), 12n);
     assert.equal(bidsMap.get(lowBidKey)?.get('client_order_id'), 10n);
     assert.equal(bidsMap.get(encodeBidKey(105n, 1n)), undefined);
-    const tailBid = bidsMap.last();
-    assert.ok(tailBid !== undefined);
-    assert.equal(tailBid[0], bestBidKey);
-    assert.equal(tailBid[1].get('maker'), mint);
+    const tailBidKey = [...bidsMap.keys()].at(-1);
+    assert.ok(tailBidKey !== undefined);
+    assert.equal(tailBidKey, bestBidKey);
+    assert.equal(bidsMap.get(tailBidKey)?.get('maker'), mint);
 
     const asksBytes = AsksBook.encode({
       market: auth,
@@ -445,7 +436,7 @@ describe('04-clob live LiteSVM E2E', () => {
       }),
     );
 
-    const initialHeader = await fetchMarketHeader(client, marketPda, { programAddress: PROGRAM_ID });
+    const initialHeader = await marketHeaderKit.fetch(client, marketPda);
     assert.equal(initialHeader.data.label, 'SOL/USDC');
     assert.equal(initialHeader.data.next_seq, 1n);
     assert.equal(initialHeader.data.taker_fee_bps, 25);
@@ -690,11 +681,10 @@ describe('04-clob live LiteSVM E2E', () => {
       }),
     );
 
-    // 8. Zero-decode raw wire orderbook views (`blubber-client/kit` + `blubber-client/view`)
-    //    and `fetchAllMarketHeaderFixedPrefixes` streaming without transferring trailing label bytes.
+    // 8. Zero-decode raw wire orderbook views and fixed-prefix streaming without transferring trailing label bytes.
     const rawBids = client.svm.getAccount(bidsPda);
     assert.equal(rawBids.exists, true);
-    const viewedBids = viewBlubberAccount(rawBids, BidsBook, { programAddress: PROGRAM_ID });
+    const viewedBids = bidsBookKit.view(rawBids);
     const bidsMap = viewedBids.data.get('orders');
     assert.equal(bidsMap.len, 1);
     const aliceBidSlot = bidsMap.get(aliceBidKey);
@@ -702,33 +692,31 @@ describe('04-clob live LiteSVM E2E', () => {
     assert.equal(aliceBidSlot.get('maker'), alice.address);
     assert.equal(aliceBidSlot.get('base_lots'), 10n);
     assert.equal(aliceBidSlot.get('client_order_id'), 101n);
-    const bestBidEntry = bidsMap.last();
-    assert.ok(bestBidEntry !== undefined);
-    assert.deepEqual(decodeBidKey(bestBidEntry[0]), { priceTicks: 100n, seq: 1n });
+    const bestBidKey = [...bidsMap.keys()].at(-1);
+    assert.ok(bestBidKey !== undefined);
+    assert.deepEqual(decodeBidKey(bestBidKey), { priceTicks: 100n, seq: 1n });
 
     const rawAsks = client.svm.getAccount(asksPda);
     assert.equal(rawAsks.exists, true);
-    const viewedAsks = viewBlubberAccount(rawAsks, AsksBook, { programAddress: PROGRAM_ID });
+    const viewedAsks = asksBookKit.view(rawAsks);
     const asksMap = viewedAsks.data.get('orders');
     assert.equal(asksMap.len, 2);
     assert.equal(asksMap.get(bobAsk1Key), undefined);
     assert.equal(asksMap.get(bobAsk2Key), undefined);
     assert.equal(asksMap.get(bobAskAKey)?.get('base_lots'), 5n);
     assert.equal(asksMap.get(bobAskBKey)?.get('base_lots'), 8n);
-    const bestAskEntry = asksMap.last();
-    assert.ok(bestAskEntry !== undefined);
-    assert.equal(bestAskEntry[0], bobAskAKey);
-    assert.deepEqual(decodeAskKey(bestAskEntry[0]), { priceTicks: 108n, seq: 4n });
+    const bestAskKey = [...asksMap.keys()].at(-1);
+    assert.ok(bestAskKey !== undefined);
+    assert.equal(bestAskKey, bobAskAKey);
+    assert.deepEqual(decodeAskKey(bestAskKey), { priceTicks: 108n, seq: 4n });
 
-    // Also confirm direct `blubber-client/view` `viewAccount` matches on authenticated raw bytes.
+    // Also confirm direct `AsksBook.view` matches on authenticated raw bytes.
     assert.equal(rawAsks.programAddress, PROGRAM_ID);
     assert.equal(rawAsks.executable, false);
-    const directAsksView = viewAccount(AsksBook, rawAsks.data);
+    const directAsksView = AsksBook.view(rawAsks.data);
     assert.equal(directAsksView.get('orders').get(bobAskAKey)?.get('client_order_id'), 203n);
 
-    const headerPrefixes = await fetchAllMarketHeaderFixedPrefixes(client, [marketPda], {
-      programAddress: PROGRAM_ID,
-    });
+    const headerPrefixes = await marketHeaderKit.fetchFixedPrefix(client, [marketPda]);
     assert.equal(headerPrefixes.length, 1);
     assert.equal(headerPrefixes[0]?.exists, true);
     if (headerPrefixes[0]?.exists) {
@@ -739,7 +727,7 @@ describe('04-clob live LiteSVM E2E', () => {
       assert.equal(headerPrefixes[0].data.collected_quote_fees, 27n);
     }
 
-    const registryAccounts = await fetchProgramAccountsRegistry(client, PROGRAM_ID);
+    const registryAccounts = await registryKit.fetchProgram(client);
     assert.deepEqual(
       registryAccounts.map((a) => a.namespace).sort(),
       [AsksBook.namespace, BidsBook.namespace, MarketHeader.namespace, Seats.namespace].sort(),
@@ -829,7 +817,7 @@ describe('04-clob live LiteSVM E2E', () => {
     assert.equal(readSplTokenBalance(charlieQuoteAfterSell.data), 1_000_000n - 5_414n + 2_992n);
 
     // Confirm Charlie still has no seat entry.
-    const seatsAfterSwap = await fetchSeats(client, seatsPda, { programAddress: PROGRAM_ID });
+    const seatsAfterSwap = await seatsKit.fetch(client, seatsPda);
     assert.equal(
       seatsAfterSwap.data.entries.find(([k]) => k === charlie.address),
       undefined,
@@ -969,7 +957,7 @@ describe('04-clob live LiteSVM E2E', () => {
     // 13. Withdraw: both traders withdraw all free balances to zero out vault custody.
     const rawSeatsBeforeWithdraw = client.svm.getAccount(seatsPda);
     assert.equal(rawSeatsBeforeWithdraw.exists, true);
-    const seatsView = viewBlubberAccount(rawSeatsBeforeWithdraw, Seats, { programAddress: PROGRAM_ID });
+    const seatsView = seatsKit.view(rawSeatsBeforeWithdraw);
     const aliceSeat = seatsView.data.get('entries').get(alice.address);
     const bobSeat = seatsView.data.get('entries').get(bob.address);
     assert.ok(aliceSeat !== undefined && bobSeat !== undefined);
@@ -1057,7 +1045,7 @@ describe('04-clob live LiteSVM E2E', () => {
       }),
     );
     // Authority eviction permanently latches closing=true and blocks SetPaused(false).
-    const headerAfterEvict = await fetchMarketHeader(client, marketPda, { programAddress: PROGRAM_ID });
+    const headerAfterEvict = await marketHeaderKit.fetch(client, marketPda);
     assert.equal(headerAfterEvict.data.closing, true);
     await assert.rejects(
       send(
@@ -1295,7 +1283,7 @@ describe('04-clob live LiteSVM E2E', () => {
     };
   }
 
-  it('exercises FillOrKill, SelfTradeBehavior (Abort & CancelMaker), and blubber-client@0.5.0 Kit helpers', { skip: skipReason }, async () => {
+  it('exercises FillOrKill, SelfTradeBehavior (Abort & CancelMaker), and blubber-client@0.6.0 Kit helpers', { skip: skipReason }, async () => {
     const f = await createClobFixture();
 
     // Bob posts 5 lots ask at 105 (seq=1).
@@ -1355,9 +1343,7 @@ describe('04-clob live LiteSVM E2E', () => {
         clientOrderId: 3n,
       }),
     );
-    const headerAfterFok = await fetchMarketHeader(f.client, f.marketPda, {
-      programAddress: PROGRAM_ID,
-    });
+    const headerAfterFok = await marketHeaderKit.fetch(f.client, f.marketPda);
     assert.equal(headerAfterFok.data.active_asks, 0);
     assert.equal(headerAfterFok.data.collected_quote_fees, 14n);
 
@@ -1418,19 +1404,17 @@ describe('04-clob live LiteSVM E2E', () => {
       }),
     );
 
-    const headerAfterStp = await fetchMarketHeader(f.client, f.marketPda, {
-      programAddress: PROGRAM_ID,
-    });
+    const headerAfterStp = await marketHeaderKit.fetch(f.client, f.marketPda);
     assert.equal(headerAfterStp.data.active_asks, 0);
     assert.equal(headerAfterStp.data.active_bids, 1);
     assert.equal(headerAfterStp.data.collected_quote_fees, 14n);
 
-    // blubber-client@0.5.0 Kit behaviours:
-    // 1. Sync decodeMarketHeader & decodeMarketHeaderFixedPrefix helpers.
+    // blubber-client@0.6.0 Kit helpers:
+    // 1. Sync decode & decodeFixedPrefix helpers.
     const rawHeader = f.client.svm.getAccount(f.marketPda);
     assert.equal(rawHeader.exists, true);
-    const decodedHeader = decodeMarketHeader(rawHeader, { programAddress: PROGRAM_ID });
-    const decodedPrefix = decodeMarketHeaderFixedPrefix(rawHeader, { programAddress: PROGRAM_ID });
+    const decodedHeader = marketHeaderKit.decode(rawHeader);
+    const decodedPrefix = marketHeaderKit.decodeFixedPrefix(rawHeader);
     assert.equal(decodedHeader.data.label, 'SOL/USDC');
     assert.equal(decodedPrefix.data.active_bids, 1);
     assert.equal(decodedPrefix.data.collected_quote_fees, 14n);
@@ -1438,43 +1422,35 @@ describe('04-clob live LiteSVM E2E', () => {
     const missing = await generateKeyPairSigner();
     const rawMissing = f.client.svm.getAccount(missing.address);
     assert.equal(rawMissing.exists, false);
-    assert.equal(decodeMarketHeader(rawMissing, { programAddress: PROGRAM_ID }).exists, false);
-    assert.equal(
-      decodeMarketHeaderFixedPrefix(rawMissing, { programAddress: PROGRAM_ID }).exists,
-      false,
-    );
+    assert.equal(marketHeaderKit.decode(rawMissing).exists, false);
+    assert.equal(marketHeaderKit.decodeFixedPrefix(rawMissing).exists, false);
 
-    // 2. fetchAllAccountsRegistry throws on missing address vs fetchAllMaybeAccountsRegistry returning { exists: false }.
-    await assert.rejects(
-      fetchAllAccountsRegistry(f.client, [f.marketPda, missing.address], {
-        programAddress: PROGRAM_ID,
-      }),
-    );
-    const maybeRegistry = await fetchAllMaybeAccountsRegistry(
-      f.client,
-      [f.marketPda, f.bidsPda, missing.address],
-      { programAddress: PROGRAM_ID },
-    );
+    // 2. registryKit.fetchAll throws on missing address vs fetchAllMaybe returning { exists: false }.
+    await assert.rejects(registryKit.fetchAll(f.client, [f.marketPda, missing.address]));
+    const maybeRegistry = await registryKit.fetchAllMaybe(f.client, [
+      f.marketPda,
+      f.bidsPda,
+      missing.address,
+    ]);
     assert.equal(maybeRegistry.length, 3);
     assert.equal(maybeRegistry[0]?.exists, true);
     assert.equal(maybeRegistry[1]?.exists, true);
     assert.equal(maybeRegistry[2]?.exists, false);
 
-    // 3. fetchAllMarketHeaderFixedPrefixes returns { exists: false } for missing address.
-    const maybePrefixes = await fetchAllMarketHeaderFixedPrefixes(
-      f.client,
-      [f.marketPda, missing.address],
-      { programAddress: PROGRAM_ID },
-    );
+    // 3. marketHeaderKit.fetchFixedPrefix returns { exists: false } for missing address.
+    const maybePrefixes = await marketHeaderKit.fetchFixedPrefix(f.client, [
+      f.marketPda,
+      missing.address,
+    ]);
     assert.equal(maybePrefixes.length, 2);
     assert.equal(maybePrefixes[0]?.exists, true);
     assert.equal(maybePrefixes[1]?.exists, false);
 
-    // 4. fetchProgramMarketHeaderFixedPrefixes with `where: { paused }` filter.
-    const unpausedBefore = await fetchProgramMarketHeaderFixedPrefixes(f.client, PROGRAM_ID, {
+    // 4. marketHeaderKit.fetchProgramFixedPrefixes with `where: { paused }` filter.
+    const unpausedBefore = await marketHeaderKit.fetchProgramFixedPrefixes(f.client, {
       where: { paused: false },
     });
-    const pausedBefore = await fetchProgramMarketHeaderFixedPrefixes(f.client, PROGRAM_ID, {
+    const pausedBefore = await marketHeaderKit.fetchProgramFixedPrefixes(f.client, {
       where: { paused: true },
     });
     assert.equal(unpausedBefore.length, 1);
@@ -1489,10 +1465,10 @@ describe('04-clob live LiteSVM E2E', () => {
         paused: true,
       }),
     );
-    const unpausedAfter = await fetchProgramMarketHeaderFixedPrefixes(f.client, PROGRAM_ID, {
+    const unpausedAfter = await marketHeaderKit.fetchProgramFixedPrefixes(f.client, {
       where: { paused: false },
     });
-    const pausedAfter = await fetchProgramMarketHeaderFixedPrefixes(f.client, PROGRAM_ID, {
+    const pausedAfter = await marketHeaderKit.fetchProgramFixedPrefixes(f.client, {
       where: { paused: true },
     });
     assert.equal(unpausedAfter.length, 0);
@@ -1630,7 +1606,7 @@ describe('04-clob live LiteSVM E2E', () => {
       }),
     );
 
-    const header = await fetchMarketHeader(f.client, f.marketPda, { programAddress: PROGRAM_ID });
+    const header = await marketHeaderKit.fetch(f.client, f.marketPda);
     assert.equal(header.data.paused, true);
     assert.equal(header.data.closing, false);
     assert.equal(header.data.active_bids, 0);

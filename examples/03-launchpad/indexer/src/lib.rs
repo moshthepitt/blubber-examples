@@ -5,8 +5,15 @@
 
 #![forbid(unsafe_code)]
 
-use blubber::{Address, ErrorKind};
+use blubber::{Account, Address, ErrorKind, Schema};
 use blubber_example_launchpad::{Curve, CurveRef, GlobalConfig, GraduationTargetRef};
+
+/// Byte length of the RPC `dataSlice` needed to stream `Curve`'s fixed prefix
+/// (16-byte account header + packed fixed fields).
+pub const CURVE_FIXED_PREFIX_SLICE_LEN: usize = 16 + Curve::FIXED_PREFIX_LEN;
+
+// 7 variable fields on `Curve` -> 6 4-byte directory offsets before payload bytes.
+const CURVE_VAR_DIR_LEN: usize = 6 * 4;
 
 /// Decoded account emitted by the launchpad indexer.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -31,7 +38,7 @@ pub enum IndexedAccount {
 }
 
 /// Fixed-prefix reserve snapshot decoded from a `dataSlice` buffer without
-/// walking variable-width metadata, tags or presale allowlist entries.
+/// walking variable-width metadata, tags, or presale allowlist entries.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CurveReserveSnapshot {
     pub complete: bool,
@@ -56,15 +63,67 @@ fn check_account_metadata(
     Ok(())
 }
 
+fn parse_prefix_header<A: Account>(
+    data: &[u8],
+    full_account_len: Option<usize>,
+) -> Result<u32, blubber::Error> {
+    if data.len() < 16 {
+        return Err(blubber::Error::new(ErrorKind::Truncated, 0));
+    }
+    if data[..8] == [0xFF; 8] {
+        return Err(blubber::Error::new(ErrorKind::Closed, 0));
+    }
+    if data[..8] != A::DISCRIMINATOR {
+        return Err(blubber::Error::new(ErrorKind::Discriminator, 0));
+    }
+    if u32::from(data[12]) != blubber::WIRE_VERSION_V2 {
+        return Err(blubber::Error::new(ErrorKind::UnsupportedVersion, 12));
+    }
+    let flags = data[13];
+    if (flags & !0x03) != 0 {
+        return Err(blubber::Error::new(ErrorKind::InvalidFlags, 13));
+    }
+    if (flags & 0x01) != 0 {
+        return Err(blubber::Error::new(ErrorKind::Closed, 13));
+    }
+    if (flags & 0x02) != 0 {
+        return Err(blubber::Error::new(ErrorKind::CpiLocked, 13));
+    }
+    let used_len = u32::from_le_bytes([data[8], data[9], data[10], data[11]]);
+    if used_len < A::MIN_ACCOUNT_LEN
+        || full_account_len.is_some_and(|full| (used_len as usize) > full)
+    {
+        return Err(blubber::Error::new(ErrorKind::UsedLength, 8));
+    }
+    Ok(used_len)
+}
+
 fn snapshot_curve_prefix(prefix: &CurveRef<'_>) -> Result<CurveReserveSnapshot, blubber::Error> {
     Ok(CurveReserveSnapshot {
         complete: prefix.complete()?,
-        virtual_sol_reserves: prefix.virtual_sol_reserves()?,
-        virtual_token_reserves: prefix.virtual_token_reserves()?,
-        real_sol_reserves: prefix.real_sol_reserves()?,
-        real_token_reserves: prefix.real_token_reserves()?,
-        total_fee_bps: prefix.total_fee_bps()?,
+        virtual_sol_reserves: prefix.virtual_sol_reserves(),
+        virtual_token_reserves: prefix.virtual_token_reserves(),
+        real_sol_reserves: prefix.real_sol_reserves(),
+        real_token_reserves: prefix.real_token_reserves(),
+        total_fee_bps: prefix.total_fee_bps(),
     })
+}
+
+fn decode_curve_prefix_inner(
+    data: &[u8],
+    full_account_len: Option<usize>,
+) -> Result<Option<CurveReserveSnapshot>, blubber::Error> {
+    if data.get(..8) != Some(Curve::DISCRIMINATOR.as_slice()) {
+        return Ok(None);
+    }
+    let _ = parse_prefix_header::<Curve>(data, full_account_len)?;
+    if data.len() < CURVE_FIXED_PREFIX_SLICE_LEN {
+        return Err(blubber::Error::new(ErrorKind::Truncated, data.len() as u32));
+    }
+    let mut padded = [0u8; Curve::FIXED_PREFIX_LEN + CURVE_VAR_DIR_LEN];
+    padded[..Curve::FIXED_PREFIX_LEN].copy_from_slice(&data[16..CURVE_FIXED_PREFIX_SLICE_LEN]);
+    let prefix = <Curve as Schema>::open_ref(&padded, 16)?;
+    Ok(Some(snapshot_curve_prefix(&prefix)?))
 }
 
 /// Authenticate account metadata and decode only the fixed prefix of a `Curve`
@@ -74,7 +133,7 @@ fn snapshot_curve_prefix(prefix: &CurveRef<'_>) -> Result<CurveReserveSnapshot, 
 /// executable accounts ([`ErrorKind::Unauthorized`]), and prefix buffers whose
 /// recorded `used_len` exceeds `full_account_len` ([`ErrorKind::UsedLength`]).
 /// Works on both full account buffers and RPC
-/// `dataSlice(0, Curve::FIXED_PREFIX_LEN)` payloads.
+/// `dataSlice(0, CURVE_FIXED_PREFIX_SLICE_LEN)` payloads.
 pub fn decode_curve_fixed_prefix_checked(
     owner: &Address,
     expected_program_id: &Address,
@@ -83,18 +142,11 @@ pub fn decode_curve_fixed_prefix_checked(
     data: &[u8],
 ) -> Result<Option<CurveReserveSnapshot>, blubber::Error> {
     check_account_metadata(owner, expected_program_id, executable)?;
-    if data.get(..8) != Some(Curve::DISCRIMINATOR.as_slice()) {
-        return Ok(None);
-    }
-    let prefix = Curve::load_fixed_prefix(data)?;
-    if (prefix.used_len() as usize) > full_account_len {
-        return Err(ErrorKind::UsedLength.into());
-    }
-    Ok(Some(snapshot_curve_prefix(&prefix)?))
+    decode_curve_prefix_inner(data, Some(full_account_len))
 }
 
 /// Decode only the fixed prefix of a `Curve` account (works on both full
-/// account buffers and RPC `dataSlice(0, Curve::FIXED_PREFIX_LEN)` payloads).
+/// account buffers and RPC `dataSlice(0, CURVE_FIXED_PREFIX_SLICE_LEN)` payloads).
 ///
 /// # Security
 ///
@@ -106,15 +158,11 @@ pub fn decode_curve_fixed_prefix_checked(
 pub fn decode_curve_fixed_prefix(
     data: &[u8],
 ) -> Result<Option<CurveReserveSnapshot>, blubber::Error> {
-    if data.get(..8) != Some(Curve::DISCRIMINATOR.as_slice()) {
-        return Ok(None);
-    }
-    let prefix = Curve::load_fixed_prefix(data)?;
-    Ok(Some(snapshot_curve_prefix(&prefix)?))
+    decode_curve_prefix_inner(data, None)
 }
 
 /// Authenticate account metadata and decode raw account bytes from Yellowstone
-/// gRPC, Carbon or Vixen across all launchpad account schemas.
+/// gRPC, Carbon, or Vixen across all launchpad account schemas.
 ///
 /// Rejects accounts owned by another program ([`ErrorKind::WrongOwner`]) and
 /// executable accounts ([`ErrorKind::Unauthorized`]) before inspecting `data`.
@@ -128,7 +176,7 @@ pub fn decode_launchpad_account_checked(
     decode_launchpad_account(data)
 }
 
-/// Decode raw account bytes from Yellowstone gRPC, Carbon or Vixen by matching
+/// Decode raw account bytes from Yellowstone gRPC, Carbon, or Vixen by matching
 /// the 8-byte Blubber discriminator.
 ///
 /// # Security
@@ -143,7 +191,7 @@ pub fn decode_launchpad_account(data: &[u8]) -> Result<Option<IndexedAccount>, b
         return Ok(None);
     };
     if disc == GlobalConfig::DISCRIMINATOR {
-        let g = GlobalConfig::read(data)?;
+        let g = GlobalConfig::open_verified(data)?;
         return Ok(Some(IndexedAccount::Global {
             protocol_name: g.protocol_name()?.to_owned(),
             default_fee_bps: g.default_fee_bps(),
@@ -151,11 +199,11 @@ pub fn decode_launchpad_account(data: &[u8]) -> Result<Option<IndexedAccount>, b
         }));
     }
     if disc == Curve::DISCRIMINATOR {
-        let c = Curve::read(data)?;
+        let c = Curve::open_verified(data)?;
         let graduation_label = match c.graduation_target()? {
             GraduationTargetRef::Pending => "pending".to_owned(),
             GraduationTargetRef::Raydium { .. } => "raydium".to_owned(),
-            GraduationTargetRef::CustomDex(dex) => dex.label()?.to_owned(),
+            GraduationTargetRef::CustomDex { label, .. } => label.to_owned(),
         };
         return Ok(Some(IndexedAccount::Curve {
             symbol: c.symbol()?.to_owned(),
@@ -165,8 +213,8 @@ pub fn decode_launchpad_account(data: &[u8]) -> Result<Option<IndexedAccount>, b
             virtual_sol_reserves: c.virtual_sol_reserves(),
             virtual_token_reserves: c.virtual_token_reserves(),
             real_sol_reserves: c.real_sol_reserves(),
-            tag_count: u32::try_from(c.tags()?.len()).unwrap_or(u32::MAX),
-            fee_split_count: u32::try_from(c.fee_splits()?.len()).unwrap_or(u32::MAX),
+            tag_count: c.tags()?.len()?,
+            fee_split_count: c.fee_splits()?.len()?,
             graduation_label,
         }));
     }
@@ -262,8 +310,8 @@ mod tests {
             }
         );
 
-        // Fixed-prefix fast path works on a truncated dataSlice(0, FIXED_PREFIX_LEN).
-        let sliced = &curve_buf[..Curve::FIXED_PREFIX_LEN as usize];
+        // Fixed-prefix fast path works on a truncated dataSlice(0, CURVE_FIXED_PREFIX_SLICE_LEN).
+        let sliced = &curve_buf[..CURVE_FIXED_PREFIX_SLICE_LEN];
         assert_eq!(
             decode_curve_fixed_prefix(sliced).unwrap(),
             Some(CurveReserveSnapshot {
@@ -331,7 +379,7 @@ mod tests {
         let program_id = Address::new_from_array([9; 32]);
         let wrong_owner = Address::new_from_array([10; 32]);
         let (curve_buf, c_len) = build_sample_curve();
-        let sliced = &curve_buf[..Curve::FIXED_PREFIX_LEN as usize];
+        let sliced = &curve_buf[..CURVE_FIXED_PREFIX_SLICE_LEN];
 
         // Valid metadata succeeds.
         assert!(decode_launchpad_account_checked(
@@ -395,21 +443,22 @@ mod tests {
         assert_eq!(decode_curve_fixed_prefix(&zeroed).unwrap(), None);
 
         // Truncated valid-discriminator payloads fail:
-        // - 8 bytes (missing 4-byte used_len envelope) -> Truncated
-        // - 12 bytes with zeroed used_len -> UsedLength
+        // - 8 bytes (missing rest of 16-byte header) -> Truncated
+        // - 16 bytes with version 2 and zeroed used_len -> UsedLength
         for disc in [GlobalConfig::DISCRIMINATOR, Curve::DISCRIMINATOR] {
             assert_fault(
                 decode_launchpad_account(&disc).unwrap_err(),
                 ErrorKind::Truncated,
             );
-            let mut zero_used = Vec::from(disc);
-            zero_used.extend_from_slice(&[0u8; 4]);
+            let mut zero_used = [0u8; 16];
+            zero_used[..8].copy_from_slice(&disc);
+            zero_used[12] = blubber::WIRE_VERSION_V2 as u8;
             assert_fault(
                 decode_launchpad_account(&zero_used).unwrap_err(),
                 ErrorKind::UsedLength,
             );
         }
-        let short_slice = &curve_buf[..(Curve::FIXED_PREFIX_LEN as usize) - 1];
+        let short_slice = &curve_buf[..CURVE_FIXED_PREFIX_SLICE_LEN - 1];
         assert_fault(
             decode_curve_fixed_prefix(short_slice).unwrap_err(),
             ErrorKind::Truncated,

@@ -18,7 +18,6 @@ import {
   type TransactionSigner,
 } from '@solana/kit';
 import { litesvmConnection } from '@solana/kit-plugin-litesvm';
-import { viewBlubberAccount } from 'blubber-client/kit';
 import {
   AgentError,
   TOKEN_PROGRAM_ADDRESS,
@@ -37,14 +36,10 @@ import {
   setPausedInstruction,
   updateGuardiansInstruction,
 } from './client.ts';
-import {
-  AgentWallet,
-  fetchAgentWallet,
-  fetchAllAgentWalletFixedPrefixes,
-  fetchProgramAgentWallets,
-} from './schema.ts';
+import { AgentWallet, createAgentWalletKit } from './schema.ts';
 
 const PROGRAM_ID = address('AgntWa11et111111111111111111111111111111111');
+const walletKit = createAgentWalletKit(PROGRAM_ID);
 const SBF_DIR = process.env.SBF_OUT_DIR ?? resolve(import.meta.dirname, '../../../target/sbf-out');
 const SO_PATH = resolve(SBF_DIR, 'blubber_example_agent_wallet.so');
 const addrEnc = getAddressEncoder();
@@ -74,8 +69,8 @@ function readSplTokenBalance(data: Uint8Array): bigint {
   return new DataView(data.buffer, data.byteOffset, data.byteLength).getBigUint64(64, true);
 }
 
-describe('05-agent-wallet off-chain 3-level codec & byteList contract', () => {
-  it('encodes and decodes 3-level AgentWallet with mint_limits map and b.byteList() calldata', () => {
+describe('05-agent-wallet off-chain 3-level codec & flatSet/flatList contract', () => {
+  it('encodes and decodes 3-level AgentWallet with flatSet sets, mint_limits map, and flatList(u8) calldata', () => {
     const owner = address('11111111111111111111111111111111');
     const guardian = address('TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA');
     const agent = address('ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL');
@@ -141,10 +136,12 @@ describe('05-agent-wallet off-chain 3-level codec & byteList contract', () => {
     assert.equal(decoded.sessions[0]?.[1].label, 'dca-bot');
     assert.equal(decoded.sessions[0]?.[1].mint_limits[0]?.[1].window_spent, 250n);
     const prop = decoded.escalations[0]?.[1];
-    assert.ok(prop?.calldata instanceof Uint8Array);
+    assert.ok(prop !== undefined);
     assert.deepEqual(Array.from(prop.calldata), Array.from(calldata));
 
-    const prefix = AgentWallet.decodeFixedPrefix(bytes.subarray(0, 75));
+    const prefix = AgentWallet.decodeFixedPrefix(
+      bytes.subarray(0, AgentWallet.fixedPrefixDataSlice.length),
+    );
     assert.equal(prefix.data.owner, owner);
     assert.equal(prefix.data.guardian_epoch, 1);
     assert.equal(prefix.data.active_sessions, 1);
@@ -281,20 +278,20 @@ describe('05-agent-wallet live LiteSVM E2E', () => {
     // Zero-decode 3-level nested wire view!
     const rawWallet = client.svm.getAccount(walletPda);
     assert.equal(rawWallet.exists, true);
-    const viewed = viewBlubberAccount(rawWallet, AgentWallet, { programAddress: PROGRAM_ID });
+    const viewed = walletKit.view(rawWallet);
     assert.equal(viewed.data.get('active_sessions'), 1);
     const sessView = viewed.data.get('sessions').get(agent.address);
     assert.equal(sessView?.get('label'), 'dca-agent-v1');
     assert.equal(sessView?.get('mint_limits').get(mint.address)?.get('window_spent'), 400n);
 
     // Fixed-prefix RPC dataSlice helper + where: filter
-    const prefixes = await fetchAllAgentWalletFixedPrefixes(client, [walletPda], { programAddress: PROGRAM_ID });
+    const prefixes = await walletKit.fetchFixedPrefix(client, [walletPda]);
     assert.equal(prefixes[0]?.exists, true);
     if (prefixes[0]?.exists) {
       assert.equal(prefixes[0].data.active_sessions, 1);
       assert.equal(prefixes[0].data.paused, false);
     }
-    const activeWallets = await fetchProgramAgentWallets(client, PROGRAM_ID, {
+    const activeWallets = await walletKit.fetchProgram(client, {
       where: { owner: owner.address, paused: false },
     });
     assert.equal(activeWallets.length, 1);
@@ -318,7 +315,7 @@ describe('05-agent-wallet live LiteSVM E2E', () => {
     );
     await send(owner, setPausedInstruction({ programAddress: PROGRAM_ID, wallet: walletPda, authority: owner, paused: false }));
 
-    // 5. ProposeEscalation with binary calldata (`b.byteList()` -> Uint8Array), 2 approvals, ExecuteEscalation!
+    // 5. ProposeEscalation with binary calldata (`b.flatList(b.u8())`), 2 approvals, ExecuteEscalation!
     const calldata = new Uint8Array([0xca, 0xfe, 0xba, 0xbe, 0x99]);
     await send(
       agent,
@@ -349,7 +346,7 @@ describe('05-agent-wallet live LiteSVM E2E', () => {
       }),
     );
 
-    const fetched = await fetchAgentWallet(client, walletPda, { programAddress: PROGRAM_ID });
+    const fetched = await walletKit.fetch(client, walletPda);
     const prop1 = fetched.data.escalations.find(([id]) => id === 1n)?.[1];
     assert.equal(prop1?.status.__kind, 'Executed');
     assert.deepEqual(Array.from(prop1?.calldata ?? []), Array.from(calldata));
@@ -382,7 +379,7 @@ describe('05-agent-wallet live LiteSVM E2E', () => {
         proposalId: 2n,
       }),
     );
-    const afterReject = await fetchAgentWallet(client, walletPda, { programAddress: PROGRAM_ID });
+    const afterReject = await walletKit.fetch(client, walletPda);
     assert.equal(afterReject.data.escalations.find(([id]) => id === 2n)?.[1].status.__kind, 'Rejected');
 
     await send(

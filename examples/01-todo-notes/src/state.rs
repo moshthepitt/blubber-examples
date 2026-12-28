@@ -1,15 +1,15 @@
 //! Account and nested schemas for the on-chain task board.
 //!
-//! `xtask` exports compiled `META` via `blubber::meta::export_schema_json`
+//! `xtask` exports compiled `EXPORT` metadata via `blubber::export_schema_json`
 //! and passes that JSON to `blubber-codegen` to generate `ts/schema.ts`.
 
-use blubber::{Address, FixedOption, List, Str};
+use blubber::{Address, FixedOption, FlatList, Str};
 
-/// Fixed-size status enum (`#[blubber(padded)]`). Variants have unequal payload widths,
-/// so every encoded slot is zero-padded to the widest variant's byte width.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, blubber::Fixed)]
+/// Fixed-size status enum (`#[blubber::record(fixed, padded)]`). Variants have unequal
+/// payload widths, so every encoded slot is zero-padded to the widest variant's width.
+#[blubber::record(fixed, padded)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
-#[blubber(padded)]
 pub enum TaskStatus {
     /// Active task awaiting completion.
     Open = 0,
@@ -51,5 +51,5 @@ pub struct Board {
     /// Board title.
     pub title: Str,
     /// Growable list of tasks.
-    pub tasks: List<Task>,
+    pub tasks: FlatList<Task>,
 }

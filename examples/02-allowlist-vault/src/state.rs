@@ -1,12 +1,13 @@
 //! Account and fixed-size value schemas for the SPL Token allowlist vault.
 //!
-//! `xtask` exports compiled `META` via `blubber::meta::export_schema_json`
+//! `xtask` exports compiled `EXPORT` metadata via `blubber::export_schema_json`
 //! and passes that JSON to `blubber-codegen` to generate `ts/schema.ts`.
 
-use blubber::{Address, FixedOption, Map};
+use blubber::{Address, FixedOption, FlatMap};
 
 /// Per-beneficiary claim quota stored in `VaultConfig.quotas`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, blubber::Fixed)]
+#[blubber::record(fixed)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct QuotaEntry {
     /// Maximum cumulative base units this beneficiary may claim.
     pub max_amount: u64,
@@ -19,7 +20,7 @@ pub struct QuotaEntry {
 /// Allowlist and claim vault PDA (`seeds = [b"vault", authority, mint]`).
 #[blubber::account]
 pub struct VaultConfig {
-    /// Admin signer allowed to manage quotas, pause and close the vault.
+    /// Admin signer allowed to manage quotas, pause, and close the vault.
     pub authority: Address,
     /// SPL Token mint held in the vault's Associated Token Account.
     pub mint: Address,
@@ -36,5 +37,5 @@ pub struct VaultConfig {
     /// Cumulative tokens claimed across all beneficiaries.
     pub total_claimed: u64,
     /// Sorted map of allowlisted beneficiaries to their quota entries.
-    pub quotas: Map<Address, QuotaEntry>,
+    pub quotas: FlatMap<Address, QuotaEntry>,
 }

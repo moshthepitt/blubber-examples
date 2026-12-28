@@ -1,7 +1,7 @@
 //! Codegen helper (`cargo run -p xtask -- codegen [--check]`).
 //!
-//! Exports compiler-resolved `AccountMeta` schemas directly from the compiled
-//! Rust example crates via `blubber::meta::export_schema_json` and renders
+//! Exports compiled `AccountExport` definitions directly from the Rust
+//! example crates via `blubber::export_schema_json` and renders
 //! TypeScript (`blubber-client` + `@solana/kit`) modules via `blubber-codegen`.
 
 #![forbid(unsafe_code)]
@@ -11,38 +11,38 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use blubber::meta::{export_schema_json, AccountMeta};
+use blubber::{export_schema_json, AccountExport};
 use blubber_codegen::{emit_typescript, load_schema_json, TsEmitOptions};
 
-fn examples() -> Vec<(&'static str, Vec<AccountMeta>)> {
+fn examples() -> Vec<(&'static str, Vec<AccountExport>)> {
     vec![
         (
             "examples/01-todo-notes/ts/schema.ts",
-            vec![blubber_example_todo_notes::Board::META],
+            vec![blubber_example_todo_notes::Board::EXPORT],
         ),
         (
             "examples/02-allowlist-vault/ts/schema.ts",
-            vec![blubber_example_allowlist_vault::VaultConfig::META],
+            vec![blubber_example_allowlist_vault::VaultConfig::EXPORT],
         ),
         (
             "examples/03-launchpad/ts/schema.ts",
             vec![
-                blubber_example_launchpad::GlobalConfig::META,
-                blubber_example_launchpad::Curve::META,
+                blubber_example_launchpad::GlobalConfig::EXPORT,
+                blubber_example_launchpad::Curve::EXPORT,
             ],
         ),
         (
             "examples/04-clob/ts/schema.ts",
             vec![
-                blubber_example_clob::MarketHeader::META,
-                blubber_example_clob::BidsBook::META,
-                blubber_example_clob::AsksBook::META,
-                blubber_example_clob::Seats::META,
+                blubber_example_clob::MarketHeader::EXPORT,
+                blubber_example_clob::BidsBook::EXPORT,
+                blubber_example_clob::AsksBook::EXPORT,
+                blubber_example_clob::Seats::EXPORT,
             ],
         ),
         (
             "examples/05-agent-wallet/ts/schema.ts",
-            vec![blubber_example_agent_wallet::AgentWallet::META],
+            vec![blubber_example_agent_wallet::AgentWallet::EXPORT],
         ),
     ]
 }
@@ -66,6 +66,7 @@ fn run_codegen(check: bool) -> Result<(), String> {
             &doc,
             &TsEmitOptions {
                 emit_kit_helpers: true,
+                program_id: None,
             },
         );
         let dst = root.join(dst_rel);

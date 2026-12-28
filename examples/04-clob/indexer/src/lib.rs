@@ -5,17 +5,21 @@
 
 #![forbid(unsafe_code)]
 
-use blubber::{Address, ErrorKind, MapRef};
+use blubber::collections::FlatMapRef;
+use blubber::{Account, Address, ErrorKind, Schema};
 use blubber_example_clob::{
     logic, AsksBook, BidsBook, MarketHeader, MarketHeaderRef, OrderSlot, Seats,
 };
 
+/// Byte length of the RPC `dataSlice` needed to stream `MarketHeader`'s fixed prefix
+/// (16-byte account header + packed fixed fields).
+pub const MARKET_FIXED_PREFIX_SLICE_LEN: usize = 16 + MarketHeader::FIXED_PREFIX_LEN;
+
 /// Top-of-book resting order at the best price (price in ticks and size in base lots).
 ///
-/// Reports the single highest-priority resting order returned by
-/// `orders.last_key_value()` (highest price and earliest sequence on bids;
-/// lowest price and earliest sequence on asks), **not** aggregated price-level
-/// depth across multiple orders sharing that price.
+/// Reports the single highest-priority resting order at the map tail
+/// (highest price and earliest sequence on bids; lowest price and earliest
+/// sequence on asks), **not** aggregated price-level depth.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TopOfBook {
     pub price_ticks: u64,
@@ -98,27 +102,79 @@ fn check_account_metadata(
     Ok(())
 }
 
+fn parse_prefix_header<A: Account>(
+    data: &[u8],
+    full_account_len: Option<usize>,
+) -> Result<u32, blubber::Error> {
+    if data.len() < 16 {
+        return Err(blubber::Error::new(ErrorKind::Truncated, 0));
+    }
+    if data[..8] == [0xFF; 8] {
+        return Err(blubber::Error::new(ErrorKind::Closed, 0));
+    }
+    if data[..8] != A::DISCRIMINATOR {
+        return Err(blubber::Error::new(ErrorKind::Discriminator, 0));
+    }
+    if u32::from(data[12]) != blubber::WIRE_VERSION_V2 {
+        return Err(blubber::Error::new(ErrorKind::UnsupportedVersion, 12));
+    }
+    let flags = data[13];
+    if (flags & !0x03) != 0 {
+        return Err(blubber::Error::new(ErrorKind::InvalidFlags, 13));
+    }
+    if (flags & 0x01) != 0 {
+        return Err(blubber::Error::new(ErrorKind::Closed, 13));
+    }
+    if (flags & 0x02) != 0 {
+        return Err(blubber::Error::new(ErrorKind::CpiLocked, 13));
+    }
+    let used_len = u32::from_le_bytes([data[8], data[9], data[10], data[11]]);
+    if used_len < A::MIN_ACCOUNT_LEN
+        || full_account_len.is_some_and(|full| (used_len as usize) > full)
+    {
+        return Err(blubber::Error::new(ErrorKind::UsedLength, 8));
+    }
+    Ok(used_len)
+}
+
 fn snapshot_market_prefix(
     prefix: &MarketHeaderRef<'_>,
 ) -> Result<MarketFixedPrefixSnapshot, blubber::Error> {
     Ok(MarketFixedPrefixSnapshot {
-        authority: prefix.authority()?,
-        base_mint: prefix.base_mint()?,
-        quote_mint: prefix.quote_mint()?,
+        authority: prefix.authority(),
+        base_mint: prefix.base_mint(),
+        quote_mint: prefix.quote_mint(),
         paused: prefix.paused()?,
         closing: prefix.closing()?,
-        taker_fee_bps: prefix.taker_fee_bps()?,
-        base_lot_size: prefix.base_lot_size()?,
-        quote_lot_size: prefix.quote_lot_size()?,
-        tick_size: prefix.tick_size()?,
-        next_seq: prefix.next_seq()?,
-        collected_quote_fees: prefix.collected_quote_fees()?,
-        total_base_locked: prefix.total_base_locked()?,
-        total_quote_locked: prefix.total_quote_locked()?,
-        active_bids: prefix.active_bids()?,
-        active_asks: prefix.active_asks()?,
-        active_seats: prefix.active_seats()?,
+        taker_fee_bps: prefix.taker_fee_bps(),
+        base_lot_size: prefix.base_lot_size(),
+        quote_lot_size: prefix.quote_lot_size(),
+        tick_size: prefix.tick_size(),
+        next_seq: prefix.next_seq(),
+        collected_quote_fees: prefix.collected_quote_fees(),
+        total_base_locked: prefix.total_base_locked(),
+        total_quote_locked: prefix.total_quote_locked(),
+        active_bids: prefix.active_bids(),
+        active_asks: prefix.active_asks(),
+        active_seats: prefix.active_seats(),
     })
+}
+
+fn decode_market_prefix_inner(
+    data: &[u8],
+    full_account_len: Option<usize>,
+) -> Result<Option<MarketFixedPrefixSnapshot>, blubber::Error> {
+    if data.get(..8) != Some(MarketHeader::DISCRIMINATOR.as_slice()) {
+        return Ok(None);
+    }
+    let _ = parse_prefix_header::<MarketHeader>(data, full_account_len)?;
+    if data.len() < MARKET_FIXED_PREFIX_SLICE_LEN {
+        return Err(blubber::Error::new(ErrorKind::Truncated, data.len() as u32));
+    }
+    // `MarketHeader` has a single variable field (`label`), so the fixed prefix has
+    // zero trailing directory words and opens directly with zero copying.
+    let prefix = <MarketHeader as Schema>::open_ref(&data[16..MARKET_FIXED_PREFIX_SLICE_LEN], 16)?;
+    Ok(Some(snapshot_market_prefix(&prefix)?))
 }
 
 /// Authenticate account metadata and decode only the fixed prefix of a
@@ -128,7 +184,7 @@ fn snapshot_market_prefix(
 /// executable accounts ([`ErrorKind::Unauthorized`]), and prefix buffers whose
 /// recorded `used_len` exceeds `full_account_len` ([`ErrorKind::UsedLength`]).
 /// Works on both full account buffers and RPC
-/// `dataSlice(0, MarketHeader::FIXED_PREFIX_LEN)` payloads.
+/// `dataSlice(0, MARKET_FIXED_PREFIX_SLICE_LEN)` payloads.
 pub fn decode_market_fixed_prefix_checked(
     owner: &Address,
     expected_program_id: &Address,
@@ -137,18 +193,11 @@ pub fn decode_market_fixed_prefix_checked(
     data: &[u8],
 ) -> Result<Option<MarketFixedPrefixSnapshot>, blubber::Error> {
     check_account_metadata(owner, expected_program_id, executable)?;
-    if data.get(..8) != Some(MarketHeader::DISCRIMINATOR.as_slice()) {
-        return Ok(None);
-    }
-    let prefix = MarketHeader::load_fixed_prefix(data)?;
-    if (prefix.used_len() as usize) > full_account_len {
-        return Err(ErrorKind::UsedLength.into());
-    }
-    Ok(Some(snapshot_market_prefix(&prefix)?))
+    decode_market_prefix_inner(data, Some(full_account_len))
 }
 
 /// Decode only the fixed prefix of a `MarketHeader` account (works on both full
-/// account buffers and RPC `dataSlice(0, MarketHeader::FIXED_PREFIX_LEN)` payloads).
+/// account buffers and RPC `dataSlice(0, MARKET_FIXED_PREFIX_SLICE_LEN)` payloads).
 ///
 /// # Security
 ///
@@ -160,19 +209,19 @@ pub fn decode_market_fixed_prefix_checked(
 pub fn decode_market_fixed_prefix(
     data: &[u8],
 ) -> Result<Option<MarketFixedPrefixSnapshot>, blubber::Error> {
-    if data.get(..8) != Some(MarketHeader::DISCRIMINATOR.as_slice()) {
-        return Ok(None);
-    }
-    let prefix = MarketHeader::load_fixed_prefix(data)?;
-    Ok(Some(snapshot_market_prefix(&prefix)?))
+    decode_market_prefix_inner(data, None)
 }
 
-/// Decode the O(1) top-of-book entry from the tail of a `BidsBook` or `AsksBook` map.
+/// Decode the top-of-book entry from the tail of a `BidsBook` or `AsksBook` map.
 fn decode_top_of_book(
     side: logic::Side,
-    orders: MapRef<'_, u128, OrderSlot>,
+    orders: FlatMapRef<'_, u128, OrderSlot>,
 ) -> Result<Option<TopOfBook>, blubber::Error> {
-    Ok(orders.iter().next_back().transpose()?.map(|(key, slot)| {
+    let mut last = None;
+    for item in orders.iter()? {
+        last = Some(item?);
+    }
+    Ok(last.map(|(key, slot)| {
         let (price_ticks, _) = logic::decode_order_key(side, key);
         TopOfBook {
             price_ticks,
@@ -182,7 +231,7 @@ fn decode_top_of_book(
 }
 
 /// Authenticate account metadata and decode raw account bytes from Yellowstone
-/// gRPC, Carbon or Vixen across all four CLOB account schemas.
+/// gRPC, Carbon, or Vixen across all four CLOB account schemas.
 ///
 /// Rejects accounts owned by another program ([`ErrorKind::WrongOwner`]) and
 /// executable accounts ([`ErrorKind::Unauthorized`]) before inspecting `data`.
@@ -196,7 +245,7 @@ pub fn decode_clob_account_checked(
     decode_clob_account(data)
 }
 
-/// Decode raw account bytes from Yellowstone gRPC, Carbon or Vixen by matching
+/// Decode raw account bytes from Yellowstone gRPC, Carbon, or Vixen by matching
 /// the 8-byte Blubber discriminator across all four CLOB account schemas.
 ///
 /// # Security
@@ -211,7 +260,7 @@ pub fn decode_clob_account(data: &[u8]) -> Result<Option<IndexedAccount>, blubbe
         return Ok(None);
     };
     if disc == MarketHeader::DISCRIMINATOR {
-        let m = MarketHeader::read(data)?;
+        let m = MarketHeader::open_verified(data)?;
         return Ok(Some(IndexedAccount::MarketHeader {
             authority: m.authority(),
             base_mint: m.base_mint(),
@@ -235,30 +284,30 @@ pub fn decode_clob_account(data: &[u8]) -> Result<Option<IndexedAccount>, blubbe
         }));
     }
     if disc == BidsBook::DISCRIMINATOR {
-        let b = BidsBook::read(data)?;
+        let b = BidsBook::open_verified(data)?;
         let orders = b.orders()?;
         let best_bid = decode_top_of_book(logic::Side::Bid, orders)?;
         return Ok(Some(IndexedAccount::BidsBook {
             market: b.market(),
-            order_count: u32::try_from(orders.len()).unwrap_or(u32::MAX),
+            order_count: orders.len()?,
             best_bid,
         }));
     }
     if disc == AsksBook::DISCRIMINATOR {
-        let a = AsksBook::read(data)?;
+        let a = AsksBook::open_verified(data)?;
         let orders = a.orders()?;
         let best_ask = decode_top_of_book(logic::Side::Ask, orders)?;
         return Ok(Some(IndexedAccount::AsksBook {
             market: a.market(),
-            order_count: u32::try_from(orders.len()).unwrap_or(u32::MAX),
+            order_count: orders.len()?,
             best_ask,
         }));
     }
     if disc == Seats::DISCRIMINATOR {
-        let s = Seats::read(data)?;
+        let s = Seats::open_verified(data)?;
         return Ok(Some(IndexedAccount::Seats {
             market: s.market(),
-            seat_count: u32::try_from(s.entries()?.len()).unwrap_or(u32::MAX),
+            seat_count: s.entries()?.len()?,
         }));
     }
     Ok(None)
@@ -341,7 +390,7 @@ mod tests {
             })
         );
 
-        let sliced = &header_buf[..MarketHeader::FIXED_PREFIX_LEN as usize];
+        let sliced = &header_buf[..MARKET_FIXED_PREFIX_SLICE_LEN];
         assert_eq!(
             decode_market_fixed_prefix(sliced).unwrap(),
             Some(MarketFixedPrefixSnapshot {
@@ -376,7 +425,6 @@ mod tests {
             },
         )
         .unwrap() as usize;
-        // Empty book returns best_bid = None.
         assert_eq!(
             decode_clob_account(&bids_buf[..empty_bids_len]).unwrap(),
             Some(IndexedAccount::BidsBook {
@@ -396,7 +444,7 @@ mod tests {
             },
         )
         .unwrap();
-        let bids_len = BidsBook::edit(&mut bids_buf, |bids| {
+        let bids_len = BidsBook::edit(&mut bids_buf, |mut bids| {
             bids.orders().insert(
                 logic::encode_bid_key(100, 1),
                 OrderSlot {
@@ -448,7 +496,7 @@ mod tests {
             },
         )
         .unwrap();
-        let asks_len = AsksBook::edit(&mut asks_buf, |asks| {
+        let asks_len = AsksBook::edit(&mut asks_buf, |mut asks| {
             asks.orders().insert(
                 logic::encode_ask_key(112, 1),
                 OrderSlot {
@@ -507,7 +555,7 @@ mod tests {
             quote_locked: 0,
             open_orders: 0,
         };
-        let seats_len = Seats::edit(&mut seats_buf, |seats| {
+        let seats_len = Seats::edit(&mut seats_buf, |mut seats| {
             seats.entries().insert(alice, zero)?;
             seats.entries().insert(bob, zero)?;
             Ok(seats.used_len() as usize)
@@ -617,21 +665,19 @@ mod tests {
         let program_id = Address::new_from_array([9; 32]);
         let wrong_owner = Address::new_from_array([10; 32]);
         let (header_buf, h_len) = build_sample_header(false, "SOL/USDC");
-        let sliced = &header_buf[..MarketHeader::FIXED_PREFIX_LEN as usize];
+        let sliced = &header_buf[..MARKET_FIXED_PREFIX_SLICE_LEN];
 
-        // Valid owner, non-executable, and matching full_account_len succeed.
         assert!(
             decode_clob_account_checked(&program_id, &program_id, false, &header_buf[..h_len])
                 .unwrap()
                 .is_some()
         );
         assert!(
-            decode_market_fixed_prefix_checked(&program_id, &program_id, false, h_len, sliced,)
+            decode_market_fixed_prefix_checked(&program_id, &program_id, false, h_len, sliced)
                 .unwrap()
                 .is_some()
         );
 
-        // Wrong owner -> WrongOwner.
         assert_fault(
             decode_clob_account_checked(&wrong_owner, &program_id, false, &header_buf[..h_len])
                 .unwrap_err(),
@@ -643,7 +689,6 @@ mod tests {
             ErrorKind::WrongOwner,
         );
 
-        // Executable account -> Unauthorized.
         assert_fault(
             decode_clob_account_checked(&program_id, &program_id, true, &header_buf[..h_len])
                 .unwrap_err(),
@@ -655,7 +700,6 @@ mod tests {
             ErrorKind::Unauthorized,
         );
 
-        // Prefix used_len exceeding true on-chain full_account_len -> UsedLength.
         assert_fault(
             decode_market_fixed_prefix_checked(&program_id, &program_id, false, h_len - 1, sliced)
                 .unwrap_err(),
@@ -670,7 +714,6 @@ mod tests {
         let alice = Address::new_from_array([7; 32]);
         let bob = Address::new_from_array([8; 32]);
 
-        // Empty and zeroed closed accounts return Ok(None) (no matching discriminator).
         assert_eq!(decode_clob_account(&[]).unwrap(), None);
         assert_eq!(
             decode_clob_account_checked(&program_id, &program_id, false, &[]).unwrap(),
@@ -685,9 +728,6 @@ mod tests {
         assert_eq!(decode_clob_account(&zeroed).unwrap(), None);
         assert_eq!(decode_market_fixed_prefix(&zeroed).unwrap(), None);
 
-        // Truncated buffers with valid 8-byte discriminators fail:
-        // - 8 bytes (missing 4-byte used_len envelope) -> Truncated
-        // - 12 bytes with zeroed used_len -> UsedLength
         for disc in [
             MarketHeader::DISCRIMINATOR,
             BidsBook::DISCRIMINATOR,
@@ -698,17 +738,17 @@ mod tests {
                 decode_clob_account(&disc).unwrap_err(),
                 ErrorKind::Truncated,
             );
-            let mut zero_used = Vec::from(disc);
-            zero_used.extend_from_slice(&[0u8; 4]);
+            let mut zero_used = [0u8; 16];
+            zero_used[..8].copy_from_slice(&disc);
+            zero_used[12] = blubber::WIRE_VERSION_V2 as u8;
             assert_fault(
                 decode_clob_account(&zero_used).unwrap_err(),
                 ErrorKind::UsedLength,
             );
         }
 
-        // Truncated dataSlice < MarketHeader::FIXED_PREFIX_LEN fails with Truncated.
         let (header_buf, h_len) = build_sample_header(false, "SOL/USDC");
-        let short_slice = &header_buf[..(MarketHeader::FIXED_PREFIX_LEN as usize) - 1];
+        let short_slice = &header_buf[..MARKET_FIXED_PREFIX_SLICE_LEN - 1];
         assert_fault(
             decode_market_fixed_prefix(short_slice).unwrap_err(),
             ErrorKind::Truncated,
@@ -719,7 +759,6 @@ mod tests {
             ErrorKind::Truncated,
         );
 
-        // Invalid bool byte (2) in MarketHeader fails with InvalidBool on full & prefix decoders.
         let (paused_buf, _) = build_sample_header(true, "SOL/USDC");
         let paused_offset = header_buf[..h_len]
             .iter()
@@ -733,12 +772,10 @@ mod tests {
             ErrorKind::InvalidBool,
         );
         assert_fault(
-            decode_market_fixed_prefix(&bad_bool[..MarketHeader::FIXED_PREFIX_LEN as usize])
-                .unwrap_err(),
+            decode_market_fixed_prefix(&bad_bool[..MARKET_FIXED_PREFIX_SLICE_LEN]).unwrap_err(),
             ErrorKind::InvalidBool,
         );
 
-        // Invalid UTF-8 bytes in MarketHeader label fail with InvalidUtf8.
         let mut bad_utf8 = header_buf[..h_len].to_vec();
         let label_pos = bad_utf8
             .windows(8)
@@ -769,7 +806,7 @@ mod tests {
             base_lots: 5,
             client_order_id: 1,
         };
-        let bids_len = BidsBook::edit(&mut bids_buf, |bids| {
+        let bids_len = BidsBook::edit(&mut bids_buf, |mut bids| {
             bids.orders().insert(k1, slot)?;
             bids.orders().insert(k2, slot)?;
             Ok(bids.used_len() as usize)
@@ -806,7 +843,7 @@ mod tests {
         .unwrap();
         let ak1 = logic::encode_ask_key(112, 1);
         let ak2 = logic::encode_ask_key(108, 2);
-        let asks_len = AsksBook::edit(&mut asks_buf, |asks| {
+        let asks_len = AsksBook::edit(&mut asks_buf, |mut asks| {
             asks.orders().insert(ak1, slot)?;
             asks.orders().insert(ak2, slot)?;
             Ok(asks.used_len() as usize)
@@ -830,7 +867,7 @@ mod tests {
             ErrorKind::UnsortedKeys,
         );
 
-        // Unsorted map entries in Seats fail with UnsortedKeys.
+        // Unsorted entries in Seats fail with UnsortedKeys.
         let mut seats_buf = vec![0u8; 1024];
         Seats::init(
             &mut seats_buf,
@@ -842,13 +879,13 @@ mod tests {
         )
         .unwrap();
         let bal = SeatBalance {
-            base_free: 10,
+            base_free: 1,
             base_locked: 0,
-            quote_free: 20,
+            quote_free: 2,
             quote_locked: 0,
             open_orders: 0,
         };
-        let seats_len = Seats::edit(&mut seats_buf, |seats| {
+        let seats_len = Seats::edit(&mut seats_buf, |mut seats| {
             seats.entries().insert(alice, bal)?;
             seats.entries().insert(bob, bal)?;
             Ok(seats.used_len() as usize)
@@ -858,11 +895,11 @@ mod tests {
         let sp1 = corrupt_seats
             .windows(32)
             .position(|w| w == alice.as_ref())
-            .expect("alice seat key present");
+            .expect("alice seat present");
         let sp2 = corrupt_seats
             .windows(32)
             .position(|w| w == bob.as_ref())
-            .expect("bob seat key present");
+            .expect("bob seat present");
         let sentry1 = corrupt_seats[sp1..sp1 + logic::SEAT_ENTRY_BYTES].to_vec();
         let sentry2 = corrupt_seats[sp2..sp2 + logic::SEAT_ENTRY_BYTES].to_vec();
         corrupt_seats[sp1..sp1 + logic::SEAT_ENTRY_BYTES].copy_from_slice(&sentry2);

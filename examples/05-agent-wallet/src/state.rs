@@ -1,17 +1,18 @@
 //! Account and 3-level nested schemas for the single-PDA AI-agent smart account.
 //!
-//! Demonstrates true 3-level recursive nesting in a single Blubber account:
-//! `AgentWallet` -> `sessions: Map<Address, AgentSession>` -> `AgentSession` ->
-//! `mint_limits: Map<Address, SpendWindow>` + `allowed_programs: List<Address>` + `label: Str`,
-//! alongside `escalations: Map<u64, Proposal>` (with `calldata: List<u8>` -> `b.byteList()`).
+//! Demonstrates 3-level nesting in a single Blubber account:
+//! `AgentWallet` -> `sessions: FlatMap<Address, AgentSession>` -> `AgentSession` ->
+//! `mint_limits: FlatMap<Address, SpendWindow>` + `allowed_programs: FlatSet<Address>` + `label: Str`,
+//! alongside `guardians: FlatSet<Address>` and `escalations: FlatMap<u64, Proposal>`.
 //!
-//! `xtask` exports compiled `META` via `blubber::meta::export_schema_json`
+//! `xtask` exports compiled `EXPORT` metadata via `blubber::export_schema_json`
 //! and passes that JSON to `blubber-codegen` to generate `ts/schema.ts`.
 
-use blubber::{Address, FixedOption, List, Map, Str};
+use blubber::{Address, FixedOption, FlatList, FlatMap, FlatSet, Str};
 
 /// Per-mint rolling-window spend policy stored inside `AgentSession.mint_limits`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, blubber::Fixed)]
+#[blubber::record(fixed)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SpendWindow {
     /// Maximum token base units allowed in a single transaction.
     pub per_tx_cap: u64,
@@ -25,10 +26,10 @@ pub struct SpendWindow {
     pub window_spent: u64,
 }
 
-/// Fixed-size agent session status (`#[blubber(padded)]`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, blubber::Fixed)]
+/// Fixed-size agent session status (`#[blubber::record(fixed, padded)]`).
+#[blubber::record(fixed, padded)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
-#[blubber(padded)]
 pub enum SessionStatus {
     /// Agent key may spend within its configured policy limits.
     Active = 0,
@@ -36,10 +37,10 @@ pub enum SessionStatus {
     Suspended { suspended_at: i64 } = 1,
 }
 
-/// Fixed-size escalation proposal lifecycle status (`#[blubber(padded)]`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, blubber::Fixed)]
+/// Fixed-size escalation proposal lifecycle status (`#[blubber::record(fixed, padded)]`).
+#[blubber::record(fixed, padded)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
-#[blubber(padded)]
 pub enum ProposalStatus {
     /// Awaiting guardian quorum approvals and execution.
     Pending = 0,
@@ -58,10 +59,10 @@ pub struct AgentSession {
     pub status: SessionStatus,
     /// Human-readable agent label (for example `"dca-bot-v2"`).
     pub label: Str,
-    /// Allowlisted target program IDs this session may invoke.
-    pub allowed_programs: List<Address>,
+    /// Sorted unique set of allowlisted target program IDs this session may invoke.
+    pub allowed_programs: FlatSet<Address>,
     /// Per-mint rolling spend limits (`mint -> SpendWindow`).
-    pub mint_limits: Map<Address, SpendWindow>,
+    pub mint_limits: FlatMap<Address, SpendWindow>,
 }
 
 /// Guardian-approved escalation proposal stored inside `AgentWallet.escalations`.
@@ -83,10 +84,10 @@ pub struct Proposal {
     pub status: ProposalStatus,
     /// Human-readable audit memo explaining the escalation.
     pub memo: Str,
-    /// Guardian addresses that have approved this proposal.
-    pub approvals: List<Address>,
-    /// Opaque off-chain / CPI audit calldata bytes (`b.byteList()` -> `Uint8Array` in TS).
-    pub calldata: List<u8>,
+    /// Sorted unique set of guardian addresses that have approved this proposal.
+    pub approvals: FlatSet<Address>,
+    /// Opaque off-chain / CPI audit calldata bytes.
+    pub calldata: FlatList<u8>,
 }
 
 /// Single-PDA AI-agent smart account and guardian multisig
@@ -107,14 +108,14 @@ pub struct AgentWallet {
     pub next_proposal_id: u64,
     /// Emergency pause switch (usable in RPC `memcmp` filters via `where:`).
     pub paused: bool,
-    /// Fixed-prefix count of registered sessions (readable via `load_fixed_prefix`).
+    /// Fixed-prefix count of registered sessions (readable via RPC `dataSlice`).
     pub active_sessions: u32,
-    /// Fixed-prefix count of stored escalations (readable via `load_fixed_prefix`).
+    /// Fixed-prefix count of stored escalations (readable via RPC `dataSlice`).
     pub active_escalations: u32,
-    /// Deduplicated guardian signer addresses.
-    pub guardians: List<Address>,
+    /// Sorted unique set of guardian signer addresses (0-byte values).
+    pub guardians: FlatSet<Address>,
     /// Delegated AI-agent sessions keyed by agent signing public key.
-    pub sessions: Map<Address, AgentSession>,
+    pub sessions: FlatMap<Address, AgentSession>,
     /// Escalation proposals keyed by monotonically increasing `proposal_id`.
-    pub escalations: Map<u64, Proposal>,
+    pub escalations: FlatMap<u64, Proposal>,
 }

@@ -573,7 +573,7 @@ fn ix_close_market(
 }
 
 fn read_seat(seats_acct: &Account, trader: &Pubkey) -> SeatBalance {
-    let view = Seats::read(&seats_acct.data).unwrap();
+    let view = Seats::open_verified(&seats_acct.data).unwrap();
     view.entries()
         .unwrap()
         .get(&to_blubber_addr(*trader))
@@ -591,10 +591,10 @@ fn assert_clob_conservation(
     base_vault_acct: &Account,
     quote_vault_acct: &Account,
 ) {
-    let m = MarketHeader::read(&market_acct.data).unwrap();
-    let b = BidsBook::read(&bids_acct.data).unwrap();
-    let a = AsksBook::read(&asks_acct.data).unwrap();
-    let s = Seats::read(&seats_acct.data).unwrap();
+    let m = MarketHeader::open_verified(&market_acct.data).unwrap();
+    let b = BidsBook::open_verified(&bids_acct.data).unwrap();
+    let a = AsksBook::open_verified(&asks_acct.data).unwrap();
+    let s = Seats::open_verified(&seats_acct.data).unwrap();
 
     let params = MarketParams {
         base_lot_size: m.base_lot_size(),
@@ -603,9 +603,9 @@ fn assert_clob_conservation(
         taker_fee_bps: m.taker_fee_bps(),
     };
 
-    let bids_len = b.orders().unwrap().len();
-    let asks_len = a.orders().unwrap().len();
-    let seats_len = s.entries().unwrap().len();
+    let bids_len = b.orders().unwrap().len().unwrap() as usize;
+    let asks_len = a.orders().unwrap().len().unwrap() as usize;
+    let seats_len = s.entries().unwrap().len().unwrap() as usize;
 
     assert_eq!(m.active_bids() as usize, bids_len);
     assert_eq!(m.active_asks() as usize, asks_len);
@@ -616,7 +616,7 @@ fn assert_clob_conservation(
     let mut sum_base_locked: u128 = 0;
     let mut sum_quote_locked: u128 = 0;
     let mut sum_open_orders: u64 = 0;
-    for entry in s.entries().unwrap().iter() {
+    for entry in s.entries().unwrap().iter().unwrap() {
         let (_, bal) = entry.unwrap();
         sum_base += u128::from(bal.base_free) + u128::from(bal.base_locked);
         sum_quote += u128::from(bal.quote_free) + u128::from(bal.quote_locked);
@@ -626,13 +626,13 @@ fn assert_clob_conservation(
     }
 
     let mut book_quote_locked: u128 = 0;
-    for entry in b.orders().unwrap().iter() {
+    for entry in b.orders().unwrap().iter().unwrap() {
         let (k, slot) = entry.unwrap();
         let (price, _) = logic::decode_bid_key(k);
         book_quote_locked += u128::from(logic::quote_atoms(slot.base_lots, price, params).unwrap());
     }
     let mut book_base_locked: u128 = 0;
-    for entry in a.orders().unwrap().iter() {
+    for entry in a.orders().unwrap().iter().unwrap() {
         let (_, slot) = entry.unwrap();
         book_base_locked +=
             u128::from(logic::base_atoms(slot.base_lots, params.base_lot_size).unwrap());
@@ -1168,7 +1168,7 @@ fn full_13_instruction_clob_sbf_lifecycle() {
         SelfTradeBehavior::CancelMaker,
     );
     assert_eq!(
-        MarketHeader::read(&m.market_acct.data)
+        MarketHeader::open_verified(&m.market_acct.data)
             .unwrap()
             .collected_quote_fees(),
         2
@@ -1180,7 +1180,7 @@ fn full_13_instruction_clob_sbf_lifecycle() {
     // 5. PlaceOrder: Self-trade CancelMaker.
     // Charlie sells 2 lots @ 105 with CancelMaker against own resting bid (seq=3, 5 lots @ 105):
     // cancels Charlie's resting bid (unlocking 525 quote, 0 fee) and posts Charlie's 2-lot ask @ 105 (seq=4)!
-    let fees_before_stp = MarketHeader::read(&m.market_acct.data)
+    let fees_before_stp = MarketHeader::open_verified(&m.market_acct.data)
         .unwrap()
         .collected_quote_fees();
     m.place_order(
@@ -1194,7 +1194,7 @@ fn full_13_instruction_clob_sbf_lifecycle() {
         SelfTradeBehavior::CancelMaker,
     );
     assert_eq!(
-        MarketHeader::read(&m.market_acct.data)
+        MarketHeader::open_verified(&m.market_acct.data)
             .unwrap()
             .collected_quote_fees(),
         fees_before_stp
@@ -1214,7 +1214,7 @@ fn full_13_instruction_clob_sbf_lifecycle() {
         SelfTradeBehavior::CancelMaker,
     );
     assert_eq!(
-        MarketHeader::read(&m.market_acct.data)
+        MarketHeader::open_verified(&m.market_acct.data)
             .unwrap()
             .active_asks(),
         0
@@ -1252,7 +1252,7 @@ fn full_13_instruction_clob_sbf_lifecycle() {
         SelfTradeBehavior::CancelMaker,
     );
     assert_eq!(
-        MarketHeader::read(&m.market_acct.data)
+        MarketHeader::open_verified(&m.market_acct.data)
             .unwrap()
             .active_asks(),
         0
@@ -1273,7 +1273,7 @@ fn full_13_instruction_clob_sbf_lifecycle() {
         );
     }
     assert_eq!(
-        MarketHeader::read(&m.market_acct.data)
+        MarketHeader::open_verified(&m.market_acct.data)
             .unwrap()
             .active_asks(),
         11
@@ -1290,14 +1290,12 @@ fn full_13_instruction_clob_sbf_lifecycle() {
         16,
         SelfTradeBehavior::CancelMaker,
     );
-    let asks_view = AsksBook::read(&m.asks_acct.data).unwrap();
-    assert_eq!(asks_view.orders().unwrap().len(), 1);
+    let asks_view = AsksBook::open_verified(&m.asks_acct.data).unwrap();
+    assert_eq!(asks_view.orders().unwrap().len().unwrap(), 1);
     let (tail_ask_key, tail_ask_slot) = asks_view
         .orders()
         .unwrap()
-        .iter()
-        .next_back()
-        .transpose()
+        .last_key_value()
         .unwrap()
         .unwrap();
     assert_eq!(logic::decode_ask_key(tail_ask_key).0, 130);
@@ -1308,13 +1306,13 @@ fn full_13_instruction_clob_sbf_lifecycle() {
     m.cancel_order(ALICE, Side::Bid, alice_bid_key);
     m.cancel_order(BOB, Side::Ask, tail_ask_key);
     assert_eq!(
-        MarketHeader::read(&m.market_acct.data)
+        MarketHeader::open_verified(&m.market_acct.data)
             .unwrap()
             .active_bids(),
         0
     );
     assert_eq!(
-        MarketHeader::read(&m.market_acct.data)
+        MarketHeader::open_verified(&m.market_acct.data)
             .unwrap()
             .active_asks(),
         0
@@ -1328,11 +1326,12 @@ fn full_13_instruction_clob_sbf_lifecycle() {
         &[],
         &[(95, 5, 301), (97, 5, 302), (99, 5, 303)],
     );
-    let bids_view = BidsBook::read(&m.bids_acct.data).unwrap();
+    let bids_view = BidsBook::open_verified(&m.bids_acct.data).unwrap();
     let bid_keys: Vec<u128> = bids_view
         .orders()
         .unwrap()
         .iter()
+        .unwrap()
         .map(|r| r.unwrap().0)
         .collect();
     assert_eq!(bid_keys.len(), 3);
@@ -1344,7 +1343,7 @@ fn full_13_instruction_clob_sbf_lifecycle() {
         &[(96, 4, 304), (98, 4, 305)],
     );
     assert_eq!(
-        MarketHeader::read(&m.market_acct.data)
+        MarketHeader::open_verified(&m.market_acct.data)
             .unwrap()
             .active_bids(),
         3
@@ -1401,18 +1400,23 @@ fn full_13_instruction_clob_sbf_lifecycle() {
             .collect();
         m.batch_update(ALICE, Side::Bid, &[], &posts);
     }
-    let all_bid_keys: Vec<u128> = BidsBook::read(&m.bids_acct.data)
+    let all_bid_keys: Vec<u128> = BidsBook::open_verified(&m.bids_acct.data)
         .unwrap()
         .orders()
         .unwrap()
         .iter()
+        .unwrap()
         .map(|r| r.unwrap().0)
         .collect();
     for chunk in all_bid_keys.chunks(16) {
         m.batch_update(ALICE, Side::Bid, chunk, &[]);
     }
     let bids_phys_before = m.bids_acct.data.len();
-    let bids_used_before = BidsBook::read(&m.bids_acct.data).unwrap().used_len() as usize;
+    let bids_used_before = 16
+        + BidsBook::open_verified(&m.bids_acct.data)
+            .unwrap()
+            .as_bytes()
+            .len();
     assert!(bids_phys_before - bids_used_before >= RECLAIM_SPARE_THRESHOLD);
 
     let mut recipient_acct = system_account(1_000_000);
@@ -1450,7 +1454,7 @@ fn full_13_instruction_clob_sbf_lifecycle() {
     m.assert_invariants();
 
     // 13. WithdrawFees: authority drains all collected quote fees.
-    let accrued_fees = MarketHeader::read(&m.market_acct.data)
+    let accrued_fees = MarketHeader::open_verified(&m.market_acct.data)
         .unwrap()
         .collected_quote_fees();
     assert!(accrued_fees > 0);
@@ -1476,7 +1480,7 @@ fn full_13_instruction_clob_sbf_lifecycle() {
     auth_quote = res.get_account(&auth_quote_ata).unwrap().clone();
     assert_eq!(token_balance(&auth_quote), accrued_fees);
     assert_eq!(
-        MarketHeader::read(&m.market_acct.data)
+        MarketHeader::open_verified(&m.market_acct.data)
             .unwrap()
             .collected_quote_fees(),
         0
@@ -1486,7 +1490,7 @@ fn full_13_instruction_clob_sbf_lifecycle() {
     // 14. SetPaused(true): trading/deposit/open_seat/batch_update/swap blocked,
     // while CancelOrder, Withdraw, and CloseSeat STILL SUCCEED!
     m.set_paused(true);
-    assert!(MarketHeader::read(&m.market_acct.data)
+    assert!(MarketHeader::open_verified(&m.market_acct.data)
         .unwrap()
         .paused()
         .unwrap());
@@ -1614,11 +1618,12 @@ fn full_13_instruction_clob_sbf_lifecycle() {
     );
 
     // Allowed while paused: Bob cancels his remaining ask @ 104, and everyone withdraws & closes seats!
-    let remaining_ask_key = AsksBook::read(&m.asks_acct.data)
+    let remaining_ask_key = AsksBook::open_verified(&m.asks_acct.data)
         .unwrap()
         .orders()
         .unwrap()
         .iter()
+        .unwrap()
         .next()
         .unwrap()
         .unwrap()
@@ -1794,20 +1799,22 @@ fn adversarial_exploit_suite_rejects_every_attack_atomically() {
         4,
         SelfTradeBehavior::CancelMaker,
     );
-    let alice_bid_key = BidsBook::read(&m.bids_acct.data)
+    let alice_bid_key = BidsBook::open_verified(&m.bids_acct.data)
         .unwrap()
         .orders()
         .unwrap()
         .iter()
+        .unwrap()
         .next()
         .unwrap()
         .unwrap()
         .0;
-    let bob_ask_key = AsksBook::read(&m.asks_acct.data)
+    let bob_ask_key = AsksBook::open_verified(&m.asks_acct.data)
         .unwrap()
         .orders()
         .unwrap()
         .iter()
+        .unwrap()
         .next()
         .unwrap()
         .unwrap()
@@ -2737,7 +2744,7 @@ fn adversarial_exploit_suite_rejects_every_attack_atomically() {
         );
     }
 
-    // Trailing instruction bytes rejected (require_eof).
+    // Trailing instruction bytes rejected (IxCursor::finish).
     let mut trailing_pause = ix_set_paused(m.market, AUTHORITY, true);
     trailing_pause.data.push(0);
     assert_rejected_atomically(
@@ -2963,7 +2970,7 @@ fn adversarial_exploit_suite_rejects_every_attack_atomically() {
     m.close_seat(BOB);
     // 0 orders, 0 seats, but collected_quote_fees > 0 -> MarketNotEmpty!
     assert!(
-        MarketHeader::read(&m.market_acct.data)
+        MarketHeader::open_verified(&m.market_acct.data)
             .unwrap()
             .collected_quote_fees()
             > 0
@@ -3079,25 +3086,21 @@ fn limit_order_exhausting_max_fills_drops_remainder_without_crossing_book() {
         SelfTradeBehavior::CancelMaker,
     );
 
-    let bids_view = BidsBook::read(&m.bids_acct.data).unwrap();
-    let asks_view = AsksBook::read(&m.asks_acct.data).unwrap();
-    assert_eq!(bids_view.orders().unwrap().len(), 1);
-    assert_eq!(asks_view.orders().unwrap().len(), 1);
+    let bids_view = BidsBook::open_verified(&m.bids_acct.data).unwrap();
+    let asks_view = AsksBook::open_verified(&m.asks_acct.data).unwrap();
+    assert_eq!(bids_view.orders().unwrap().len().unwrap(), 1);
+    assert_eq!(asks_view.orders().unwrap().len().unwrap(), 1);
 
     let (best_bid_key, _) = bids_view
         .orders()
         .unwrap()
-        .iter()
-        .next_back()
-        .transpose()
+        .last_key_value()
         .unwrap()
         .unwrap();
     let (best_ask_key, _) = asks_view
         .orders()
         .unwrap()
-        .iter()
-        .next_back()
-        .transpose()
+        .last_key_value()
         .unwrap()
         .unwrap();
     let best_bid = logic::decode_bid_key(best_bid_key).0;
@@ -3189,13 +3192,11 @@ fn max_open_orders_per_seat_rejects_129th_order() {
         1,
     );
     // Atomic 1-cancel + 1-post BatchUpdate at the 128 cap still succeeds (unlocks first, then locks).
-    let (best_bid_key, _) = BidsBook::read(&m.bids_acct.data)
+    let (best_bid_key, _) = BidsBook::open_verified(&m.bids_acct.data)
         .unwrap()
         .orders()
         .unwrap()
-        .iter()
-        .next_back()
-        .transpose()
+        .last_key_value()
         .unwrap()
         .unwrap();
     m.batch_update(ALICE, Side::Bid, &[best_bid_key], &[(200, 1, 1001)]);
@@ -3233,19 +3234,21 @@ fn cancel_only_batch_update_succeeds_at_zero_spare_bytes_without_rent() {
         1,
         SelfTradeBehavior::CancelMaker,
     );
-    let (bid_key, _) = BidsBook::read(&m.bids_acct.data)
+    let (bid_key, _) = BidsBook::open_verified(&m.bids_acct.data)
         .unwrap()
         .orders()
         .unwrap()
-        .iter()
-        .next_back()
-        .transpose()
+        .last_key_value()
         .unwrap()
         .unwrap();
 
     // Trim BidsBook to exact used_len (0 spare bytes) with exact rent minimum balance,
     // and give ALICE 0 lamports so any rent top-up CPI would immediately fail.
-    let used = BidsBook::read(&m.bids_acct.data).unwrap().used_len() as usize;
+    let used = 16
+        + BidsBook::open_verified(&m.bids_acct.data)
+            .unwrap()
+            .as_bytes()
+            .len();
     m.bids_acct.data.truncate(used);
     m.bids_acct.lamports = m.mollusk.sysvars().rent.minimum_balance(used);
 
@@ -3275,11 +3278,12 @@ fn cancel_only_batch_update_succeeds_at_zero_spare_bytes_without_rent() {
     m.bids_acct = res.get_account(&m.bids).unwrap().clone();
     m.seats_acct = res.get_account(&m.seats).unwrap().clone();
     assert_eq!(
-        BidsBook::read(&m.bids_acct.data)
+        BidsBook::open_verified(&m.bids_acct.data)
             .unwrap()
             .orders()
             .unwrap()
-            .len(),
+            .len()
+            .unwrap(),
         0
     );
     m.assert_invariants();
@@ -3472,7 +3476,7 @@ fn close_seat_eviction_and_zero_dust_close_market_work_cleanly() {
 
     // Authority eviction permanently latches `closing = true`, blocking unpause so the
     // authority cannot cycle pause -> evict -> reclaim -> unpause to harvest seat rent.
-    assert!(MarketHeader::read(&m.market_acct.data)
+    assert!(MarketHeader::open_verified(&m.market_acct.data)
         .unwrap()
         .closing()
         .unwrap());
@@ -3657,7 +3661,7 @@ fn ask_taker_fills_distinct_bids_full_partial_and_multi_maker_sweep() {
     assert_eq!(bob_s.quote_free, 314 + 514 + 199);
     assert_eq!(bob_s.open_orders, 0);
 
-    let hdr = MarketHeader::read(&m.market_acct.data).unwrap();
+    let hdr = MarketHeader::open_verified(&m.market_acct.data).unwrap();
     assert_eq!(hdr.collected_quote_fees(), 3);
     assert_eq!(hdr.active_bids(), 1);
     assert_eq!(hdr.active_asks(), 0);
@@ -4273,7 +4277,11 @@ fn reclaim_rent_asks_seats_and_rejects_recipient_equals_market() {
     let mut m = LiveMarket::create();
 
     // Inflate AsksBook (target_kind = 1) with > RECLAIM_SPARE_THRESHOLD spare bytes.
-    let asks_used = AsksBook::read(&m.asks_acct.data).unwrap().used_len() as usize;
+    let asks_used = 16
+        + AsksBook::open_verified(&m.asks_acct.data)
+            .unwrap()
+            .as_bytes()
+            .len();
     let mut inflated_asks = m.asks_acct.clone();
     inflated_asks
         .data
@@ -4318,7 +4326,11 @@ fn reclaim_rent_asks_seats_and_rejects_recipient_equals_market() {
     );
 
     // Inflate Seats (target_kind = 2) with > RECLAIM_SPARE_THRESHOLD spare bytes.
-    let seats_used = Seats::read(&m.seats_acct.data).unwrap().used_len() as usize;
+    let seats_used = 16
+        + Seats::open_verified(&m.seats_acct.data)
+            .unwrap()
+            .as_bytes()
+            .len();
     let mut inflated_seats = m.seats_acct.clone();
     inflated_seats
         .data
@@ -4705,18 +4717,23 @@ fn paused_cancel_only_batch_update_and_net_zero_batch_at_zero_spare() {
     );
     m.batch_update(ALICE, Side::Bid, &[], &[(90, 2, 1), (95, 2, 2)]);
 
-    let bid_keys: Vec<u128> = BidsBook::read(&m.bids_acct.data)
+    let bid_keys: Vec<u128> = BidsBook::open_verified(&m.bids_acct.data)
         .unwrap()
         .orders()
         .unwrap()
         .iter()
+        .unwrap()
         .map(|r| r.unwrap().0)
         .collect();
     assert_eq!(bid_keys.len(), 2);
 
     // [M-2] Truncate BidsBook to exact used_len (0 spare bytes) and give ALICE 0 lamports.
     // Net-zero BatchUpdate (cancel 2 + post 2) MUST succeed using Grow::None with 0 CPIs!
-    let used = BidsBook::read(&m.bids_acct.data).unwrap().used_len() as usize;
+    let used = 16
+        + BidsBook::open_verified(&m.bids_acct.data)
+            .unwrap()
+            .as_bytes()
+            .len();
     m.bids_acct.data.truncate(used);
     m.bids_acct.lamports = m.mollusk.sysvars().rent.minimum_balance(used);
 
@@ -4747,11 +4764,12 @@ fn paused_cancel_only_batch_update_and_net_zero_batch_at_zero_spare() {
     m.seats_acct = res.get_account(&m.seats).unwrap().clone();
     m.assert_invariants();
 
-    let new_bid_keys: Vec<u128> = BidsBook::read(&m.bids_acct.data)
+    let new_bid_keys: Vec<u128> = BidsBook::open_verified(&m.bids_acct.data)
         .unwrap()
         .orders()
         .unwrap()
         .iter()
+        .unwrap()
         .map(|r| r.unwrap().0)
         .collect();
     assert_eq!(new_bid_keys.len(), 2);
@@ -4818,13 +4836,11 @@ fn create_market_clean_recreation_after_close_market() {
         1,
         SelfTradeBehavior::CancelMaker,
     );
-    let (bid_key, _) = BidsBook::read(&m.bids_acct.data)
+    let (bid_key, _) = BidsBook::open_verified(&m.bids_acct.data)
         .unwrap()
         .orders()
         .unwrap()
-        .iter()
-        .next_back()
-        .transpose()
+        .last_key_value()
         .unwrap()
         .unwrap();
     m.cancel_order(ALICE, Side::Bid, bid_key);
@@ -4920,7 +4936,7 @@ fn create_market_clean_recreation_after_close_market() {
     m.quote_vault_acct = res.get_account(&pdas.quote_vault).unwrap().clone();
     m.assert_invariants();
 
-    let hdr = MarketHeader::read(&m.market_acct.data).unwrap();
+    let hdr = MarketHeader::open_verified(&m.market_acct.data).unwrap();
     assert_eq!(hdr.next_seq(), 1);
     assert_eq!(hdr.label().unwrap(), "SOL/USDC-v2");
     m.open_seat(ALICE);
@@ -4944,7 +4960,9 @@ fn create_market_clean_recreation_after_close_market() {
         SelfTradeBehavior::CancelMaker,
     );
     assert_eq!(
-        MarketHeader::read(&m.market_acct.data).unwrap().next_seq(),
+        MarketHeader::open_verified(&m.market_acct.data)
+            .unwrap()
+            .next_seq(),
         2
     );
 }
@@ -5472,8 +5490,9 @@ fn sbf_v3_clob_cu_benchmarks() {
                 ],
                 &[Check::success()],
             );
-            let after_asks = AsksBook::read(&res.get_account(&fx.asks).unwrap().data).unwrap();
-            assert_eq!(after_asks.orders().unwrap().len(), n - 10);
+            let after_asks =
+                AsksBook::open_verified(&res.get_account(&fx.asks).unwrap().data).unwrap();
+            assert_eq!(after_asks.orders().unwrap().len().unwrap() as usize, n - 10);
             results[8][col] = res.compute_units_consumed;
         }
 
@@ -5584,7 +5603,11 @@ fn sbf_v3_clob_cu_benchmarks() {
         // 13. ReclaimRent (`pinocchio::trim`, 8 KiB reclaimed)
         {
             let mut inflated = fx.bids_acct.clone();
-            let used = BidsBook::read(&inflated.data).unwrap().used_len() as usize;
+            let used = 16
+                + BidsBook::open_verified(&inflated.data)
+                    .unwrap()
+                    .as_bytes()
+                    .len();
             inflated.data.resize(used + 8_192, 0);
             inflated.lamports = mollusk.sysvars().rent.minimum_balance(inflated.data.len());
             let expected_refund = inflated.lamports - mollusk.sysvars().rent.minimum_balance(used);

@@ -1,4 +1,4 @@
-//! Host-only contract, 3-level nested SliceStore, Borsh 32 KiB heap comparison,
+//! Host-only contract, 3-level nested account roundtrip, Borsh 32 KiB heap comparison,
 //! and stateful proptest checks for `05-agent-wallet`.
 
 #![forbid(unsafe_code)]
@@ -17,12 +17,13 @@ use proptest::prelude::*;
 #[test]
 fn generated_ts_matches_rustc_contract() {
     let ts = include_str!("../ts/schema.ts");
-    let json = blubber::meta::export_schema_json(&[AgentWallet::META]).expect("export schema IR");
+    let json = blubber::export_schema_json(&[AgentWallet::EXPORT]).expect("export schema IR");
     let doc = blubber_codegen::load_schema_json(&json).expect("load schema IR");
     let expected = blubber_codegen::emit_typescript(
         &doc,
         &blubber_codegen::TsEmitOptions {
             emit_kit_helpers: true,
+            program_id: None,
         },
     );
     assert_eq!(ts, expected, "AgentWallet TS contract drifted from rustc");
@@ -59,8 +60,8 @@ fn host_three_level_nested_slice_store_roundtrip() {
     .unwrap();
 
     // Level 1 -> Level 2 -> Level 3 nested mutations inside a single Blubber edit.
-    AgentWallet::edit(&mut backing, |w| {
-        let _ = w.sessions().insert(
+    AgentWallet::edit(&mut backing, |mut w| {
+        w.sessions().insert(
             agent,
             AgentSessionInit {
                 expires_at: FixedOption::some(2_000_000_000),
@@ -81,20 +82,15 @@ fn host_three_level_nested_slice_store_roundtrip() {
         )?;
         w.set_active_sessions(1);
 
-        // In-place fixed update at level 3 (`Map<Address, SpendWindow>` inside `AgentSession`).
-        let mut limits = w
-            .sessions()
-            .at_mut(&agent)?
-            .into_mint_limits()?
-            .fixed_mut()?;
-        let mut win = limits.get_mut(&mint)?.unwrap();
-        let mut val = win.get()?;
+        // In-place fixed update at level 3 (`FlatMap<Address, SpendWindow>` inside `AgentSession`).
+        let mut win = w.sessions().at_mut(&agent)?.mint_limits()?.at_mut(&mint)?;
+        let mut val = win.get();
         val.window_start = 1_000;
         val.window_spent = 400;
         win.set(val);
 
-        // Escalation proposal with `List<u8>` calldata (`b.byteList()`).
-        let _ = w.escalations().insert(
+        // Escalation proposal with `FlatList<u8>` calldata.
+        w.escalations().insert(
             1,
             ProposalInit {
                 proposer: agent,
@@ -114,7 +110,7 @@ fn host_three_level_nested_slice_store_roundtrip() {
     })
     .unwrap();
 
-    let view = AgentWallet::read(&backing).unwrap();
+    let view = AgentWallet::open_verified(&backing).unwrap();
     assert_eq!(view.owner(), owner);
     assert_eq!(view.salt(), 42);
     assert_eq!(view.active_sessions(), 1);
@@ -123,18 +119,19 @@ fn host_three_level_nested_slice_store_roundtrip() {
     let session = view.sessions().unwrap().get(&agent).unwrap().unwrap();
     assert_eq!(session.label().unwrap(), "dca-bot-v1");
     assert_eq!(session.status().unwrap(), SessionStatus::Active);
-    assert_eq!(
-        session.allowed_programs().unwrap().get(0).unwrap(),
-        Some(token_prog)
-    );
+    assert!(session
+        .allowed_programs()
+        .unwrap()
+        .contains(&token_prog)
+        .unwrap());
     let win = session.mint_limits().unwrap().get(&mint).unwrap().unwrap();
     assert_eq!(win.window_start, 1_000);
     assert_eq!(win.window_spent, 400);
 
     let prop = view.escalations().unwrap().get(&1).unwrap().unwrap();
     assert_eq!(prop.memo().unwrap(), "rebalance treasury");
-    assert_eq!(prop.approvals().unwrap().get(0).unwrap(), Some(g1));
-    assert_eq!(prop.calldata().unwrap().len(), 6);
+    assert!(prop.approvals().unwrap().contains(&g1).unwrap());
+    assert_eq!(prop.calldata().unwrap().len().unwrap(), 6);
     assert_eq!(prop.calldata().unwrap().get(0).unwrap(), Some(0xde));
     assert_eq!(prop.calldata().unwrap().get(5).unwrap(), Some(0x02));
 }
@@ -387,10 +384,10 @@ fn borsh_32kib_heap_oom_comparison_vs_blubber() {
         })
         .collect();
 
-    let blubber_used = AgentWallet::edit(&mut blubber_buf, |w| {
+    let blubber_used = AgentWallet::edit(&mut blubber_buf, |mut w| {
         for s in 0..n_sessions {
             let label = format!("autonomous-agent-session-{s:02}");
-            let _ = w.sessions().insert(
+            w.sessions().insert(
                 Address::new_from_array(key_bytes(2, s)),
                 AgentSessionInit {
                     expires_at: FixedOption::some(1_800_000_000),
@@ -403,7 +400,7 @@ fn borsh_32kib_heap_oom_comparison_vs_blubber() {
         }
         for p in 0..n_proposals {
             let memo = format!("treasury-escalation-proposal-{p:02}");
-            let _ = w.escalations().insert(
+            w.escalations().insert(
                 (p + 1) as u64,
                 ProposalInit {
                     proposer: Address::new_from_array(key_bytes(2, p % n_sessions)),
@@ -426,20 +423,19 @@ fn borsh_32kib_heap_oom_comparison_vs_blubber() {
     // Verify Blubber reads and mutates a single nested SpendWindow in place with 0 B heap.
     let target_agent = Address::new_from_array(key_bytes(2, 7));
     let target_mint = Address::new_from_array(key_bytes(4, 2));
-    AgentWallet::edit(&mut blubber_buf[..blubber_used], |w| {
-        let mut limits = w
+    AgentWallet::edit(&mut blubber_buf[..blubber_used], |mut w| {
+        let mut cell = w
             .sessions()
             .at_mut(&target_agent)?
-            .into_mint_limits()?
-            .fixed_mut()?;
-        let mut cell = limits.get_mut(&target_mint)?.unwrap();
-        let mut win = cell.get()?;
+            .mint_limits()?
+            .at_mut(&target_mint)?;
+        let mut win = cell.get();
         win.window_spent += 100_000;
         cell.set(win);
         Ok(())
     })
     .unwrap();
-    let v = AgentWallet::read(&blubber_buf[..blubber_used]).unwrap();
+    let v = AgentWallet::open_verified(&blubber_buf[..blubber_used]).unwrap();
     let updated_win = v
         .sessions()
         .unwrap()
@@ -455,7 +451,7 @@ fn borsh_32kib_heap_oom_comparison_vs_blubber() {
 
     // Borsh's deserialized in-memory BTreeMap/Vec/String tree ALREADY exceeds Solana's 32 KiB
     // default SBF bump heap (before even allocating a re-serialization buffer!), while the
-    // serialized account is 21,255 B in Borsh / 21,971 B in Blubber — and Blubber edits it
+    // serialized account is 21,255 B in Borsh / 21,975 B in Blubber — and Blubber edits it
     // in place with 0 B heap!
     println!(
         "Borsh vs Blubber (20 sessions x 4 mints + 24 escalations x 256B calldata):\n  \

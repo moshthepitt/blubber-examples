@@ -315,8 +315,8 @@ fn full_vault_lifecycle_with_spl_token_cpi_pda_payer_and_purge() {
         "PurgeExpired must refund rent to rent_payer"
     );
 
-    let view = VaultConfig::read(&vault_acct.data).unwrap();
-    assert_eq!(view.quotas().unwrap().len(), 1);
+    let view = VaultConfig::open_verified(&vault_acct.data).unwrap();
+    assert_eq!(view.quotas().unwrap().len().unwrap(), 1);
     assert_eq!(view.total_allocated(), 1_000);
     assert_eq!(view.total_claimed(), 1_000);
 

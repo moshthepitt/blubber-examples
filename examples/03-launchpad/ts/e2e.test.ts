@@ -16,7 +16,6 @@ import {
   type TransactionSigner,
 } from '@solana/kit';
 import { litesvmConnection } from '@solana/kit-plugin-litesvm';
-import { viewBlubberAccount } from 'blubber-client/kit';
 import {
   buyInstruction,
   findCurvePda,
@@ -32,13 +31,13 @@ import {
   AccountsRegistry,
   Curve,
   GlobalConfig,
-  fetchAllCurveFixedPrefixes,
-  fetchCurve,
-  fetchProgramAccountsRegistry,
-  fetchProgramCurveFixedPrefixes,
+  createAccountsRegistryKit,
+  createCurveKit,
 } from './schema.ts';
 
 const PROGRAM_ID = address('LaunchPad1111111111111111111111111111111111');
+const curveKit = createCurveKit(PROGRAM_ID);
+const registryKit = createAccountsRegistryKit(PROGRAM_ID);
 const SBF_DIR = process.env.SBF_OUT_DIR ?? resolve(import.meta.dirname, '../../../target/sbf-out');
 const SO_PATH = resolve(SBF_DIR, 'blubber_example_launchpad.so');
 
@@ -63,7 +62,7 @@ describe('03-launchpad off-chain codec, variable enum & AccountsRegistry', () =>
       tags: ['defi'],
       fee_splits: [{ recipient: addr, share_bps: 5_000 }],
       presale_allowlist: [],
-      graduation_target: { __kind: 'CustomDex', label: 'meteora-dlmm', pool: addr },
+      graduation_target: { __kind: 'CustomDex', value: { label: 'meteora-dlmm', pool: addr } },
     });
 
     const dispatched = AccountsRegistry.decode(curveBytes);
@@ -71,8 +70,10 @@ describe('03-launchpad off-chain codec, variable enum & AccountsRegistry', () =>
     if (dispatched.namespace === Curve.namespace) {
       assert.deepEqual(dispatched.data.graduation_target, {
         __kind: 'CustomDex',
-        label: 'meteora-dlmm',
-        pool: addr,
+        value: {
+          label: 'meteora-dlmm',
+          pool: addr,
+        },
       });
     }
     assert.equal(AccountsRegistry.accounts.length, 2);
@@ -311,13 +312,13 @@ describe('03-launchpad live LiteSVM E2E', () => {
     assert.equal(feeAfterBuy.lamports, feeBeforeBuy.lamports + 5_000n + 10_500_000n);
 
     // 1. Stream fixed-prefix reserves only (no metadata tail transferred).
-    const completedPrefixes = await fetchProgramCurveFixedPrefixes(client, PROGRAM_ID, {
+    const completedPrefixes = await curveKit.fetchProgramFixedPrefixes(client, {
       where: { complete: true },
     });
     assert.equal(completedPrefixes.length, 1);
     assert.equal(completedPrefixes[0]?.data.real_sol_reserves, 1_039_995_000n);
     assert.equal(completedPrefixes[0]?.data.virtual_sol_reserves, 31_039_995_000n);
-    const activePrefixes = await fetchProgramCurveFixedPrefixes(client, PROGRAM_ID, {
+    const activePrefixes = await curveKit.fetchProgramFixedPrefixes(client, {
       where: { complete: false },
     });
     assert.equal(activePrefixes.length, 0);
@@ -378,7 +379,7 @@ describe('03-launchpad live LiteSVM E2E', () => {
       /custom program error: 0x3009/,
     );
 
-    const full = await fetchCurve(client, curvePda, { programAddress: PROGRAM_ID });
+    const full = await curveKit.fetch(client, curvePda);
     assert.equal(full.data.symbol, 'BCAT');
     assert.equal(full.data.uri, 'https://arweave.net/bcat-v2.json');
     assert.deepEqual(full.data.tags, ['graduated']);
@@ -390,8 +391,10 @@ describe('03-launchpad live LiteSVM E2E', () => {
     assert.equal(full.data.graduation_ts, 1_800_000_000n);
     assert.deepEqual(full.data.graduation_target, {
       __kind: 'CustomDex',
-      label: 'meteora-dlmm',
-      pool: pool.address,
+      value: {
+        label: 'meteora-dlmm',
+        pool: pool.address,
+      },
     });
 
     // 3. Launch a second curve, buy to threshold, and graduate to Raydium.
@@ -431,16 +434,14 @@ describe('03-launchpad live LiteSVM E2E', () => {
         target: { kind: 'raydium', pool: pool.address },
       }),
     );
-    const full2 = await fetchCurve(client, curve2Pda, { programAddress: PROGRAM_ID });
+    const full2 = await curveKit.fetch(client, curve2Pda);
     assert.deepEqual(full2.data.graduation_target, {
       __kind: 'Raydium',
-      pool: pool.address,
+      value: { pool: pool.address },
     });
 
     // 4. Batch fixed-prefix fetch & raw-wire view across both Curves.
-    const batchPrefixes = await fetchAllCurveFixedPrefixes(client, [curvePda, curve2Pda], {
-      programAddress: PROGRAM_ID,
-    });
+    const batchPrefixes = await curveKit.fetchFixedPrefix(client, [curvePda, curve2Pda]);
     assert.equal(batchPrefixes.length, 2);
     assert.equal(batchPrefixes[0]?.exists, true);
     assert.equal(batchPrefixes[1]?.exists, true);
@@ -448,12 +449,12 @@ describe('03-launchpad live LiteSVM E2E', () => {
 
     const rawCurve2 = client.svm.getAccount(curve2Pda);
     assert.equal(rawCurve2.exists, true);
-    const viewedCurve2 = viewBlubberAccount(rawCurve2, Curve, { programAddress: PROGRAM_ID });
+    const viewedCurve2 = curveKit.view(rawCurve2);
     assert.equal(viewedCurve2.data.get('complete'), true);
     assert.equal(viewedCurve2.data.get('symbol'), 'BDOG');
 
     // 5. Multi-account AccountsRegistry scan returns GlobalConfig + both Curves.
-    const allAccounts = await fetchProgramAccountsRegistry(client, PROGRAM_ID);
+    const allAccounts = await registryKit.fetchProgram(client);
     const namespaces = allAccounts.map((a) => a.namespace).sort();
     assert.deepEqual(
       namespaces,

@@ -25,16 +25,10 @@ import {
   setArchivedInstruction,
   updateTaskInstruction,
 } from './client.ts';
-import {
-  Board,
-  decodeBoard,
-  decodeBoardFixedPrefix,
-  fetchBoard,
-  fetchProgramBoardFixedPrefixes,
-  fetchProgramBoards,
-} from './schema.ts';
+import { Board, createBoardKit } from './schema.ts';
 
 const PROGRAM_ID = address('TodoNotes1111111111111111111111111111111111');
+const boardKit = createBoardKit(PROGRAM_ID);
 const SBF_DIR = process.env.SBF_OUT_DIR ?? resolve(import.meta.dirname, '../../../target/sbf-out');
 const SO_PATH = resolve(SBF_DIR, 'blubber_example_todo_notes.so');
 
@@ -51,7 +45,7 @@ describe('01-todo-notes off-chain codec & contract', () => {
         {
           id: 0,
           due_at: 1_800_000_000n,
-          status: { __kind: 'Blocked', reason_code: 42, blocked_by: owner },
+          status: { __kind: 'Blocked', value: { reason_code: 42, blocked_by: owner } },
           body: 'Fix stack frames',
           tag: 'sbf',
         },
@@ -69,8 +63,10 @@ describe('01-todo-notes off-chain codec & contract', () => {
     assert.equal(decoded.tasks.length, 2);
     assert.deepEqual(decoded.tasks[0]?.status, {
       __kind: 'Blocked',
-      reason_code: 42,
-      blocked_by: owner,
+      value: {
+        reason_code: 42,
+        blocked_by: owner,
+      },
     });
     assert.equal(decoded.tasks[1]?.tag, null);
   });
@@ -138,7 +134,7 @@ describe('01-todo-notes live LiteSVM E2E', () => {
       }),
     );
 
-    const fetched = await fetchBoard(client, boardPda, { programAddress: PROGRAM_ID });
+    const fetched = await boardKit.fetch(client, boardPda);
     assert.equal(fetched.data.title, 'Launch Checklist');
     assert.equal(fetched.data.tasks.length, 2);
     assert.equal(fetched.data.tasks[0]?.due_at, 1_800_000_000n);
@@ -162,22 +158,22 @@ describe('01-todo-notes live LiteSVM E2E', () => {
 
     const raw = client.svm.getAccount(boardPda);
     assert.equal(raw.exists, true);
-    const decoded = decodeBoard(raw, { programAddress: PROGRAM_ID });
-    const prefix = decodeBoardFixedPrefix(raw, { programAddress: PROGRAM_ID });
+    const decoded = boardKit.decode(raw);
+    const prefix = boardKit.decodeFixedPrefix(raw);
     assert.equal(decoded.data.owner, owner.address);
     assert.equal(prefix.data.archived, false);
     assert.equal(prefix.data.next_id, 2);
 
-    const activeBoards = await fetchProgramBoards(client, PROGRAM_ID, {
+    const activeBoards = await boardKit.fetchProgram(client, {
       where: { owner: owner.address, archived: false },
     });
     assert.equal(activeBoards.length, 1);
-    const archivedBoards = await fetchProgramBoards(client, PROGRAM_ID, {
+    const archivedBoards = await boardKit.fetchProgram(client, {
       where: { owner: owner.address, archived: true },
     });
     assert.equal(archivedBoards.length, 0);
 
-    const prefixes = await fetchProgramBoardFixedPrefixes(client, PROGRAM_ID, {
+    const prefixes = await boardKit.fetchProgramFixedPrefixes(client, {
       where: { archived: false },
     });
     assert.equal(prefixes.length, 1);
@@ -196,11 +192,13 @@ describe('01-todo-notes live LiteSVM E2E', () => {
         tag: { kind: 'set', value: 'urgent' },
       }),
     );
-    const afterBlocked = await fetchBoard(client, boardPda, { programAddress: PROGRAM_ID });
+    const afterBlocked = await boardKit.fetch(client, boardPda);
     assert.deepEqual(afterBlocked.data.tasks[1]?.status, {
       __kind: 'Blocked',
-      reason_code: 404,
-      blocked_by: owner.address,
+      value: {
+        reason_code: 404,
+        blocked_by: owner.address,
+      },
     });
     assert.equal(afterBlocked.data.tasks[1]?.body, 'Publish crates and examples');
     assert.equal(afterBlocked.data.tasks[1]?.tag, 'urgent');
@@ -216,7 +214,7 @@ describe('01-todo-notes live LiteSVM E2E', () => {
         tag: { kind: 'clear' },
       }),
     );
-    const afterClear = await fetchBoard(client, boardPda, { programAddress: PROGRAM_ID });
+    const afterClear = await boardKit.fetch(client, boardPda);
     assert.deepEqual(afterClear.data.tasks[1]?.status, { __kind: 'Open' });
     assert.equal(afterClear.data.tasks[1]?.tag, null);
 
@@ -231,10 +229,10 @@ describe('01-todo-notes live LiteSVM E2E', () => {
         completedAt: 1_800_000_500n,
       }),
     );
-    const afterDone = await fetchBoard(client, boardPda, { programAddress: PROGRAM_ID });
+    const afterDone = await boardKit.fetch(client, boardPda);
     assert.deepEqual(afterDone.data.tasks[0]?.status, {
       __kind: 'Done',
-      completed_at: 1_800_000_500n,
+      value: { completed_at: 1_800_000_500n },
     });
     const boardBeforePrune = client.svm.getAccount(boardPda);
     assert.equal(boardBeforePrune.exists, true);
@@ -251,7 +249,7 @@ describe('01-todo-notes live LiteSVM E2E', () => {
       'prune must refund excess rent lamports to owner',
     );
 
-    const afterPrune = await fetchBoard(client, boardPda, { programAddress: PROGRAM_ID });
+    const afterPrune = await boardKit.fetch(client, boardPda);
     assert.equal(afterPrune.data.tasks.length, 1);
     assert.equal(afterPrune.data.tasks[0]?.body, 'Publish crates and examples');
 

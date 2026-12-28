@@ -1,10 +1,9 @@
-//! Bonding-curve token launchpad built with Pinocchio and Blubber v0.5.
+//! Bonding-curve token launchpad built with Pinocchio and Blubber.
 //!
-//! Stores curve reserves, metadata (`Str`), tags (`List<Str>`), fee splits
-//! (`List<FeeShare>`), presale caps (`Map<Address, u64>`) and graduation state
+//! Stores curve reserves, metadata (`Str`), tags (`ChunkedList<Str>`), fee splits
+//! (`FlatList<FeeShare>`), presale caps (`FlatMap<Address, u64>`), and graduation state
 //! (`GraduationTarget`) in one account. Reserves sit in the fixed part of the
-//! account so swaps touch no heap and RPC clients can stream prices with
-//! `dataSlice`.
+//! account so swaps touch no heap and RPC clients can stream prices with `dataSlice`.
 
 #![cfg_attr(target_os = "solana", no_std)]
 #![forbid(unsafe_code)]
@@ -13,23 +12,22 @@ pub mod logic;
 pub mod state;
 
 pub use state::{
-    Curve, CurveEdit, CurveInit, CurveRef, CurveView, FeeShare, GlobalConfig, GlobalConfigEdit,
-    GlobalConfigInit, GlobalConfigView, GraduationTarget, GraduationTargetInit,
+    Curve, CurveInit, CurveMut, CurveRef, FeeShare, GlobalConfig, GlobalConfigInit,
+    GlobalConfigMut, GlobalConfigRef, GraduationTarget, GraduationTargetInit, GraduationTargetMut,
     GraduationTargetRef,
 };
 
-use blubber::pinocchio::{self, Grow, Payer};
+use blubber::guard::{
+    require_all_distinct, require_authority, require_canonical_pda, require_distinct,
+    require_pda_address_with_bump, require_signer, require_system_program, IxCursor,
+};
+use blubber::pinocchio::{self, Grow, Payer, RefundPolicy, StateAuth};
 use blubber::pinocchio_sdk::{
     error::ProgramError,
     sysvars::{clock::Clock, rent::Rent, Sysvar},
     AccountView, Address, ProgramResult,
 };
-use blubber::{ErrorKind, FixedOption};
-use pinocchio_guard::{
-    require_authority, require_canonical_pda, require_distinct, require_eof,
-    require_pda_address_with_bump, require_program, require_signer, take_address, take_bool,
-    take_str, take_u16, take_u64, take_u8,
-};
+use blubber::{ChunkedList, ErrorKind, FixedOption, Str};
 use pinocchio_system::instructions::Transfer;
 
 use logic::CurveMathError;
@@ -38,14 +36,9 @@ pub const GLOBAL_SEED: &[u8] = b"global";
 pub const CURVE_SEED: &[u8] = b"curve";
 pub const SOL_VAULT_SEED: &[u8] = b"sol_vault";
 
-#[cfg(target_os = "solana")]
-blubber::pinocchio_sdk::program_entrypoint!(process_instruction, 8);
-#[cfg(target_os = "solana")]
-blubber::pinocchio_sdk::no_allocator!();
-#[cfg(target_os = "solana")]
-blubber::pinocchio_sdk::nostd_panic_handler!();
+blubber::entrypoint!(process_instruction, 8);
 
-/// Program custom error codes (disjoint from Blubber's `0xB101..=0xB122`).
+/// Program custom error codes (disjoint from Blubber's `0xB101..=0xB127`).
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LaunchpadError {
@@ -66,42 +59,45 @@ impl From<LaunchpadError> for ProgramError {
     }
 }
 
-fn map_math_err(err: CurveMathError) -> blubber::Error {
+fn map_math_err(err: CurveMathError) -> ProgramError {
     match err {
-        CurveMathError::ZeroAmount => ProgramError::from(LaunchpadError::ZeroAmount).into(),
-        CurveMathError::InvalidFeeBps => ProgramError::from(LaunchpadError::InvalidFeeBps).into(),
-        CurveMathError::InsufficientLiquidity => {
-            ProgramError::from(LaunchpadError::InsufficientLiquidity).into()
-        }
-        CurveMathError::SlippageExceeded => {
-            ProgramError::from(LaunchpadError::SlippageExceeded).into()
-        }
-        CurveMathError::Overflow => ErrorKind::ArithmeticOverflow.into(),
+        CurveMathError::ZeroAmount => LaunchpadError::ZeroAmount.into(),
+        CurveMathError::InvalidFeeBps => LaunchpadError::InvalidFeeBps.into(),
+        CurveMathError::InsufficientLiquidity => LaunchpadError::InsufficientLiquidity.into(),
+        CurveMathError::SlippageExceeded => LaunchpadError::SlippageExceeded.into(),
+        CurveMathError::Overflow => blubber::Error::from(ErrorKind::ArithmeticOverflow).into(),
     }
+}
+
+#[inline(always)]
+fn take_str_max<'a>(cur: &mut IxCursor<'a>, max_bytes: usize) -> Result<&'a str, ProgramError> {
+    let s = cur.take_str_u16()?;
+    if s.len() > max_bytes {
+        return Err(ProgramError::InvalidInstructionData);
+    }
+    Ok(s)
 }
 
 /// Entrypoint handling six instructions:
 /// - `0`: `InitGlobal`
 /// - `1`: `LaunchCurve`
 /// - `2`: `SetPresaleCap`
-/// - `3`: `Buy` (in-place reserve update, SOL transfer and protocol fee)
+/// - `3`: `Buy` (in-place reserve update, SOL transfer, and protocol fee)
 /// - `4`: `UpdateMetadata` (updates `uri` in place and optionally pushes a tag)
-/// - `5`: `Graduate` (sets `GraduationTarget`, clears presale allowlist and shrinks the account)
+/// - `5`: `Graduate` (sets `GraduationTarget`, clears presale allowlist, and shrinks the account)
 pub fn process_instruction(
     program_id: &Address,
     accounts: &mut [AccountView],
     data: &[u8],
 ) -> ProgramResult {
-    let (&opcode, payload) = data
-        .split_first()
-        .ok_or(ProgramError::InvalidInstructionData)?;
-    match opcode {
-        0 => ix_init_global(program_id, accounts, payload),
-        1 => ix_launch_curve(program_id, accounts, payload),
-        2 => ix_set_presale_cap(program_id, accounts, payload),
-        3 => ix_buy(program_id, accounts, payload),
-        4 => ix_update_metadata(program_id, accounts, payload),
-        5 => ix_graduate(program_id, accounts, payload),
+    let mut cur = IxCursor::new(data);
+    match cur.take_u8()? {
+        0 => ix_init_global(program_id, accounts, cur),
+        1 => ix_launch_curve(program_id, accounts, cur),
+        2 => ix_set_presale_cap(program_id, accounts, cur),
+        3 => ix_buy(program_id, accounts, cur),
+        4 => ix_update_metadata(program_id, accounts, cur),
+        5 => ix_graduate(program_id, accounts, cur),
         _ => Err(ProgramError::InvalidInstructionData),
     }
 }
@@ -110,18 +106,18 @@ pub fn process_instruction(
 fn ix_init_global(
     program_id: &Address,
     accounts: &mut [AccountView],
-    payload: &[u8],
+    mut cur: IxCursor<'_>,
 ) -> ProgramResult {
     let [global, admin, payer, system_program] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
-    let (fee_vault, rest) = take_address(payload)?;
-    let (default_fee_bps, rest) = take_u16(rest)?;
-    let (initial_virtual_sol, rest) = take_u64(rest)?;
-    let (initial_virtual_tokens, rest) = take_u64(rest)?;
-    let (graduation_sol_threshold, rest) = take_u64(rest)?;
-    let (protocol_name, rest) = take_str(rest, logic::MAX_NAME_BYTES)?;
-    require_eof(rest)?;
+    let fee_vault = cur.take_address()?;
+    let default_fee_bps = cur.take_u16()?;
+    let initial_virtual_sol = cur.take_u64()?;
+    let initial_virtual_tokens = cur.take_u64()?;
+    let graduation_sol_threshold = cur.take_u64()?;
+    let protocol_name = take_str_max(&mut cur, logic::MAX_NAME_BYTES)?;
+    cur.finish()?;
 
     if default_fee_bps > logic::MAX_FEE_BPS {
         return Err(LaunchpadError::InvalidFeeBps.into());
@@ -132,7 +128,7 @@ fn ix_init_global(
 
     let admin_addr = *require_signer(admin)?;
     require_distinct(global, admin)?;
-    let bump = require_canonical_pda(global, &[GLOBAL_SEED], program_id)?;
+    let bump = require_canonical_pda(global, program_id, &[GLOBAL_SEED])?;
     let bump_slice = [bump];
     let seeds: [&[u8]; 2] = [GLOBAL_SEED, &bump_slice];
 
@@ -144,7 +140,9 @@ fn ix_init_global(
             system_program,
         },
         0,
-        Some(&seeds),
+        StateAuth::PdaWithBump {
+            seeds_with_bump: &seeds,
+        },
         GlobalConfigInit {
             admin: admin_addr,
             fee_vault,
@@ -156,23 +154,22 @@ fn ix_init_global(
             graduation_sol_threshold,
             protocol_name,
         },
-    )?;
-    Ok(())
+    )
 }
 
 #[inline(never)]
 fn ix_launch_curve(
     program_id: &Address,
     accounts: &mut [AccountView],
-    payload: &[u8],
+    mut cur: IxCursor<'_>,
 ) -> ProgramResult {
     let [global, curve, sol_vault, mint, creator, payer, system_program] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
-    let (name, rest) = take_str(payload, logic::MAX_NAME_BYTES)?;
-    let (symbol, rest) = take_str(rest, logic::MAX_SYMBOL_BYTES)?;
-    let (uri, rest) = take_str(rest, logic::MAX_URI_BYTES)?;
-    let (split_count, mut rest) = take_u8(rest)?;
+    let name = take_str_max(&mut cur, logic::MAX_NAME_BYTES)?;
+    let symbol = take_str_max(&mut cur, logic::MAX_SYMBOL_BYTES)?;
+    let uri = take_str_max(&mut cur, logic::MAX_URI_BYTES)?;
+    let split_count = cur.take_u8()?;
     if split_count > 4 {
         return Err(ProgramError::InvalidInstructionData);
     }
@@ -182,50 +179,43 @@ fn ix_launch_curve(
     }; 4];
     let mut bps_buf = [0u16; 4];
     for i in 0..usize::from(split_count) {
-        let (recipient, r1) = take_address(rest)?;
-        let (share_bps, r2) = take_u16(r1)?;
+        let recipient = cur.take_address()?;
+        let share_bps = cur.take_u16()?;
         fee_splits[i] = FeeShare {
             recipient,
             share_bps,
         };
         bps_buf[i] = share_bps;
-        rest = r2;
     }
-    require_eof(rest)?;
-    logic::validate_fee_split_sum(&bps_buf[..usize::from(split_count)])
-        .map_err(|e| ProgramError::from(map_math_err(e)))?;
+    cur.finish()?;
+    logic::validate_fee_split_sum(&bps_buf[..usize::from(split_count)]).map_err(map_math_err)?;
 
     let creator_addr = *require_signer(creator)?;
     // Mint keypair must sign curve creation so nobody can squat another mint's curve PDA.
     let mint_addr = *require_signer(mint)?;
     let global_addr = *global.address();
-    require_distinct(curve, global)?;
-    require_distinct(curve, sol_vault)?;
+    require_all_distinct(&[curve, global, sol_vault, mint])?;
     require_distinct(curve, creator)?;
-    require_distinct(curve, mint)?;
-    require_distinct(global, mint)?;
-    require_distinct(global, sol_vault)?;
     require_distinct(sol_vault, payer)?;
-    require_program(system_program, &pinocchio_system::ID)?;
+    require_system_program(system_program)?;
 
     // Read launch defaults from GlobalConfig (verified canonical PDA).
-    let (v_sol, v_tok, fee_bps) =
-        pinocchio::read_unchecked_with::<GlobalConfig, _>(global, program_id, |g| {
-            let g_bump = [g.bump()];
-            require_pda_address_with_bump(&global_addr, &[GLOBAL_SEED, &g_bump], program_id)?;
-            if g.paused()? {
-                return Err(ProgramError::from(LaunchpadError::Paused).into());
-            }
-            Ok((
-                g.initial_virtual_sol(),
-                g.initial_virtual_tokens(),
-                g.default_fee_bps(),
-            ))
-        })?;
+    let (v_sol, v_tok, fee_bps) = pinocchio::account_readonly::<GlobalConfig>(global, program_id)
+        .read(|g| -> Result<(u64, u64, u16), ProgramError> {
+        require_pda_address_with_bump(&global_addr, program_id, &[GLOBAL_SEED], g.bump())?;
+        if g.paused()? {
+            return Err(LaunchpadError::Paused.into());
+        }
+        Ok((
+            g.initial_virtual_sol(),
+            g.initial_virtual_tokens(),
+            g.default_fee_bps(),
+        ))
+    })?;
 
-    let bump = require_canonical_pda(curve, &[CURVE_SEED, mint_addr.as_ref()], program_id)?;
+    let bump = require_canonical_pda(curve, program_id, &[CURVE_SEED, mint_addr.as_ref()])?;
     let sol_vault_bump =
-        require_canonical_pda(sol_vault, &[SOL_VAULT_SEED, mint_addr.as_ref()], program_id)?;
+        require_canonical_pda(sol_vault, program_id, &[SOL_VAULT_SEED, mint_addr.as_ref()])?;
     let bump_slice = [bump];
     let curve_seeds: [&[u8]; 3] = [CURVE_SEED, mint_addr.as_ref(), &bump_slice];
 
@@ -237,7 +227,9 @@ fn ix_launch_curve(
             system_program,
         },
         0,
-        Some(&curve_seeds),
+        StateAuth::PdaWithBump {
+            seeds_with_bump: &curve_seeds,
+        },
         CurveInit {
             mint: mint_addr,
             creator: creator_addr,
@@ -273,37 +265,47 @@ fn ix_launch_curve(
     Ok(())
 }
 
+#[inline(always)]
+fn verify_curve_creator(
+    c: &CurveRef<'_>,
+    creator_addr: &Address,
+    curve_addr: &Address,
+    program_id: &Address,
+) -> ProgramResult {
+    require_authority(c.creator(), creator_addr)?;
+    let mint = c.mint();
+    require_pda_address_with_bump(
+        curve_addr,
+        program_id,
+        &[CURVE_SEED, mint.as_ref()],
+        c.bump(),
+    )
+}
+
 #[inline(never)]
 fn ix_set_presale_cap(
     program_id: &Address,
     accounts: &mut [AccountView],
-    payload: &[u8],
+    mut cur: IxCursor<'_>,
 ) -> ProgramResult {
     let [curve, creator, payer, system_program] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
-    let (buyer, rest) = take_address(payload)?;
-    let (max_sol, rest) = take_u64(rest)?;
-    require_eof(rest)?;
+    let buyer = cur.take_address()?;
+    let max_sol = cur.take_u64()?;
+    cur.finish()?;
 
     let creator_addr = *require_signer(creator)?;
     let _ = require_signer(payer)?;
     let curve_addr = *curve.address();
     require_distinct(curve, creator)?;
-    require_program(system_program, &pinocchio_system::ID)?;
+    require_system_program(system_program)?;
 
-    // Authorize creator & curve state BEFORE any resize or rent CPI.
-    pinocchio::read_unchecked::<Curve>(curve, program_id, |c| {
-        require_authority(c.creator(), &creator_addr)?;
-        let mint = c.mint();
-        let bump = [c.bump()];
-        require_pda_address_with_bump(
-            &curve_addr,
-            &[CURVE_SEED, mint.as_ref(), &bump],
-            program_id,
-        )?;
+    // Authorise creator and curve state before any resize or rent CPI.
+    let op = pinocchio::account::<Curve>(curve, program_id).authorize(|c| -> ProgramResult {
+        verify_curve_creator(&c, &creator_addr, &curve_addr, program_id)?;
         if c.complete()? {
-            return Err(ProgramError::from(LaunchpadError::CurveComplete).into());
+            return Err(LaunchpadError::CurveComplete.into());
         }
         Ok(())
     })?;
@@ -311,101 +313,104 @@ fn ix_set_presale_cap(
     // Setting `max_sol == 0` removes the buyer (and shrinks with a rent refund)
     // so the creator can revoke entries or re-open public trading.
     if max_sol == 0 {
-        let removed =
-            pinocchio::edit_unchecked_with::<Curve, _>(curve, program_id, Grow::None, |c| {
-                Ok(c.presale_allowlist().remove(&buyer)?.is_some())
-            })?;
+        let removed = op.edit(|mut c| c.presale_allowlist().remove(&buyer))?;
         if removed {
-            pinocchio_guard::trim_with_safe_refund::<Curve>(curve, program_id, payer)?;
+            pinocchio::account::<Curve>(curve, program_id)
+                .skip_auth()
+                .trim(RefundPolicy::IfRentExempt(payer))?;
         }
         return Ok(());
     }
 
-    pinocchio::edit_unchecked::<Curve>(
-        curve,
-        program_id,
-        Grow::Spare {
-            bytes: 40,
-            payer: Payer::Signer {
-                payer,
-                system_program,
-            },
+    op.grow(Grow::Spare {
+        bytes: 40,
+        payer: Payer::Signer {
+            payer,
+            system_program,
         },
-        |c| {
-            let _ = c.presale_allowlist().insert(buyer, max_sol)?;
-            Ok(())
-        },
-    )?;
-    pinocchio_guard::trim_with_safe_refund::<Curve>(curve, program_id, payer)?;
+    })?
+    .edit(|mut c| -> ProgramResult {
+        let _ = c.presale_allowlist().upsert(buyer, max_sol)?;
+        Ok(())
+    })?;
+    pinocchio::account::<Curve>(curve, program_id)
+        .skip_auth()
+        .trim(RefundPolicy::IfRentExempt(payer))?;
     Ok(())
 }
 
 #[inline(never)]
-fn ix_buy(program_id: &Address, accounts: &mut [AccountView], payload: &[u8]) -> ProgramResult {
+fn ix_buy(
+    program_id: &Address,
+    accounts: &mut [AccountView],
+    mut cur: IxCursor<'_>,
+) -> ProgramResult {
     let [global, curve, sol_vault, buyer, fee_vault, system_program] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
-    let (sol_in, rest) = take_u64(payload)?;
-    let (min_tokens_out, rest) = take_u64(rest)?;
-    require_eof(rest)?;
+    let sol_in = cur.take_u64()?;
+    let min_tokens_out = cur.take_u64()?;
+    cur.finish()?;
 
     let buyer_addr = *require_signer(buyer)?;
     let global_addr = *global.address();
     let curve_addr = *curve.address();
     let sol_vault_addr = *sol_vault.address();
-    require_distinct(curve, sol_vault)?;
-    require_distinct(curve, buyer)?;
-    require_distinct(curve, fee_vault)?;
-    require_distinct(sol_vault, buyer)?;
-    require_distinct(sol_vault, fee_vault)?;
-    require_distinct(buyer, fee_vault)?;
-    require_program(system_program, &pinocchio_system::ID)?;
+    require_all_distinct(&[curve, sol_vault, buyer, fee_vault])?;
+    require_system_program(system_program)?;
 
-    let (expected_fee_vault, grad_threshold) =
-        pinocchio::read_unchecked_with::<GlobalConfig, _>(global, program_id, |g| {
-            let g_bump = [g.bump()];
-            require_pda_address_with_bump(&global_addr, &[GLOBAL_SEED, &g_bump], program_id)?;
-            if g.paused()? {
-                return Err(ProgramError::from(LaunchpadError::Paused).into());
-            }
-            Ok((g.fee_vault(), g.graduation_sol_threshold()))
-        })?;
+    let (expected_fee_vault, grad_threshold) = pinocchio::account_readonly::<GlobalConfig>(
+        global, program_id,
+    )
+    .read(|g| -> Result<(Address, u64), ProgramError> {
+        require_pda_address_with_bump(&global_addr, program_id, &[GLOBAL_SEED], g.bump())?;
+        if g.paused()? {
+            return Err(LaunchpadError::Paused.into());
+        }
+        Ok((g.fee_vault(), g.graduation_sol_threshold()))
+    })?;
     require_authority(expected_fee_vault, fee_vault.address())?;
 
-    // Buy edits only fixed fields, so `Grow::None` avoids any resize or heap allocation.
-    let (net_sol_in, fee_lamports) =
-        pinocchio::edit_unchecked_with::<Curve, _>(curve, program_id, Grow::None, |c| {
+    // Buy edits only fixed fields, so no resize or heap allocation happens.
+    let (net_sol_in, fee_lamports) = pinocchio::account::<Curve>(curve, program_id)
+        .authorize(|c| -> ProgramResult {
             let mint = c.mint();
-            let bump = [c.bump()];
             require_pda_address_with_bump(
                 &curve_addr,
-                &[CURVE_SEED, mint.as_ref(), &bump],
                 program_id,
+                &[CURVE_SEED, mint.as_ref()],
+                c.bump(),
             )?;
-            let sv_bump = [c.sol_vault_bump()];
             require_pda_address_with_bump(
                 &sol_vault_addr,
-                &[SOL_VAULT_SEED, mint.as_ref(), &sv_bump],
                 program_id,
+                &[SOL_VAULT_SEED, mint.as_ref()],
+                c.sol_vault_bump(),
             )?;
             if c.complete()? {
-                return Err(ProgramError::from(LaunchpadError::CurveComplete).into());
+                return Err(LaunchpadError::CurveComplete.into());
             }
-
+            Ok(())
+        })?
+        .edit(|mut c| -> Result<(u64, u64), ProgramError> {
             // If presale allowlist is active (non-empty), enforce and update buyer's
-            // remaining cap in place via SliceFixedMapMut (single binary search, zero copy).
-            {
-                let mut allowlist = c.presale_allowlist().fixed_mut()?;
-                if !allowlist.is_empty() {
-                    let mut cap_mut = allowlist
-                        .get_mut(&buyer_addr)?
-                        .ok_or(ProgramError::from(LaunchpadError::PresaleCapExceeded))?;
-                    let remaining_cap = cap_mut.get()?;
-                    let next_cap = remaining_cap
-                        .checked_sub(sol_in)
-                        .ok_or(ProgramError::from(LaunchpadError::PresaleCapExceeded))?;
-                    cap_mut.set(next_cap);
-                }
+            // remaining cap in place with a single binary search.
+            if !c.presale_allowlist().is_empty()? {
+                let mut cap_mut =
+                    c.presale_allowlist()
+                        .at_mut(&buyer_addr)
+                        .map_err(|e| match e {
+                            blubber::Error::Fault {
+                                kind: ErrorKind::MissingKey,
+                                ..
+                            } => ProgramError::from(LaunchpadError::PresaleCapExceeded),
+                            _ => e.into(),
+                        })?;
+                let remaining_cap = cap_mut.get();
+                let next_cap = remaining_cap
+                    .checked_sub(sol_in)
+                    .ok_or(LaunchpadError::PresaleCapExceeded)?;
+                cap_mut.set(next_cap);
             }
 
             let quote = logic::quote_buy(
@@ -451,63 +456,59 @@ fn ix_buy(program_id: &Address, accounts: &mut [AccountView], payload: &[u8]) ->
 fn ix_update_metadata(
     program_id: &Address,
     accounts: &mut [AccountView],
-    payload: &[u8],
+    mut cur: IxCursor<'_>,
 ) -> ProgramResult {
     let [curve, creator, payer, system_program] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
-    let (new_uri, rest) = take_str(payload, logic::MAX_URI_BYTES)?;
-    let (has_tag, rest) = take_bool(rest)?;
-    let (new_tag, rest) = if has_tag {
-        let (t, rest) = take_str(rest, logic::MAX_TAG_BYTES)?;
-        (Some(t), rest)
+    let new_uri = take_str_max(&mut cur, logic::MAX_URI_BYTES)?;
+    let new_tag = if cur.take_bool()? {
+        Some(take_str_max(&mut cur, logic::MAX_TAG_BYTES)?)
     } else {
-        (None, rest)
+        None
     };
-    require_eof(rest)?;
+    cur.finish()?;
 
     let creator_addr = *require_signer(creator)?;
     let curve_addr = *curve.address();
     require_distinct(curve, creator)?;
 
-    // Authorize creator & graduation state BEFORE any resize or rent CPI.
-    pinocchio::read_unchecked::<Curve>(curve, program_id, |c| {
-        require_authority(c.creator(), &creator_addr)?;
-        let mint = c.mint();
-        let bump = [c.bump()];
-        require_pda_address_with_bump(
-            &curve_addr,
-            &[CURVE_SEED, mint.as_ref(), &bump],
-            program_id,
-        )?;
-        if c.graduation_ts()?.is_some()
-            || !matches!(c.graduation_target()?, GraduationTargetRef::Pending)
-        {
-            return Err(ProgramError::from(LaunchpadError::AlreadyGraduated).into());
-        }
-        Ok(())
-    })?;
+    let tag_bytes = match new_tag {
+        Some(t) => ChunkedList::<Str>::push_bytes(t.len() as u32)?,
+        None => 0,
+    };
+    let extra = (new_uri.len() as u32)
+        .saturating_add(tag_bytes)
+        .saturating_add(16);
 
-    let extra = (new_uri.len() + new_tag.map_or(0, |t| 4 + t.len()) + 16) as u32;
-    pinocchio::edit_unchecked::<Curve>(
-        curve,
-        program_id,
-        Grow::Spare {
+    // Authorise creator and graduation state before any resize or rent CPI.
+    pinocchio::account::<Curve>(curve, program_id)
+        .authorize(|c| -> ProgramResult {
+            verify_curve_creator(&c, &creator_addr, &curve_addr, program_id)?;
+            if c.graduation_ts()?.0.is_some()
+                || !matches!(c.graduation_target()?, GraduationTargetRef::Pending)
+            {
+                return Err(LaunchpadError::AlreadyGraduated.into());
+            }
+            Ok(())
+        })?
+        .grow(Grow::Spare {
             bytes: extra,
             payer: Payer::Signer {
                 payer,
                 system_program,
             },
-        },
-        |c| {
+        })?
+        .edit(|mut c| -> ProgramResult {
             c.uri().set(new_uri)?;
             if let Some(tag) = new_tag {
                 c.tags().push(tag)?;
             }
             Ok(())
-        },
-    )?;
-    pinocchio_guard::trim_with_safe_refund::<Curve>(curve, program_id, payer)?;
+        })?;
+    pinocchio::account::<Curve>(curve, program_id)
+        .skip_auth()
+        .trim(RefundPolicy::IfRentExempt(payer))?;
     Ok(())
 }
 
@@ -515,22 +516,21 @@ fn ix_update_metadata(
 fn ix_graduate(
     program_id: &Address,
     accounts: &mut [AccountView],
-    payload: &[u8],
+    mut cur: IxCursor<'_>,
 ) -> ProgramResult {
     let [curve, creator, payer, system_program] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
-    let (kind, rest) = take_u8(payload)?;
-    let (target_init, extra_bytes) = match kind {
+    let (target_init, extra_bytes) = match cur.take_u8()? {
         1 => {
-            let (pool, rest) = take_address(rest)?;
-            require_eof(rest)?;
+            let pool = cur.take_address()?;
+            cur.finish()?;
             (GraduationTargetInit::Raydium { pool }, 40u32)
         }
         2 => {
-            let (label, rest) = take_str(rest, logic::MAX_LABEL_BYTES)?;
-            let (pool, rest) = take_address(rest)?;
-            require_eof(rest)?;
+            let label = take_str_max(&mut cur, logic::MAX_LABEL_BYTES)?;
+            let pool = cur.take_address()?;
+            cur.finish()?;
             (
                 GraduationTargetInit::CustomDex { label, pool },
                 (48 + label.len()) as u32,
@@ -544,53 +544,44 @@ fn ix_graduate(
     require_distinct(curve, creator)?;
     let now = Clock::get()?.unix_timestamp;
 
-    // Authorize creator & graduation readiness BEFORE any resize or rent CPI.
-    pinocchio::read_unchecked::<Curve>(curve, program_id, |c| {
-        require_authority(c.creator(), &creator_addr)?;
-        let mint = c.mint();
-        let bump = [c.bump()];
-        require_pda_address_with_bump(
-            &curve_addr,
-            &[CURVE_SEED, mint.as_ref(), &bump],
-            program_id,
-        )?;
-        if !c.complete()? {
-            return Err(ProgramError::from(LaunchpadError::CurveNotReady).into());
-        }
-        if c.graduation_ts()?.is_some()
-            || !matches!(c.graduation_target()?, GraduationTargetRef::Pending)
-        {
-            return Err(ProgramError::from(LaunchpadError::AlreadyGraduated).into());
-        }
-        Ok(())
-    })?;
-
-    pinocchio::edit_unchecked::<Curve>(
-        curve,
-        program_id,
-        Grow::Spare {
+    // Authorise creator and graduation readiness before any resize or rent CPI.
+    pinocchio::account::<Curve>(curve, program_id)
+        .authorize(|c| -> ProgramResult {
+            verify_curve_creator(&c, &creator_addr, &curve_addr, program_id)?;
+            if !c.complete()? {
+                return Err(LaunchpadError::CurveNotReady.into());
+            }
+            if c.graduation_ts()?.0.is_some()
+                || !matches!(c.graduation_target()?, GraduationTargetRef::Pending)
+            {
+                return Err(LaunchpadError::AlreadyGraduated.into());
+            }
+            Ok(())
+        })?
+        .grow(Grow::Spare {
             bytes: extra_bytes,
             payer: Payer::Signer {
                 payer,
                 system_program,
             },
-        },
-        |c| {
+        })?
+        .edit(|mut c| -> ProgramResult {
             c.set_graduation_ts(FixedOption::some(now));
             // Clear presale allowlist upon graduation and set graduation target.
             c.presale_allowlist().clear()?;
             c.set_graduation_target(target_init)?;
             Ok(())
-        },
-    )?;
+        })?;
     // Refund freed allowlist rent back to `creator` when rent-exempt, falling back to `payer`
     // if `creator` is a 0-lamport / dust-funded signer so freed rent is never trapped in `Curve`.
     let min_0 = Rent::get()?.try_minimum_balance(0)?;
-    let refund_recipient = if creator.lamports() >= min_0 {
+    let refund_recipient = if creator.is_writable() && creator.lamports() >= min_0 {
         creator
     } else {
         payer
     };
-    pinocchio_guard::trim_with_safe_refund::<Curve>(curve, program_id, refund_recipient)?;
+    pinocchio::account::<Curve>(curve, program_id)
+        .skip_auth()
+        .trim(RefundPolicy::IfRentExempt(refund_recipient))?;
     Ok(())
 }

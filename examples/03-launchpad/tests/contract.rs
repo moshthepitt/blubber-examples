@@ -8,13 +8,14 @@ use proptest::prelude::*;
 #[test]
 fn generated_ts_matches_rustc_contracts() {
     let ts = include_str!("../ts/schema.ts");
-    let json = blubber::meta::export_schema_json(&[GlobalConfig::META, Curve::META])
+    let json = blubber::export_schema_json(&[GlobalConfig::EXPORT, Curve::EXPORT])
         .expect("export schema IR");
     let doc = blubber_codegen::load_schema_json(&json).expect("load schema IR");
     let expected = blubber_codegen::emit_typescript(
         &doc,
         &blubber_codegen::TsEmitOptions {
             emit_kit_helpers: true,
+            program_id: None,
         },
     );
     assert_eq!(ts, expected, "Launchpad TS contract drifted from rustc");

@@ -1,11 +1,11 @@
-//! Host-only TS schema contract checks, `SliceStore` roundtrips, and stateful
+//! Host-only TS schema contract checks, account roundtrips, and stateful
 //! `proptest` conservation properties for `04-clob`.
 
 #![forbid(unsafe_code)]
 
 use std::collections::BTreeMap;
 
-use blubber::Address;
+use blubber::{Address, Schema};
 use blubber_example_clob::logic::{
     self, LogicError, MarketParams, MarketTotals, SeatState, Side, BPS_DENOM,
     MAX_OPEN_ORDERS_PER_SEAT, MAX_TAKER_FEE_BPS,
@@ -19,11 +19,11 @@ use proptest::prelude::*;
 #[test]
 fn generated_ts_matches_rustc_contracts() {
     let ts = include_str!("../ts/schema.ts");
-    let json = blubber::meta::export_schema_json(&[
-        MarketHeader::META,
-        BidsBook::META,
-        AsksBook::META,
-        Seats::META,
+    let json = blubber::export_schema_json(&[
+        MarketHeader::EXPORT,
+        BidsBook::EXPORT,
+        AsksBook::EXPORT,
+        Seats::EXPORT,
     ])
     .expect("export schema IR");
     let doc = blubber_codegen::load_schema_json(&json).expect("load schema IR");
@@ -31,6 +31,7 @@ fn generated_ts_matches_rustc_contracts() {
         &doc,
         &blubber_codegen::TsEmitOptions {
             emit_kit_helpers: true,
+            program_id: None,
         },
     );
     assert_eq!(ts, expected, "CLOB TS contract drifted from rustc");
@@ -81,7 +82,7 @@ fn host_slice_store_roundtrip_all_four_accounts_and_fixed_prefix() {
     )
     .unwrap() as usize;
 
-    let view = MarketHeader::read(&header_buf[..header_len]).unwrap();
+    let view = MarketHeader::open_verified(&header_buf[..header_len]).unwrap();
     assert_eq!(view.authority(), authority);
     assert_eq!(view.base_mint(), base_mint);
     assert_eq!(view.quote_mint(), quote_mint);
@@ -102,22 +103,24 @@ fn host_slice_store_roundtrip_all_four_accounts_and_fixed_prefix() {
     assert_eq!(view.active_seats(), 2);
     assert_eq!(view.label().unwrap(), "SOL/USDC-PERP");
 
-    let prefix =
-        MarketHeader::load_fixed_prefix(&header_buf[..MarketHeader::FIXED_PREFIX_LEN as usize])
-            .unwrap();
-    assert_eq!(prefix.authority().unwrap(), authority);
-    assert_eq!(prefix.base_mint().unwrap(), base_mint);
-    assert_eq!(prefix.quote_mint().unwrap(), quote_mint);
+    let prefix = <MarketHeader as Schema>::open_ref(
+        &header_buf[16..16 + MarketHeader::FIXED_PREFIX_LEN],
+        16,
+    )
+    .unwrap();
+    assert_eq!(prefix.authority(), authority);
+    assert_eq!(prefix.base_mint(), base_mint);
+    assert_eq!(prefix.quote_mint(), quote_mint);
     assert!(prefix.paused().unwrap());
     assert!(!prefix.closing().unwrap());
-    assert_eq!(prefix.taker_fee_bps().unwrap(), 25);
-    assert_eq!(prefix.next_seq().unwrap(), 99);
-    assert_eq!(prefix.collected_quote_fees().unwrap(), 1_234);
-    assert_eq!(prefix.total_base_locked().unwrap(), 50_000);
-    assert_eq!(prefix.total_quote_locked().unwrap(), 900_000);
-    assert_eq!(prefix.active_bids().unwrap(), 1);
-    assert_eq!(prefix.active_asks().unwrap(), 1);
-    assert_eq!(prefix.active_seats().unwrap(), 2);
+    assert_eq!(prefix.taker_fee_bps(), 25);
+    assert_eq!(prefix.next_seq(), 99);
+    assert_eq!(prefix.collected_quote_fees(), 1_234);
+    assert_eq!(prefix.total_base_locked(), 50_000);
+    assert_eq!(prefix.total_quote_locked(), 900_000);
+    assert_eq!(prefix.active_bids(), 1);
+    assert_eq!(prefix.active_asks(), 1);
+    assert_eq!(prefix.active_seats(), 2);
 
     // 2. BidsBook roundtrip.
     let mut bids_buf = vec![0u8; 1024];
@@ -136,12 +139,12 @@ fn host_slice_store_roundtrip_all_four_accounts_and_fixed_prefix() {
         base_lots: 10,
         client_order_id: 777,
     };
-    let bids_len = BidsBook::edit(&mut bids_buf, |bids| {
+    let bids_len = BidsBook::edit(&mut bids_buf, |mut bids| {
         bids.orders().insert(bid_key, bid_slot)?;
         Ok(bids.used_len() as usize)
     })
     .unwrap();
-    let bids_view = BidsBook::read(&bids_buf[..bids_len]).unwrap();
+    let bids_view = BidsBook::open_verified(&bids_buf[..bids_len]).unwrap();
     assert_eq!(bids_view.market(), market);
     assert_eq!(bids_view.bump(), 254);
     assert_eq!(
@@ -166,12 +169,12 @@ fn host_slice_store_roundtrip_all_four_accounts_and_fixed_prefix() {
         base_lots: 7,
         client_order_id: 888,
     };
-    let asks_len = AsksBook::edit(&mut asks_buf, |asks| {
+    let asks_len = AsksBook::edit(&mut asks_buf, |mut asks| {
         asks.orders().insert(ask_key, ask_slot)?;
         Ok(asks.used_len() as usize)
     })
     .unwrap();
-    let asks_view = AsksBook::read(&asks_buf[..asks_len]).unwrap();
+    let asks_view = AsksBook::open_verified(&asks_buf[..asks_len]).unwrap();
     assert_eq!(asks_view.market(), market);
     assert_eq!(asks_view.bump(), 253);
     assert_eq!(
@@ -179,7 +182,7 @@ fn host_slice_store_roundtrip_all_four_accounts_and_fixed_prefix() {
         Some(ask_slot)
     );
 
-    // 4. Seats roundtrip (including in-place SliceFixedMapMut update).
+    // 4. Seats roundtrip.
     let mut seats_buf = vec![0u8; 1024];
     Seats::init(
         &mut seats_buf,
@@ -204,16 +207,16 @@ fn host_slice_store_roundtrip_all_four_accounts_and_fixed_prefix() {
         quote_locked: 0,
         open_orders: 1,
     };
-    let seats_len = Seats::edit(&mut seats_buf, |seats| {
+    let seats_len = Seats::edit(&mut seats_buf, |mut seats| {
         seats.entries().insert(alice, alice_bal)?;
         seats.entries().insert(bob, bob_bal)?;
         Ok(seats.used_len() as usize)
     })
     .unwrap();
-    let seats_view = Seats::read(&seats_buf[..seats_len]).unwrap();
+    let seats_view = Seats::open_verified(&seats_buf[..seats_len]).unwrap();
     assert_eq!(seats_view.market(), market);
     assert_eq!(seats_view.bump(), 252);
-    assert_eq!(seats_view.entries().unwrap().len(), 2);
+    assert_eq!(seats_view.entries().unwrap().len().unwrap(), 2);
     assert_eq!(
         seats_view.entries().unwrap().get(&alice).unwrap(),
         Some(alice_bal)

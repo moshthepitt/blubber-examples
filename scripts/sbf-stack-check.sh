@@ -56,7 +56,7 @@ for entry in "${PROGRAMS[@]}"; do
   echo "Building $pkg ($ARCH)..."
   env RUSTC="$RUSTC_SBF" PATH="$RUSTC_SBF_DIR:$PATH" \
     cargo clean --manifest-path "$ROOT/$manifest" --release --target "$TARGET" \
-      --package "$pkg" --package pinocchio-guard --locked >> "$log" 2>&1 || true
+      --package "$pkg" --locked >> "$log" 2>&1 || true
   if ! env RUSTC="$RUSTC_SBF" PATH="$RUSTC_SBF_DIR:$PATH" \
     RUSTC_BOOTSTRAP=1 RUSTFLAGS="$STACK_RUSTFLAGS" \
     cargo-build-sbf --tools-version "$TOOLS_VER" --skip-tools-install --no-rustup-override \

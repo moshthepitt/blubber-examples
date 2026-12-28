@@ -1,4 +1,4 @@
-//! Host-only contract, SliceStore, and stateful proptest checks for `02-allowlist-vault`.
+//! Host-only contract, account roundtrip, and stateful proptest checks for `02-allowlist-vault`.
 
 #![forbid(unsafe_code)]
 
@@ -12,12 +12,13 @@ use proptest::prelude::*;
 #[test]
 fn generated_ts_matches_rustc_contract() {
     let ts = include_str!("../ts/schema.ts");
-    let json = blubber::meta::export_schema_json(&[VaultConfig::META]).expect("export schema IR");
+    let json = blubber::export_schema_json(&[VaultConfig::EXPORT]).expect("export schema IR");
     let doc = blubber_codegen::load_schema_json(&json).expect("load schema IR");
     let expected = blubber_codegen::emit_typescript(
         &doc,
         &blubber_codegen::TsEmitOptions {
             emit_kit_helpers: true,
+            program_id: None,
         },
     );
     assert_eq!(ts, expected, "VaultConfig TS contract drifted from rustc");
@@ -45,7 +46,7 @@ fn host_slice_store_quota_map_roundtrip() {
         },
     )
     .unwrap();
-    VaultConfig::edit(&mut backing, |vault| {
+    VaultConfig::edit(&mut backing, |mut vault| {
         vault.quotas().insert(
             alice,
             QuotaEntry {
@@ -58,7 +59,7 @@ fn host_slice_store_quota_map_roundtrip() {
     })
     .unwrap();
 
-    let view = VaultConfig::read(&backing).unwrap();
+    let view = VaultConfig::open_verified(&backing).unwrap();
     let entry = view.quotas().unwrap().get(&alice).unwrap().unwrap();
     assert_eq!(entry.max_amount, 1_000);
     assert_eq!(entry.expires_at.into_inner(), Some(2_000_000_000));

@@ -13,12 +13,12 @@ sbf-tests = []
 
 [dependencies]
 blubber.workspace = true
-pinocchio-guard = { workspace = true, features = ["spl-token"] }
 pinocchio-system.workspace = true
 pinocchio-token.workspace = true
 vstd.workspace = true
 
 [dev-dependencies]
+blubber = { workspace = true, features = ["alloc"] }
 blubber-codegen.workspace = true
 borsh = { version = "1.9.0", features = ["derive"] }
 mollusk-svm.workspace = true

@@ -1,20 +1,17 @@
 //! On-chain account schemas for `04-clob`.
 //!
-//! Architecture: four static PDAs on Blubber v0.5.0:
-//! - [`MarketHeader`]: market config, vault addresses, sequence counter, totals and label.
-//! - [`BidsBook`]: sole-variable-field `Map<u128, OrderSlot>` with best bid at the tail.
-//! - [`AsksBook`]: sole-variable-field `Map<u128, OrderSlot>` with best ask at the tail.
-//! - [`Seats`]: sole-variable-field `Map<Address, SeatBalance>` with in-place
-//!   [`blubber::session::SliceFixedMapMut`].
-//!
-//! Keeping each collection as the sole variable field of its account lets
-//! Blubber v0.5.0's Verus-verified byte splicer and `pop_last_n` tail-pop run
-//! without heap allocation or `unsafe`.
+//! Architecture: four static PDAs on Blubber:
+//! - [`MarketHeader`]: market config, vault addresses, sequence counter, totals, and label.
+//! - [`BidsBook`]: sole-variable-field `FlatMap<u128, OrderSlot>` with best bid at the tail.
+//! - [`AsksBook`]: sole-variable-field `FlatMap<u128, OrderSlot>` with best ask at the tail.
+//! - [`Seats`]: sole-variable-field `FlatMap<Address, SeatBalance>` with in-place
+//!   `at_mut` and `get_disjoint_mut` settlement.
 
-use blubber::{Address, Map, Str};
+use blubber::{Address, FlatMap, Str};
 
 /// Fixed 48-byte resting order value (64-byte entry stride with its 16-byte `u128` key).
-#[derive(blubber::Fixed, Clone, Copy, Debug, PartialEq, Eq)]
+#[blubber::record(fixed)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct OrderSlot {
     pub maker: Address,
     pub base_lots: u64,
@@ -22,7 +19,8 @@ pub struct OrderSlot {
 }
 
 /// Fixed 40-byte per-trader balance entry inside [`Seats`].
-#[derive(blubber::Fixed, Clone, Copy, Debug, PartialEq, Eq)]
+#[blubber::record(fixed)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SeatBalance {
     pub base_free: u64,
     pub base_locked: u64,
@@ -31,9 +29,9 @@ pub struct SeatBalance {
     pub open_orders: u64,
 }
 
-/// Market configuration, SPL vault pointers, monotonic sequence counter and
+/// Market configuration, SPL vault pointers, monotonic sequence counter, and
 /// accounting totals. Fixed fields sit at the front so off-chain indexers can
-/// stream live state via `MarketHeader::load_fixed_prefix` / RPC `dataSlice`.
+/// stream live state via RPC `dataSlice`.
 #[blubber::account]
 pub struct MarketHeader {
     pub authority: Address,
@@ -71,7 +69,7 @@ pub struct MarketHeader {
 pub struct BidsBook {
     pub market: Address,
     pub bump: u8,
-    pub orders: Map<u128, OrderSlot>,
+    pub orders: FlatMap<u128, OrderSlot>,
 }
 
 /// Resting ask book PDA (`[b"asks", market]`).
@@ -82,7 +80,7 @@ pub struct BidsBook {
 pub struct AsksBook {
     pub market: Address,
     pub bump: u8,
-    pub orders: Map<u128, OrderSlot>,
+    pub orders: FlatMap<u128, OrderSlot>,
 }
 
 /// Trader balance sheet PDA (`[b"seats", market]`).
@@ -92,5 +90,5 @@ pub struct AsksBook {
 pub struct Seats {
     pub market: Address,
     pub bump: u8,
-    pub entries: Map<Address, SeatBalance>,
+    pub entries: FlatMap<Address, SeatBalance>,
 }

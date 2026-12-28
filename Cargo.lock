@@ -350,9 +350,7 @@ dependencies = [
 
 [[package]]
 name = "blubber"
-version = "0.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fe0a19d1023f14a27a22f23ca067a0151b8d24ce72ea06d450d0236b889e8dee"
+version = "0.6.0"
 dependencies = [
  "blubber-core",
  "blubber-derive",
@@ -365,20 +363,15 @@ dependencies = [
 
 [[package]]
 name = "blubber-codegen"
-version = "0.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "934c91504149390b77c97594deaa5a6ed5dc42622942a9dcc6c9684544ce36a2"
+version = "0.6.0"
 dependencies = [
- "blubber",
  "serde",
  "serde_json",
 ]
 
 [[package]]
 name = "blubber-core"
-version = "0.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "574953c5f2e4fee6b0b73ac4e9697855ee9cec8dbc73fe9b88d3d665ac616775"
+version = "0.6.0"
 dependencies = [
  "solana-program-error",
  "vstd",
@@ -386,9 +379,7 @@ dependencies = [
 
 [[package]]
 name = "blubber-derive"
-version = "0.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "806d9732d102f0d25e6b38903c2d33a53e438b7b0770fea59be3b68dd7cebc74"
+version = "0.6.0"
 dependencies = [
  "proc-macro-crate",
  "proc-macro2",
@@ -405,7 +396,6 @@ dependencies = [
  "borsh",
  "mollusk-svm",
  "mollusk-svm-programs-token",
- "pinocchio-guard",
  "pinocchio-system",
  "pinocchio-token",
  "proptest",
@@ -426,7 +416,6 @@ dependencies = [
  "mollusk-svm",
  "mollusk-svm-programs-token",
  "pinocchio-associated-token-account",
- "pinocchio-guard",
  "pinocchio-system",
  "pinocchio-token",
  "proptest",
@@ -447,7 +436,6 @@ dependencies = [
  "mollusk-svm",
  "mollusk-svm-programs-token",
  "pinocchio-associated-token-account",
- "pinocchio-guard",
  "pinocchio-system",
  "pinocchio-token",
  "proptest",
@@ -474,7 +462,6 @@ dependencies = [
  "blubber",
  "blubber-codegen",
  "mollusk-svm",
- "pinocchio-guard",
  "pinocchio-system",
  "proptest",
  "solana-account",
@@ -499,7 +486,6 @@ dependencies = [
  "blubber",
  "blubber-codegen",
  "mollusk-svm",
- "pinocchio-guard",
  "proptest",
  "solana-account",
  "solana-instruction 4.0.0",
@@ -1682,14 +1668,6 @@ dependencies = [
  "solana-address 2.9.1",
  "solana-instruction-view",
  "solana-program-error",
-]
-
-[[package]]
-name = "pinocchio-guard"
-version = "0.1.0"
-dependencies = [
- "blubber",
- "pinocchio-token",
 ]
 
 [[package]]

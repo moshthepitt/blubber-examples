@@ -5,12 +5,13 @@
 //!
 //! All trading reserves sit in the fixed part of `Curve` before the first
 //! variable field, so clients and indexers can fetch prices with RPC `dataSlice`
-//! without downloading metadata, tags, fee splits or the presale map.
+//! without downloading metadata, tags, fee splits, or the presale map.
 
-use blubber::{Address, FixedOption, List, Map, Str};
+use blubber::{Address, ChunkedList, FixedOption, FlatList, FlatMap, Str};
 
 /// Fixed-size fee split entry stored in `Curve.fee_splits`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, blubber::Fixed)]
+#[blubber::record(fixed)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FeeShare {
     /// Wallet receiving this share of launchpad fees.
     pub recipient: Address,
@@ -53,13 +54,13 @@ pub struct GlobalConfig {
     pub protocol_name: Str,
 }
 
-/// Per-mint bonding curve, metadata, fee splits and presale allowlist PDA
+/// Per-mint bonding curve, metadata, fee splits, and presale allowlist PDA
 /// (`seeds = [b"curve", mint]`).
 #[blubber::account]
 pub struct Curve {
     /// Token mint governed by this curve.
     pub mint: Address,
-    /// Creator signer allowed to update metadata, presale caps and graduation.
+    /// Creator signer allowed to update metadata, presale caps, and graduation.
     pub creator: Address,
     /// Canonical PDA bump.
     pub bump: u8,
@@ -85,12 +86,12 @@ pub struct Curve {
     pub symbol: Str,
     /// Metadata JSON URI (editable in place).
     pub uri: Str,
-    /// Growable list of tags.
-    pub tags: List<Str>,
+    /// Growable chunked list of tags.
+    pub tags: ChunkedList<Str>,
     /// Growable list of collaborator or referral fee splits.
-    pub fee_splits: List<FeeShare>,
+    pub fee_splits: FlatList<FeeShare>,
     /// Optional presale allowlist (buyer -> remaining max lamports), cleared on graduation.
-    pub presale_allowlist: Map<Address, u64>,
+    pub presale_allowlist: FlatMap<Address, u64>,
     /// Graduation venue record.
     pub graduation_target: GraduationTarget,
 }

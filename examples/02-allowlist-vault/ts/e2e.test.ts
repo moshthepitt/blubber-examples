@@ -18,7 +18,6 @@ import {
   type TransactionSigner,
 } from '@solana/kit';
 import { litesvmConnection } from '@solana/kit-plugin-litesvm';
-import { viewBlubberAccount } from 'blubber-client/kit';
 import {
   claimInstruction,
   closeVaultInstruction,
@@ -32,13 +31,10 @@ import {
   TOKEN_PROGRAM_ADDRESS,
   upsertQuotaInstruction,
 } from './client.ts';
-import {
-  VaultConfig,
-  fetchProgramVaultConfigs,
-  fetchVaultConfig,
-} from './schema.ts';
+import { VaultConfig, createVaultConfigKit } from './schema.ts';
 
 const PROGRAM_ID = address('A11owVau1t111111111111111111111111111111111');
+const vaultKit = createVaultConfigKit(PROGRAM_ID);
 const SBF_DIR = process.env.SBF_OUT_DIR ?? resolve(import.meta.dirname, '../../../target/sbf-out');
 const SO_PATH = resolve(SBF_DIR, 'blubber_example_allowlist_vault.so');
 const addrEnc = getAddressEncoder();
@@ -239,7 +235,7 @@ describe('02-allowlist-vault live LiteSVM E2E', () => {
         expiresAt: null,
       }),
     );
-    const aliceNoExpiry = await fetchVaultConfig(client, vaultPda, { programAddress: PROGRAM_ID });
+    const aliceNoExpiry = await vaultKit.fetch(client, vaultPda);
     assert.equal(
       aliceNoExpiry.data.quotas.find(([k]) => k === alice.address)?.[1].expires_at,
       null,
@@ -275,11 +271,11 @@ describe('02-allowlist-vault live LiteSVM E2E', () => {
         paused: true,
       }),
     );
-    const pausedVaults = await fetchProgramVaultConfigs(client, PROGRAM_ID, {
+    const pausedVaults = await vaultKit.fetchProgram(client, {
       where: { mint: mint.address, paused: true },
     });
     assert.equal(pausedVaults.length, 1);
-    const unpausedWhilePaused = await fetchProgramVaultConfigs(client, PROGRAM_ID, {
+    const unpausedWhilePaused = await vaultKit.fetchProgram(client, {
       where: { mint: mint.address, paused: false },
     });
     assert.equal(unpausedWhilePaused.length, 0);
@@ -320,7 +316,7 @@ describe('02-allowlist-vault live LiteSVM E2E', () => {
       }),
     );
 
-    const fetched = await fetchVaultConfig(client, vaultPda, { programAddress: PROGRAM_ID });
+    const fetched = await vaultKit.fetch(client, vaultPda);
     assert.equal(fetched.data.total_allocated, 1_400n);
     assert.equal(fetched.data.total_claimed, 1_000n);
     assert.equal(fetched.data.quotas.length, 5);
@@ -331,11 +327,11 @@ describe('02-allowlist-vault live LiteSVM E2E', () => {
     // Zero-decode wire view: O(log N) binary search on the raw account bytes.
     const rawVault = client.svm.getAccount(vaultPda);
     assert.equal(rawVault.exists, true);
-    const viewedVault = viewBlubberAccount(rawVault, VaultConfig, { programAddress: PROGRAM_ID });
+    const viewedVault = vaultKit.view(rawVault);
     assert.equal(viewedVault.data.get('total_claimed'), 1_000n);
     assert.equal(viewedVault.data.get('quotas').get(alice.address)?.get('claimed'), 1_000n);
 
-    const activeVaults = await fetchProgramVaultConfigs(client, PROGRAM_ID, {
+    const activeVaults = await vaultKit.fetchProgram(client, {
       where: { mint: mint.address, paused: false },
     });
     assert.equal(activeVaults.length, 1);
@@ -375,7 +371,7 @@ describe('02-allowlist-vault live LiteSVM E2E', () => {
     assert.ok(vaultAfterPurge.data.length < vaultBeforePurge.data.length);
     assert.ok(rpAfterPurge.lamports > rpBeforePurge.lamports);
 
-    const afterPurge = await fetchVaultConfig(client, vaultPda, { programAddress: PROGRAM_ID });
+    const afterPurge = await vaultKit.fetch(client, vaultPda);
     assert.equal(afterPurge.data.quotas.length, 1);
     assert.equal(afterPurge.data.total_allocated, 1_000n);
 

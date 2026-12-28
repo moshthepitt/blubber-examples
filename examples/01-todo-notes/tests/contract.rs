@@ -1,4 +1,4 @@
-//! Host-only contract, SliceStore roundtrip, and proptest state checks for `01-todo-notes`.
+//! Host-only contract, account roundtrip, and proptest state checks for `01-todo-notes`.
 
 #![forbid(unsafe_code)]
 
@@ -9,12 +9,13 @@ use proptest::prelude::*;
 #[test]
 fn generated_ts_matches_rustc_contract() {
     let ts = include_str!("../ts/schema.ts");
-    let json = blubber::meta::export_schema_json(&[Board::META]).expect("export schema IR");
+    let json = blubber::export_schema_json(&[Board::EXPORT]).expect("export schema IR");
     let doc = blubber_codegen::load_schema_json(&json).expect("load schema IR");
     let expected = blubber_codegen::emit_typescript(
         &doc,
         &blubber_codegen::TsEmitOptions {
             emit_kit_helpers: true,
+            program_id: None,
         },
     );
     assert_eq!(ts, expected, "Board TS contract drifted from rustc");
@@ -38,7 +39,7 @@ fn host_slice_store_lifecycle_and_prune() {
     )
     .unwrap();
 
-    let kept = Board::edit(&mut backing, |board| {
+    let kept = Board::edit(&mut backing, |mut board| {
         board.tasks().push(TaskInit {
             id: 0,
             due_at: FixedOption::some(1_700_000_000),
@@ -57,12 +58,13 @@ fn host_slice_store_lifecycle_and_prune() {
         })?;
         board.set_next_id(2);
 
-        let len = board.tasks().as_ref()?.len();
+        let len = board.tasks().len()?;
         let mut idx = len;
         while idx > 0 {
             idx -= 1;
             let keep = {
-                let tasks = board.tasks().as_ref()?;
+                let tasks = board.tasks();
+                let tasks = tasks.as_ref()?;
                 let Some(task) = tasks.get(idx)? else {
                     continue;
                 };
@@ -72,14 +74,14 @@ fn host_slice_store_lifecycle_and_prune() {
                 board.tasks().remove(idx)?;
             }
         }
-        Ok(board.tasks().as_ref()?.len())
+        board.tasks().len()
     })
     .unwrap();
     assert_eq!(kept, 1);
 
-    let view = Board::read(&backing).unwrap();
+    let view = Board::open_verified(&backing).unwrap();
     assert_eq!(view.title().unwrap(), "Sprint 1");
-    assert_eq!(view.tasks().unwrap().len(), 1);
+    assert_eq!(view.tasks().unwrap().len().unwrap(), 1);
     let t0 = view.tasks().unwrap().get(0).unwrap().unwrap();
     assert_eq!(t0.body().unwrap(), "Ship Blubber examples");
     assert_eq!(t0.tag().unwrap(), Some("p0"));
@@ -115,7 +117,7 @@ proptest! {
         )
         .unwrap() as usize;
 
-        let after = Board::edit(&mut backing, |board| {
+        let after = Board::edit(&mut backing, |mut board| {
             board.tasks().push(TaskInit {
                 id: 0,
                 due_at: FixedOption::none(),

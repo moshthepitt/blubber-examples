@@ -15,7 +15,6 @@ sbf-tests = []
 [dependencies]
 blubber.workspace = true
 pinocchio-associated-token-account.workspace = true
-pinocchio-guard = { workspace = true, features = ["spl-token"] }
 pinocchio-system.workspace = true
 pinocchio-token.workspace = true
 vstd.workspace = true

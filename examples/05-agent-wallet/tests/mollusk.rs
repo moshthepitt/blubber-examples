@@ -487,7 +487,7 @@ fn full_agent_wallet_lifecycle_and_rent_reclaim() {
     dest_tok = res.resulting_accounts[3].1.clone();
     assert_eq!(token_balance(&dest_tok), 26_300);
 
-    let view = AgentWallet::read(&wallet_acc.data).unwrap();
+    let view = AgentWallet::open_verified(&wallet_acc.data).unwrap();
     let prop1 = view.escalations().unwrap().get(&1).unwrap().unwrap();
     assert_eq!(
         prop1.status().unwrap(),
@@ -1471,7 +1471,7 @@ fn adversarial_exploit_suite_rejects_atomically() {
         &[Check::success()],
     );
     wallet_acc = res.resulting_accounts[0].1.clone();
-    let v_rej = AgentWallet::read(&wallet_acc.data).unwrap();
+    let v_rej = AgentWallet::open_verified(&wallet_acc.data).unwrap();
     assert_eq!(
         v_rej
             .escalations()
@@ -1567,7 +1567,7 @@ fn adversarial_exploit_suite_rejects_atomically() {
     );
     wallet_acc = res.resulting_accounts[0].1.clone();
     assert_eq!(
-        AgentWallet::read(&wallet_acc.data)
+        AgentWallet::open_verified(&wallet_acc.data)
             .unwrap()
             .active_escalations(),
         0
