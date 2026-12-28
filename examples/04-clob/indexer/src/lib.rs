@@ -115,7 +115,7 @@ fn parse_prefix_header<A: Account>(
     if data[..8] != A::DISCRIMINATOR {
         return Err(blubber::Error::new(ErrorKind::Discriminator, 0));
     }
-    if u32::from(data[12]) != blubber::WIRE_VERSION_V2 {
+    if u32::from(data[12]) != blubber::WIRE_VERSION {
         return Err(blubber::Error::new(ErrorKind::UnsupportedVersion, 12));
     }
     let flags = data[13];
@@ -740,7 +740,7 @@ mod tests {
             );
             let mut zero_used = [0u8; 16];
             zero_used[..8].copy_from_slice(&disc);
-            zero_used[12] = blubber::WIRE_VERSION_V2 as u8;
+            zero_used[12] = blubber::WIRE_VERSION as u8;
             assert_fault(
                 decode_clob_account(&zero_used).unwrap_err(),
                 ErrorKind::UsedLength,

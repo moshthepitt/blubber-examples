@@ -57,7 +57,7 @@ pub struct AgentSession {
     pub expires_at: FixedOption<i64>,
     /// Active or suspended session status.
     pub status: SessionStatus,
-    /// Human-readable agent label (for example `"dca-bot-v2"`).
+    /// Human-readable agent label (for example `"dca-bot"`).
     pub label: Str,
     /// Sorted unique set of allowlisted target program IDs this session may invoke.
     pub allowed_programs: FlatSet<Address>,

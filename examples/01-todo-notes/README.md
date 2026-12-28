@@ -49,7 +49,7 @@ Every owner gets one `Board` PDA (`seeds = [b"board", owner]`) holding a 54-byte
 
 ### Padded fixed enums vs variable fields
 
-- `TaskStatus` has three variants (`Open = 0`, `Blocked { reason_code: u16, blocked_by: Address } = 1`, `Done { completed_at: i64 } = 2`). Marking it `#[blubber::record(fixed, padded)]` pads every slot to `35 B` (`1 B` tag + `34 B` widest variant), so `UpdateTask` can switch a task's status in place with `Grow::None` whenever `body` and `tag` do not grow.
+- `TaskStatus` has three variants (`Open = 0`, `Blocked { reason_code: u16, blocked_by: Address } = 1`, `Done { completed_at: i64 } = 2`). Marking it `#[blubber::record(fixed, padded)]` pads every slot to `35 B` (`1 B` tag + `34 B` widest variant), so `UpdateTask` can switch a task's status in place with `Grow::None` whenever `body` and `tag` don't grow.
 - `due_at: FixedOption<i64>` takes a fixed `9 B` so deadlines stay in the fixed part of `Task`. `tag: Option<Str>` is variable-width, costing only `1 B` when `None`.
 
 ## Tasks and traps

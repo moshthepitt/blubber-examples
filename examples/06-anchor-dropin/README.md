@@ -1,10 +1,10 @@
 # 06-anchor-dropin
 
-Cut Anchor account rent 80–90% in 20 lines — without leaving Anchor or changing Program Derived Address (PDA) addresses.
+Cut Anchor account rent 80-90% in 20 lines without leaving Anchor or changing Program Derived Address (PDA) addresses.
 
 Anchor programs commonly pre-allocate fixed `#[account(zero_copy)]` slabs (`[Entry; 256]`) to avoid Borsh `Vec` deserialization blowups. Every PDA pays rent for all 256 slots on day one, even when it holds 5 or 20 entries.
 
-Because [`blubber`](https://crates.io/crates/blubber) (`0.6.0`) operates directly on `&[u8]` and `&mut [u8]` with `#![forbid(unsafe_code)]`, you can drop it straight into an existing Anchor `#[program]` handler via `try_borrow_mut_data()?` — no storage wrapper traits, no framework rewrite, and no PDA migration.
+Because [`blubber`](https://crates.io/crates/blubber) (`0.6.0`) works straight on `&[u8]` and `&mut [u8]` with `#![forbid(unsafe_code)]`, you can drop it into an existing Anchor `#[program]` handler via `try_borrow_mut_data()?`. You don't need storage wrapper traits, a framework rewrite, or new PDA addresses.
 
 Unlike examples `01` through `05` (which compile to standalone Pinocchio `.so` programs), this crate is a drop-in library you call from your own Anchor program so it stays independent of any specific `anchor-lang` version.
 
@@ -137,10 +137,10 @@ blubber-codegen \
 
 ## What's in this example
 
-- [`src/state.rs`](src/state.rs) — `TreasuryLedger` (`FlatMap<Address, u64>` + `ChunkedList<Str>`) and `BalanceLedger` (`FlatMap<Address, u64>`).
-- [`src/lib.rs`](src/lib.rs) — `init_treasury`, `transfer_with_fee` (`get_disjoint_mut` across 3 keys + `notes().push`), `migrate_borsh_in_place`, `migrate_zero_copy_slab`, exact Solana rent helpers, and `export_anchor_schema_json`.
-- [`tests/anchor_dropin.rs`](tests/anchor_dropin.rs) — 7 runnable tests verifying the rent table above, `try_borrow_mut_data` + `get_disjoint_mut` edits, the 16-byte header (`ver == 2` and `edit_gen`), both same-PDA migrations (including a pre-grown full 256-entry slab), zero writes on `Capacity` errors, and `schema.json` export.
-- [`ts/`](ts/) — generated `schema.ts`, generated `codama-accounts.ts`, and `codec.test.ts`.
+- [`src/state.rs`](src/state.rs) - `TreasuryLedger` (`FlatMap<Address, u64>` + `ChunkedList<Str>`) and `BalanceLedger` (`FlatMap<Address, u64>`).
+- [`src/lib.rs`](src/lib.rs) - `init_treasury`, `transfer_with_fee` (`get_disjoint_mut` across 3 keys + `notes().push`), `migrate_borsh_in_place`, `migrate_zero_copy_slab`, exact Solana rent helpers, and `export_anchor_schema_json`.
+- [`tests/anchor_dropin.rs`](tests/anchor_dropin.rs) - 7 runnable tests checking the rent table above, `try_borrow_mut_data` + `get_disjoint_mut` edits, the 16-byte header (`ver == 2` and `edit_gen`), both same-PDA migrations (including a pre-grown full 256-entry slab), zero writes on `Capacity` errors, and `schema.json` export.
+- [`ts/`](ts/) - generated `schema.ts`, generated `codama-accounts.ts`, and `codec.test.ts`.
 
 ## Run tests and lints
 
