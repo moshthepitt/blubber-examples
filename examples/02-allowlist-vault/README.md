@@ -1,17 +1,17 @@
 # 02-allowlist-vault
 
-SPL Token allowlist and claim vault built with Pinocchio (`0.12`) and Blubber (`0.5.0`) on `@solana/kit`.
+SPL Token allowlist and claim vault built with Pinocchio (`0.12`) and Blubber (`0.6.0`) on `@solana/kit`.
 
-The program enforces `#![forbid(unsafe_code)]`, runs with no heap allocator (`no_allocator!()`), keeps its peak SBF stack frame at `1,920 B` (`<= 3,840 B` gate on both `v0` and `v3`), and proves all `8` accounting items directly on the compiled `src/logic.rs` file with [Verus](https://github.com/verus-lang/verus) (`--no-cheating`).
+The program enforces `#![forbid(unsafe_code)]`, runs with no heap allocator (`blubber::entrypoint!`), stays well within the `3,840 B` SBF stack-frame gate on both `v0` and `v3`, and proves all `8` accounting items directly on the compiled `src/logic.rs` file with [Verus](https://github.com/verus-lang/verus) (`--no-cheating`).
 
 ## When to pick this
 
 Use `02-allowlist-vault` when you need:
 
-- One sorted on-chain map (`Map<Address, QuotaEntry>`) instead of one PDA per allowlisted user
+- One sorted on-chain map (`FlatMap<Address, QuotaEntry>`) instead of one PDA per allowlisted user
 - Pre-reserved spare capacity (`INITIAL_SPARE_BYTES = 256`) and a System-owned PDA paying growth rent (`Payer::Pda` + `Grow::Spare`)
-- Idempotent SPL Token vault ATA creation (`CreateIdempotent`) plus strict vault ATA validation (`require_spl_token_vault_ata`)
-- SPL Token `Transfer` CPIs followed by a full checked `pinocchio::read` re-verification
+- Idempotent SPL Token vault ATA creation (`CreateIdempotent`) plus strict vault ATA validation (canonical ATA derivation, mint, owner, zero delegate and zero close authority)
+- SPL Token `Transfer` CPIs wrapped in `cpi_locked` so reentrant calls fail closed
 - Verus `--no-cheating` accounting proofs directly on the exact Rust compiled into the `.so` binary
 
 ## Account layout
@@ -22,11 +22,11 @@ Each `(authority, mint)` pair owns one `VaultConfig` PDA, one System-owned `rent
 +-----------------------------------------------------------------------+
 | VaultConfig PDA                                                       |
 | seeds: ["vault", authority, mint]                                     |
-| discriminator: 1fb164b94366b010   MIN_ACCOUNT_LEN: 100 B              |
+| discriminator: bdadaa72dbfa7ad3   MIN_ACCOUNT_LEN: 104 B              |
 | created with INITIAL_SPARE_BYTES = 256 B (covers 4 initial quotas)    |
 +-----------------------------------------------------------------------+
-| Fixed prefix (96 B)                                                   |
-|   12 B  Blubber header (8 B discriminator + 4 B used_len)             |
+| Fixed prefix (100 B)                                                  |
+|   16 B  Blubber header (disc, used_len, version, flags, edit_gen)     |
 |   32 B  authority: Address                                            |
 |   32 B  mint: Address                                                 |
 |    1 B  bump: u8                                                      |
@@ -37,8 +37,8 @@ Each `(authority, mint)` pair owns one `VaultConfig` PDA, one System-owned `rent
 |    8 B  total_claimed: u64                                            |
 +-----------------------------------------------------------------------+
 | Variable tail                                                         |
-|   quotas: Map<Address, QuotaEntry>   (57 B per entry: 32 B + 25 B)    |
-|     +-- QuotaEntry (#[derive(blubber::Fixed)], 25 B)                  |
+|   quotas: FlatMap<Address, QuotaEntry>  (57 B per entry: 32 B + 25 B) |
+|     +-- QuotaEntry (#[blubber::record(fixed)], 25 B)                  |
 |           8 B  max_amount: u64                                        |
 |           8 B  claimed: u64                                           |
 |           9 B  expires_at: FixedOption<i64>                           |
@@ -61,29 +61,29 @@ Because `quotas` is the only variable-width field, inserting a `57 B` entry take
 
 | Task | Trap to avoid | Correct behaviour |
 | --- | --- | --- |
-| Initialise a vault when an attacker pre-creates `vault_ata` or sends 1 lamport to `vault` | Using plain ATA `Create` or raw `CreateAccount` and blocking setup | `InitVault` uses `pinocchio::create` (handles pre-funded PDAs) and `CreateIdempotent` for `vault_ata`, then runs `require_spl_token_vault_ata` to verify canonical ATA derivation, mint, owner and zero delegate/close authority. |
+| Initialise a vault when an attacker pre-creates `vault_ata` or sends 1 lamport to `vault` | Using plain ATA `Create` or raw `CreateAccount` and blocking setup | `InitVault` uses `pinocchio::create` (handles pre-funded PDAs) and `CreateIdempotent` for `vault_ata`, then validates canonical ATA derivation, mint, owner and zero delegate/close authority. |
 | Add more than 4 beneficiaries with `UpsertQuota` | Leaving `rent_payer` unfunded after `InitVault` | `INITIAL_SPARE_BYTES = 256` absorbs 4 entries; fund `rent_payer` before entry #5 so `Payer::Pda` can cover growth rent. |
 | Lower a beneficiary's quota cap | Setting `max_amount < already_claimed` | `logic::plan_upsert_quota` rejects `new_max < old.claimed` with `VaultError::BelowClaimed` (`0x2005`). |
-| Transfer SPL tokens inside `Claim` | Holding a Blubber `&mut [u8]` borrow across the CPI or skipping post-CPI validation | `Claim` commits the `quotas.fixed_mut()?.get_mut(&beneficiary)` update and drops the borrow before calling SPL Token `Transfer`, then runs checked `pinocchio::read::<VaultConfig>` after the CPI returns. |
-| Clean up a large backlog of expired quotas | Scanning and removing unbounded entries in one transaction | `PurgeExpired` walks a reverse range cursor capped at `MAX_PURGES_PER_IX = 32` per instruction, updating `total_allocated` and refunding freed rent to `rent_payer` on each call so arbitrarily large backlogs drain cleanly across transactions. |
+| Transfer SPL tokens inside `Claim` | Holding a Blubber `&mut [u8]` borrow across the CPI or allowing reentrancy | `Claim` commits the `quotas.at_mut(&beneficiary)` update before invoking SPL Token `Transfer` inside `cpi_locked`, which locks the 16-byte header during the CPI and clears + re-verifies it on return. |
+| Clean up a large backlog of expired quotas | Scanning and removing unbounded entries in one transaction | `PurgeExpired` removes up to `32` expired entries per instruction (2 passes of `16`) via `remove_sorted`, updating `total_allocated` and refunding freed rent to `rent_payer` via `RefundPolicy::IfRentExempt` on each call. |
 | Close a vault | Closing while quotas remain, unclaimed allowance is non-zero, vault tokens remain, or sending rent to a third party | `CloseVault` pins `destination` to `vault.authority`, requires `logic::can_close_vault` (`active_entries == 0 && vault_token_balance == 0 && total_allocated == total_claimed`), closes `vault_ata`, sweeps `rent_payer` SOL, and closes `VaultConfig`. |
-| Inspect one beneficiary's quota off-chain | Decoding the entire `quotas` map on every lookup | Use `viewBlubberAccount` (`blubber-client/kit`) for an `O(log N)` binary search directly on raw account bytes (`viewed.data.get('quotas').get(beneficiary)`). |
+| Inspect one beneficiary's quota off-chain | Decoding the entire `quotas` map on every lookup | Use `vaultKit.view(raw)` (`createVaultConfigKit(programId)`) for an `O(log N)` binary search directly on raw account bytes (`viewed.data.get('quotas').get(beneficiary)`). |
 
 ## Instructions
 
 | Opcode | Name | Signers | Key accounts | Behaviour |
 | --- | --- | --- | --- | --- |
 | `0` | `InitVault` | `authority`, `payer` | `vault`, `rent_payer`, `vault_ata`, `mint`, `authority`, `payer`, System, Token, ATA | Verifies canonical PDAs, creates `VaultConfig` with `256 B` spare capacity, runs `CreateIdempotent` on `vault_ata`, and validates `vault_ata`. |
-| `1` | `UpsertQuota` | `authority` | `vault`, `authority`, `rent_payer`, System | Verifies authority and PDAs before resizing; inserts or updates `(beneficiary, QuotaEntry)` via `logic::plan_upsert_quota` using `Grow::Spare { bytes: 64, payer: Payer::Pda { .. } }`. |
-| `2` | `Claim` | `beneficiary` | `vault`, `beneficiary`, `vault_ata`, `beneficiary_ata`, Token | Updates quota and `total_claimed` in place (`Grow::None`) via `logic::plan_claim`, checks `vault_ata` and `beneficiary_ata`, invokes signed SPL Token `Transfer`, and re-checks `VaultConfig` with `pinocchio::read`. |
-| `3` | `RevokeQuota` | `authority` | `vault`, `authority`, `rent_payer` | Releases unclaimed allowance via `logic::plan_revoke_quota`, removes `beneficiary` from `quotas`, and trims + refunds freed rent to `rent_payer`. |
-| `4` | `PurgeExpired` | `authority` | `vault`, `authority`, `rent_payer` | Removes up to `32` expired entries (`now > expires_at`) in reverse order via `logic::plan_revoke_quota`, then trims + refunds freed rent to `rent_payer`. |
+| `1` | `UpsertQuota` | `authority` | `vault`, `authority`, `rent_payer`, System | Reads `VaultConfig` to verify authority, PDAs and `rent_payer_bump` before resizing; inserts or updates `(beneficiary, QuotaEntry)` via `logic::plan_upsert_quota` using `Grow::Spare { bytes: 64, payer: Payer::Pda { .. } }`. |
+| `2` | `Claim` | `beneficiary` | `vault`, `beneficiary`, `vault_ata`, `beneficiary_ata`, Token | Updates quota and `total_claimed` in place (`Grow::None`) via `logic::plan_claim`, checks `vault_ata` and `beneficiary_ata`, and invokes signed SPL Token `Transfer` inside `cpi_locked`. |
+| `3` | `RevokeQuota` | `authority` | `vault`, `authority`, `rent_payer` | Releases unclaimed allowance via `logic::plan_revoke_quota`, removes `beneficiary` from `quotas`, and trims + refunds freed rent to `rent_payer` via `RefundPolicy::IfRentExempt`. |
+| `4` | `PurgeExpired` | `authority` | `vault`, `authority`, `rent_payer` | Removes up to `32` expired entries (`now > expires_at`) via `logic::plan_revoke_quota` and `remove_sorted`, then trims + refunds freed rent to `rent_payer`. |
 | `5` | `SetPaused` | `authority` | `vault`, `authority` | Toggles `paused` in place with `Grow::None` (zero resize, zero CPI). |
 | `6` | `CloseVault` | `authority` | `vault`, `vault_ata`, `rent_payer`, `authority`, `destination`, Token, System | Requires `destination == authority` and `logic::can_close_vault`, closes `vault_ata`, sweeps remaining `rent_payer` lamports, and closes `VaultConfig`. |
 
 ### Custom error codes (`VaultError`)
 
-Disjoint from Blubber's `0xB101..=0xB122`:
+Disjoint from Blubber's `0xB100+` error codes:
 
 - `0x2001` `VaultPaused`, `0x2002` `ZeroAmount`, `0x2003` `QuotaExpired`, `0x2004` `ExceedsQuota`
 - `0x2005` `BelowClaimed`, `0x2006` `QuotaNotFound`, `0x2007` `VaultNotEmpty`
@@ -101,25 +101,25 @@ In addition, `tests/contract.rs` runs a stateful `proptest` checking `sum(quota_
 
 ## TypeScript SDK
 
-- `ts/schema.ts` - generated by `blubber-codegen --kit` with `.assertContract({ discriminatorHex: '1fb164b94366b010', minAccountLen: 100 })`, `fetchVaultConfig` and `fetchProgramVaultConfigs` (supports `where: { mint, paused }`).
+- `ts/schema.ts` - generated by `blubber-codegen` with `.assertContract({ discriminatorHex: 'bdadaa72dbfa7ad3', minAccountLen: 104, fixedPrefixLen: 84 })` and `createVaultConfigKit(programId)` (`fetch`, `fetchProgram` with `where: { mint, paused }`, `view`, `decode`).
 - `ts/client.ts` - exports `findVaultPda`, `findRentPayerPda`, `findAta` and typed `@solana/kit` builders for all 7 instructions.
-- `ts/e2e.test.ts` - off-chain map codec test plus a live LiteSVM E2E covering all 7 instructions, crossing the `256 B` reserve with `Payer::Pda`, `where:` pause filtering, `viewBlubberAccount` `O(log N)` raw-wire lookup, clock-driven `PurgeExpired` with rent refund, and full close.
+- `ts/e2e.test.ts` - off-chain map codec test plus a live LiteSVM E2E covering all 7 instructions, crossing the `256 B` reserve with `Payer::Pda`, `where:` pause filtering, `vaultKit.view` `O(log N)` raw-wire lookup, clock-driven `PurgeExpired` with rent refund, and full close.
 
 ## Run the checks
 
 ```bash
 # Schema contract check and host + proptest suite
 cargo run -p xtask -- codegen --check
-cargo test -p blubber-example-allowlist-vault --locked
+cargo test -p blubber-example-allowlist-vault
 
 # SBF v3 build, 3,840-byte stack check, and Mollusk SBF + exploit suite
 bash scripts/sbf-stack-check.sh v3
-SBF_OUT_DIR="$PWD/target/sbf-out" cargo test -p blubber-example-allowlist-vault --features sbf-tests --locked
+SBF_OUT_DIR="$PWD/target/sbf-out" cargo test -p blubber-example-allowlist-vault --features sbf-tests
 
 # TypeScript typecheck and live LiteSVM E2E
 npm run typecheck --workspace=@blubber-examples/allowlist-vault
 SBF_OUT_DIR="$PWD/target/sbf-out" REQUIRE_SBF=1 npm test --workspace=@blubber-examples/allowlist-vault
 
-# Verus formal verification of src/logic.rs (needs Rust 1.99.1; 8 verified)
+# Verus formal verification of src/logic.rs (8 verified)
 verus --crate-type=lib --no-cheating examples/02-allowlist-vault/src/logic.rs
 ```
