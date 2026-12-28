@@ -40,6 +40,10 @@ fn examples() -> Vec<(&'static str, Vec<AccountMeta>)> {
                 blubber_example_clob::Seats::META,
             ],
         ),
+        (
+            "examples/05-agent-wallet/ts/schema.ts",
+            vec![blubber_example_agent_wallet::AgentWallet::META],
+        ),
     ]
 }
 

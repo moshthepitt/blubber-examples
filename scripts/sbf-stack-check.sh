@@ -44,6 +44,7 @@ PROGRAMS=(
   "examples/02-allowlist-vault/Cargo.toml:blubber-example-allowlist-vault"
   "examples/03-launchpad/Cargo.toml:blubber-example-launchpad"
   "examples/04-clob/Cargo.toml:blubber-example-clob"
+  "examples/05-agent-wallet/Cargo.toml:blubber-example-agent-wallet"
 )
 
 for entry in "${PROGRAMS[@]}"; do

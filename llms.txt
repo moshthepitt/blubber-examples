@@ -9,7 +9,7 @@
 - `crates/pinocchio-guard/src/lib.rs` - `#![no_std]` `#![forbid(unsafe_code)]` checks for signers, authorities, PDAs, duplicate accounts, CPI targets, SPL Token accounts and exact payload parsing.
 - `crates/test-support/src/lib.rs` - host-only Mollusk test helpers.
 - `xtask/src/main.rs` - generates and checks `ts/schema.ts` via `cargo run -p xtask -- codegen [--check]`.
-- `scripts/sbf-stack-check.sh` - compiles all four programs for SBF (`v3` or `v0`) with `-Zemit-stack-sizes`, fails on any 4,096-byte LLVM stack diagnostic, and enforces a 3,840-byte max stack frame from `.stack_sizes`.
+- `scripts/sbf-stack-check.sh` - compiles all five programs for SBF (`v3` or `v0`) with `-Zemit-stack-sizes`, fails on any 4,096-byte LLVM stack diagnostic, and enforces a 3,840-byte max stack frame from `.stack_sizes`.
 
 ## Examples
 
@@ -17,6 +17,7 @@
 - `examples/02-allowlist-vault` - SPL Token quota vault (`VaultConfig`, `Map<Address, QuotaEntry>`, `pinocchio::create` with spare reserve, `Payer::Pda`, `Grow::Spare`, `CreateIdempotent`, SPL Token CPI, Verus-verified `src/logic.rs`).
 - `examples/03-launchpad` - bonding-curve launchpad (`GlobalConfig` + `Curve`, `dataSlice` prefix streaming via `load_fixed_prefix`, `SliceFixedMapMut` presale caps, `List<Str>`, `List<FeeShare>`, `Map<Address, u64>`, variable `GraduationTarget` enum, `AccountsRegistry` and Rust indexer in `examples/03-launchpad/indexer`).
 - `examples/04-clob` - central limit order book settling inline without a crank (read `examples/04-clob/README.md` for the four-PDA layout, price-time key encoding, batch, pause, dust and wind-down traps, wire-view safety, CU benchmarks and the comparison with Phoenix and Manifest; `MarketHeader`, `BidsBook`, `AsksBook`, `Seats`; best-at-tail `Map<u128, OrderSlot>`, `pop_last_n` sweeps, atomic batch cancel-and-post requotes, `SliceFixedMapMut::get_disjoint_by_index_mut` settlement, wallet-to-wallet `Swap`, threshold-gated `pinocchio::trim`, `blubber-client/kit` `viewBlubberAccount` wire reads, Verus-verified `src/logic.rs` and Rust indexer in `examples/04-clob/indexer`).
+- `examples/05-agent-wallet` - single-PDA AI-agent smart account and guardian multisig (read `examples/05-agent-wallet/README.md` for the 3-level nested layout `AgentWallet -> Map<Address, AgentSession> -> AgentSession -> Map<Address, SpendWindow> + List<Address> + Str`, escalation queue `Map<u64, Proposal>` with `List<u8>` / `b.byteList()` calldata and `MAX_ESCALATIONS = 64`, guardian rotation epoch invalidation, `RejectEscalation`, in-place `SpendWindow` edits, `trim_with_safe_refund`, Borsh 32 KiB heap comparison, and Verus-verified `src/logic.rs` with `25` verified items).
 
 ## Rules for agents
 
@@ -27,7 +28,7 @@
 5. Include the bump byte as the last slice when passing PDA seeds to `pinocchio::create(..., Some(account_seeds), init)` or `Payer::Pda { seeds, .. }`.
 6. Call `pinocchio::trim` after a shrinking `pinocchio::edit*` whenever you want to return freed rent lamports (guarding against 0-lamport refund recipients).
 7. Mark non-trivial instruction handlers `#[inline(never)]` and run `scripts/sbf-stack-check.sh` on both `v0` and `v3` to enforce the 3,840-byte SBF stack-frame ceiling.
-8. After editing `examples/02-allowlist-vault/src/logic.rs` or `examples/04-clob/src/logic.rs`, re-run `verus --crate-type=lib --no-cheating` on the edited file (Verus requires Rust toolchain `1.99.1`).
+8. After editing `examples/02-allowlist-vault/src/logic.rs`, `examples/04-clob/src/logic.rs` or `examples/05-agent-wallet/src/logic.rs`, re-run `verus --crate-type=lib --no-cheating` on the edited file (Verus requires Rust toolchain `1.99.1`).
 
 ## Verify commands
 
@@ -37,7 +38,7 @@ A change is ready only when every command below exits 0 with zero clippy warning
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --features sbf-tests --locked -- -D warnings
 cargo run -p xtask -- codegen --check
-cargo +1.89.0 check --locked --lib -p pinocchio-guard -p blubber-example-todo-notes -p blubber-example-allowlist-vault -p blubber-example-launchpad -p blubber-example-clob -p blubber-example-launchpad-indexer -p blubber-example-clob-indexer
+cargo +1.89.0 check --locked --lib -p pinocchio-guard -p blubber-example-todo-notes -p blubber-example-allowlist-vault -p blubber-example-launchpad -p blubber-example-clob -p blubber-example-agent-wallet -p blubber-example-launchpad-indexer -p blubber-example-clob-indexer
 SBF_OUT_DIR="$PWD/target/sbf-out-v0" bash scripts/sbf-stack-check.sh v0
 bash scripts/sbf-stack-check.sh v3
 SBF_OUT_DIR="$PWD/target/sbf-out" cargo test --workspace --features sbf-tests --locked
@@ -45,4 +46,5 @@ REQUIRE_SBF=1 npm test
 # Verus proofs (needs Rust 1.99.1)
 verus --crate-type=lib --no-cheating examples/02-allowlist-vault/src/logic.rs
 verus --crate-type=lib --no-cheating examples/04-clob/src/logic.rs
+verus --crate-type=lib --no-cheating examples/05-agent-wallet/src/logic.rs
 ```
