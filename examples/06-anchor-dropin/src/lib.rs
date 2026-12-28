@@ -172,6 +172,15 @@ pub fn migrate_borsh_in_place(
     if Address::new_from_array(stored_auth) != expected_authority {
         return Err(ErrorKind::Unauthorized.into());
     }
+    let fee_bps = u16::from_le_bytes(
+        data.get(40..42)
+            .ok_or(ErrorKind::Truncated)?
+            .try_into()
+            .map_err(|_| ErrorKind::Truncated)?,
+    );
+    if fee_bps > 10_000 {
+        return Err(ErrorKind::InvalidBoundary.into());
+    }
     // Validate preserved `BTreeMap<Pubkey, u64>` bytes against `FlatMap<Address, u64>`
     // before moving any byte so failed migrations leave all bytes unchanged.
     <FlatMap<Address, u64> as Schema>::validate(legacy_tail)?;
@@ -235,12 +244,17 @@ pub fn migrate_zero_copy_slab(
     }
 
     // Parse active (non-zero address) slots from the fixed 256-slot slab.
+    // Pre-count so Solana's forward-only bump allocator allocates once instead of growing repeatedly.
     let zero_addr = Address::default();
-    let mut entries = Vec::new();
-    for slot in legacy[40..LEGACY_SLAB_LEN]
+    let slots = legacy[40..LEGACY_SLAB_LEN]
         .as_chunks::<LEGACY_ENTRY_LEN>()
-        .0
-    {
+        .0;
+    let active_count = slots
+        .iter()
+        .filter(|slot| slot[..32] != *zero_addr.as_array())
+        .count();
+    let mut entries = Vec::with_capacity(active_count);
+    for slot in slots {
         let owner =
             Address::new_from_array(slot[..32].try_into().map_err(|_| ErrorKind::Truncated)?);
         if owner == zero_addr {

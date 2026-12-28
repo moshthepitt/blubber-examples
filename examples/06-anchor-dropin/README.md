@@ -77,7 +77,10 @@ pub mod treasury {
         let rent = Rent::get()?;
         let min_balance = rent.minimum_balance(receipt.new_len);
         let surplus = ledger.lamports().saturating_sub(min_balance);
-        if surplus > 0 && authority.lamports().saturating_add(surplus) >= rent.minimum_balance(0) {
+        if surplus > 0
+            && authority.lamports().saturating_add(surplus)
+                >= rent.minimum_balance(authority.data_len())
+        {
             let mut ledger_lamports = ledger.try_borrow_mut_lamports()?;
             let mut auth_lamports = authority.try_borrow_mut_lamports()?;
             **ledger_lamports = ledger_lamports

@@ -195,6 +195,25 @@ fn same_pda_borsh_to_blubber_in_place_migration() {
         bad, snapshot,
         "failed prefix migration must not mutate bytes"
     );
+
+    // Invalid fee_bps (> 10_000) is also rejected BEFORE shifting or touching any byte.
+    let mut bad_fee = vec![0x55u8; 16 + 32 + 2 + 4];
+    bad_fee[..8].copy_from_slice(&LEGACY_BORSH_DISC);
+    bad_fee[8..40].copy_from_slice(&auth.to_bytes());
+    bad_fee[40..42].copy_from_slice(&10_001u16.to_le_bytes());
+    bad_fee[42..46].copy_from_slice(&0u32.to_le_bytes());
+    let fee_snap = bad_fee.clone();
+    assert!(matches!(
+        migrate_borsh_in_place(&mut bad_fee, auth, 32 + 2 + 4).unwrap_err(),
+        Error::Fault {
+            kind: ErrorKind::InvalidBoundary,
+            ..
+        }
+    ));
+    assert_eq!(
+        bad_fee, fee_snap,
+        "invalid fee_bps migration must not mutate bytes"
+    );
 }
 
 #[test]

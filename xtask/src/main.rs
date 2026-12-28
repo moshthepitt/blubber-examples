@@ -102,7 +102,7 @@ fn run_codegen(check: bool) -> Result<(), String> {
     if check {
         println!("codegen --check: PASS ({generated} examples up to date)");
     } else {
-        println!("codegen: wrote {generated} TypeScript schema files");
+        println!("codegen: wrote TypeScript clients for {generated} examples");
     }
     Ok(())
 }
