@@ -1,0 +1,14 @@
+[package]
+name = "blubber-example-anchor-dropin"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+# For standalone projects outside this repo, use crates.io:
+# blubber = { version = "0.6.0", default-features = false, features = ["derive", "alloc"] }
+blubber = { path = "../../../blubber/crates/blubber", default-features = false, features = ["derive", "alloc"] }
+
+[lints]
+workspace = true

@@ -13,6 +13,7 @@ blubber-example-allowlist-vault = { path = "../examples/02-allowlist-vault" }
 blubber-example-launchpad = { path = "../examples/03-launchpad" }
 blubber-example-clob = { path = "../examples/04-clob" }
 blubber-example-agent-wallet = { path = "../examples/05-agent-wallet" }
+blubber-example-anchor-dropin = { path = "../examples/06-anchor-dropin" }
 
 [lints]
 workspace = true

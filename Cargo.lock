@@ -428,6 +428,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "blubber-example-anchor-dropin"
+version = "0.1.0"
+dependencies = [
+ "blubber",
+]
+
+[[package]]
 name = "blubber-example-clob"
 version = "0.1.0"
 dependencies = [
@@ -3907,6 +3914,7 @@ dependencies = [
  "blubber-codegen",
  "blubber-example-agent-wallet",
  "blubber-example-allowlist-vault",
+ "blubber-example-anchor-dropin",
  "blubber-example-clob",
  "blubber-example-launchpad",
  "blubber-example-todo-notes",

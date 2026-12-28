@@ -12,38 +12,60 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use blubber::{export_schema_json, AccountExport};
-use blubber_codegen::{emit_typescript, load_schema_json, TsEmitOptions};
+use blubber_codegen::{emit_codama_adapter, emit_typescript, load_schema_json, TsEmitOptions};
 
-fn examples() -> Vec<(&'static str, Vec<AccountExport>)> {
+struct ExampleCodegen {
+    ts_rel: &'static str,
+    codama_rel: Option<(&'static str, &'static str)>,
+    accounts: Vec<AccountExport>,
+}
+
+fn examples() -> Vec<ExampleCodegen> {
     vec![
-        (
-            "examples/01-todo-notes/ts/schema.ts",
-            vec![blubber_example_todo_notes::Board::EXPORT],
-        ),
-        (
-            "examples/02-allowlist-vault/ts/schema.ts",
-            vec![blubber_example_allowlist_vault::VaultConfig::EXPORT],
-        ),
-        (
-            "examples/03-launchpad/ts/schema.ts",
-            vec![
+        ExampleCodegen {
+            ts_rel: "examples/01-todo-notes/ts/schema.ts",
+            codama_rel: None,
+            accounts: vec![blubber_example_todo_notes::Board::EXPORT],
+        },
+        ExampleCodegen {
+            ts_rel: "examples/02-allowlist-vault/ts/schema.ts",
+            codama_rel: None,
+            accounts: vec![blubber_example_allowlist_vault::VaultConfig::EXPORT],
+        },
+        ExampleCodegen {
+            ts_rel: "examples/03-launchpad/ts/schema.ts",
+            codama_rel: None,
+            accounts: vec![
                 blubber_example_launchpad::GlobalConfig::EXPORT,
                 blubber_example_launchpad::Curve::EXPORT,
             ],
-        ),
-        (
-            "examples/04-clob/ts/schema.ts",
-            vec![
+        },
+        ExampleCodegen {
+            ts_rel: "examples/04-clob/ts/schema.ts",
+            codama_rel: None,
+            accounts: vec![
                 blubber_example_clob::MarketHeader::EXPORT,
                 blubber_example_clob::BidsBook::EXPORT,
                 blubber_example_clob::AsksBook::EXPORT,
                 blubber_example_clob::Seats::EXPORT,
             ],
-        ),
-        (
-            "examples/05-agent-wallet/ts/schema.ts",
-            vec![blubber_example_agent_wallet::AgentWallet::EXPORT],
-        ),
+        },
+        ExampleCodegen {
+            ts_rel: "examples/05-agent-wallet/ts/schema.ts",
+            codama_rel: None,
+            accounts: vec![blubber_example_agent_wallet::AgentWallet::EXPORT],
+        },
+        ExampleCodegen {
+            ts_rel: "examples/06-anchor-dropin/ts/schema.ts",
+            codama_rel: Some((
+                "examples/06-anchor-dropin/ts/codama-accounts.ts",
+                "./schema.ts",
+            )),
+            accounts: vec![
+                blubber_example_anchor_dropin::TreasuryLedger::EXPORT,
+                blubber_example_anchor_dropin::BalanceLedger::EXPORT,
+            ],
+        },
     ]
 }
 
@@ -57,11 +79,11 @@ fn repo_root() -> PathBuf {
 fn run_codegen(check: bool) -> Result<(), String> {
     let root = repo_root();
     let mut generated = 0usize;
-    for (dst_rel, accounts) in examples() {
-        let json = export_schema_json(&accounts)
-            .map_err(|e| format!("schema export failed for `{dst_rel}`: {e}"))?;
+    for ex in examples() {
+        let json = export_schema_json(&ex.accounts)
+            .map_err(|e| format!("schema export failed for `{}`: {e}", ex.ts_rel))?;
         let doc = load_schema_json(&json)
-            .map_err(|e| format!("codegen load failed for `{dst_rel}`: {e}"))?;
+            .map_err(|e| format!("codegen load failed for `{}`: {e}", ex.ts_rel))?;
         let ts = emit_typescript(
             &doc,
             &TsEmitOptions {
@@ -69,8 +91,12 @@ fn run_codegen(check: bool) -> Result<(), String> {
                 program_id: None,
             },
         );
-        let dst = root.join(dst_rel);
+        let dst = root.join(ex.ts_rel);
         write_or_check(&dst, &ts, check)?;
+        if let Some((codama_rel, import_path)) = ex.codama_rel {
+            let codama = emit_codama_adapter(&doc, import_path);
+            write_or_check(&root.join(codama_rel), &codama, check)?;
+        }
         generated += 1;
     }
     if check {

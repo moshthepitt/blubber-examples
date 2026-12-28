@@ -1,0 +1,13 @@
+{
+  "name": "@blubber-examples/anchor-dropin",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@solana/kit": "^8.6.0",
+    "blubber-client": "file:../../../../blubber/clients/typescript"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "node --test *.test.ts"
+  }
+}

@@ -10,6 +10,7 @@ members = [
     "examples/04-clob",
     "examples/04-clob/indexer",
     "examples/05-agent-wallet",
+    "examples/06-anchor-dropin",
 ]
 
 [workspace.package]
