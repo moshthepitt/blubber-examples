@@ -27,7 +27,7 @@ pub const SEAT_ENTRY_BYTES: usize = 72;
 pub const BOOK_SPARE_BYTES: u32 = 2_048;
 /// Initial spare bytes pre-allocated in the seats PDA on `CreateMarket`.
 pub const SEAT_SPARE_BYTES: u32 = 1_024;
-/// Hysteresis threshold above which `ReclaimRent` shrinks an account to exact fit.
+/// 4 KiB minimum spare threshold above which `ReclaimRent` shrinks an account to exact fit.
 pub const RECLAIM_SPARE_THRESHOLD: usize = 4_096;
 
 /// Order side.
@@ -1264,7 +1264,7 @@ pub fn check_seat_closeable(seat: SeatState) -> (res: Result<(), LogicError>)
     Ok(())
 }
 
-/// Rent hysteresis decision: shrink an account when spare bytes reach `RECLAIM_SPARE_THRESHOLD`.
+/// Minimum spare threshold check: shrink an account when spare bytes reach `RECLAIM_SPARE_THRESHOLD`.
 pub fn should_reclaim_rent(physical_len: usize, used_len: usize) -> (reclaim: bool)
     ensures
         reclaim == (physical_len >= used_len && physical_len - used_len >= RECLAIM_SPARE_THRESHOLD),

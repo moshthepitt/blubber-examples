@@ -103,13 +103,13 @@ pub fn transfer_with_fee(
 
         // Read-only preflight: verify distinct keys, presence, and overflow safety.
         {
-            let bal = ledger.read_balances()?;
+            let balances = ledger.read_balances()?;
             if from == to || from == fee_vault || to == fee_vault {
                 return Err(ErrorKind::DuplicateKey.into());
             }
-            let src_val = bal.get(&from)?.ok_or(ErrorKind::MissingKey)?;
-            let dst_val = bal.get(&to)?.ok_or(ErrorKind::MissingKey)?;
-            let fee_val = bal.get(&fee_vault)?.ok_or(ErrorKind::MissingKey)?;
+            let src_val = balances.get(&from)?.ok_or(ErrorKind::MissingKey)?;
+            let dst_val = balances.get(&to)?.ok_or(ErrorKind::MissingKey)?;
+            let fee_val = balances.get(&fee_vault)?.ok_or(ErrorKind::MissingKey)?;
             if src_val < amount {
                 return Err(ErrorKind::InvalidBoundary.into());
             }
@@ -127,11 +127,11 @@ pub fn transfer_with_fee(
 
         // In-place 3-slot update with no `unsafe` and no heap allocation.
         {
-            let mut bal = ledger.balances();
-            let [mut src, mut dst, mut fee_slot] =
-                bal.get_disjoint_mut([&from, &to, &fee_vault])?;
-            src.set(src.get() - amount);
-            dst.set(dst.get() + net);
+            let mut balances = ledger.balances();
+            let [mut from_slot, mut to_slot, mut fee_slot] =
+                balances.get_disjoint_mut([&from, &to, &fee_vault])?;
+            from_slot.set(from_slot.get() - amount);
+            to_slot.set(to_slot.get() + net);
             fee_slot.set(fee_slot.get() + fee);
         }
 
@@ -194,15 +194,16 @@ pub fn migrate_borsh_in_place(
         old_prefix_u32,
         old_used_u32,
         |prefix| {
-            let auth: [u8; 32] = prefix[8..40].try_into().map_err(|_| ErrorKind::Truncated)?;
+            let authority_bytes: [u8; 32] =
+                prefix[8..40].try_into().map_err(|_| ErrorKind::Truncated)?;
             let fee_bps: [u8; 2] = prefix[40..42]
                 .try_into()
                 .map_err(|_| ErrorKind::Truncated)?;
-            Ok((auth, fee_bps))
+            Ok((authority_bytes, fee_bps))
         },
-        |(auth, fee_bps), dst| {
-            dst[..32].copy_from_slice(&auth);
-            dst[32..34].copy_from_slice(&fee_bps);
+        |(authority_bytes, fee_bps), target| {
+            target[..32].copy_from_slice(&authority_bytes);
+            target[32..34].copy_from_slice(&fee_bps);
         },
     )?;
     if (used as usize) < data.len() {

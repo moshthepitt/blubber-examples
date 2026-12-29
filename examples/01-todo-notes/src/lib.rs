@@ -27,7 +27,7 @@ pub const BOARD_SEED: &[u8] = b"board";
 
 blubber::entrypoint!(process_instruction, 4);
 
-/// Program custom error codes (disjoint from Blubber's `0xB101..=0xB127`).
+/// Program custom error codes (disjoint from Blubber's `0xB101..=0xB126`).
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TodoError {
@@ -42,8 +42,8 @@ impl From<TodoError> for ProgramError {
 }
 
 #[inline(always)]
-fn take_str_max<'a>(cur: &mut IxCursor<'a>, max_bytes: usize) -> Result<&'a str, ProgramError> {
-    let s = cur.take_str_u16()?;
+fn take_str_max<'a>(cursor: &mut IxCursor<'a>, max_bytes: usize) -> Result<&'a str, ProgramError> {
+    let s = cursor.take_str_u16()?;
     if s.len() > max_bytes {
         return Err(ProgramError::InvalidInstructionData);
     }
@@ -62,29 +62,29 @@ pub fn process_instruction(
     accounts: &mut [AccountView],
     data: &[u8],
 ) -> ProgramResult {
-    let mut cur = IxCursor::new(data);
-    match cur.take_u8()? {
-        0 => ix_create_board(program_id, accounts, cur),
-        1 => ix_add_task(program_id, accounts, cur),
-        2 => ix_update_task(program_id, accounts, cur),
-        3 => ix_prune_completed(program_id, accounts, cur),
-        4 => ix_set_archived(program_id, accounts, cur),
-        5 => ix_close_board(program_id, accounts, cur),
+    let mut cursor = IxCursor::new(data);
+    match cursor.take_u8()? {
+        0 => create_board(program_id, accounts, cursor),
+        1 => add_task(program_id, accounts, cursor),
+        2 => update_task(program_id, accounts, cursor),
+        3 => prune_completed(program_id, accounts, cursor),
+        4 => set_archived(program_id, accounts, cursor),
+        5 => close_board(program_id, accounts, cursor),
         _ => Err(ProgramError::InvalidInstructionData),
     }
 }
 
 #[inline(never)]
-fn ix_create_board(
+fn create_board(
     program_id: &Address,
     accounts: &mut [AccountView],
-    mut cur: IxCursor<'_>,
+    mut cursor: IxCursor<'_>,
 ) -> ProgramResult {
     let [board, owner, payer, system_program] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
-    let title = take_str_max(&mut cur, logic::MAX_TITLE_BYTES)?;
-    cur.finish()?;
+    let title = take_str_max(&mut cursor, logic::MAX_TITLE_BYTES)?;
+    cursor.finish()?;
 
     let owner_addr = *require_signer(owner)?;
     require_distinct(board, owner)?;
@@ -134,26 +134,26 @@ fn verify_board_access(
 }
 
 #[inline(never)]
-fn ix_add_task(
+fn add_task(
     program_id: &Address,
     accounts: &mut [AccountView],
-    mut cur: IxCursor<'_>,
+    mut cursor: IxCursor<'_>,
 ) -> ProgramResult {
     let [board, owner, payer, system_program] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
-    let due_at = if cur.take_bool()? {
-        FixedOption::some(cur.take_i64()?)
+    let due_at = if cursor.take_bool()? {
+        FixedOption::some(cursor.take_i64()?)
     } else {
         FixedOption::none()
     };
-    let body = take_str_max(&mut cur, logic::MAX_BODY_BYTES)?;
-    let tag = if cur.take_bool()? {
-        Some(take_str_max(&mut cur, logic::MAX_TAG_BYTES)?)
+    let body = take_str_max(&mut cursor, logic::MAX_BODY_BYTES)?;
+    let tag = if cursor.take_bool()? {
+        Some(take_str_max(&mut cursor, logic::MAX_TAG_BYTES)?)
     } else {
         None
     };
-    cur.finish()?;
+    cursor.finish()?;
 
     let owner_addr = *require_signer(owner)?;
     let board_addr = *board.address();
@@ -162,9 +162,15 @@ fn ix_add_task(
 
     // Authorise owner and check archive state before growing or writing.
     pinocchio::account::<Board>(board, program_id)
-        .authorize(|b| -> ProgramResult {
-            verify_board_access(b.owner(), b.bump(), &owner_addr, &board_addr, program_id)?;
-            if b.archived()? {
+        .authorize(|board| -> ProgramResult {
+            verify_board_access(
+                board.owner(),
+                board.bump(),
+                &owner_addr,
+                &board_addr,
+                program_id,
+            )?;
+            if board.archived()? {
                 return Err(TodoError::BoardArchived.into());
             }
             Ok(())
@@ -176,11 +182,11 @@ fn ix_add_task(
                 system_program,
             },
         })?
-        .edit(|mut b| -> ProgramResult {
-            let id = b.next_id();
+        .edit(|mut board| -> ProgramResult {
+            let id = board.next_id();
             let next_id = logic::next_task_id(id).map_err(blubber::Error::from)?;
-            b.set_next_id(next_id);
-            b.tasks().push(TaskInit {
+            board.set_next_id(next_id);
+            board.tasks().push(TaskInit {
                 id,
                 due_at,
                 status: TaskStatus::Open,
@@ -195,43 +201,43 @@ fn ix_add_task(
     Ok(())
 }
 
-fn parse_status(cur: &mut IxCursor<'_>) -> Result<TaskStatus, ProgramError> {
-    match cur.take_u8()? {
+fn parse_status(cursor: &mut IxCursor<'_>) -> Result<TaskStatus, ProgramError> {
+    match cursor.take_u8()? {
         0 => Ok(TaskStatus::Open),
         1 => Ok(TaskStatus::Blocked {
-            reason_code: cur.take_u16()?,
-            blocked_by: cur.take_address()?,
+            reason_code: cursor.take_u16()?,
+            blocked_by: cursor.take_address()?,
         }),
         2 => Ok(TaskStatus::Done {
-            completed_at: cur.take_i64()?,
+            completed_at: cursor.take_i64()?,
         }),
         _ => Err(ProgramError::InvalidInstructionData),
     }
 }
 
 #[inline(never)]
-fn ix_update_task(
+fn update_task(
     program_id: &Address,
     accounts: &mut [AccountView],
-    mut cur: IxCursor<'_>,
+    mut cursor: IxCursor<'_>,
 ) -> ProgramResult {
     let [board, owner, payer, system_program] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
-    let index = cur.take_u32()?;
-    let new_status = parse_status(&mut cur)?;
-    let new_body = if cur.take_bool()? {
-        Some(take_str_max(&mut cur, logic::MAX_BODY_BYTES)?)
+    let index = cursor.take_u32()?;
+    let new_status = parse_status(&mut cursor)?;
+    let new_body = if cursor.take_bool()? {
+        Some(take_str_max(&mut cursor, logic::MAX_BODY_BYTES)?)
     } else {
         None
     };
-    let new_tag_action = match cur.take_u8()? {
+    let new_tag_action = match cursor.take_u8()? {
         0 => None,
         1 => Some(None),
-        2 => Some(Some(take_str_max(&mut cur, logic::MAX_TAG_BYTES)?)),
+        2 => Some(Some(take_str_max(&mut cursor, logic::MAX_TAG_BYTES)?)),
         _ => return Err(ProgramError::InvalidInstructionData),
     };
-    cur.finish()?;
+    cursor.finish()?;
 
     let owner_addr = *require_signer(owner)?;
     let board_addr = *board.address();
@@ -256,19 +262,25 @@ fn ix_update_task(
 
     // Authorise owner and check task bounds before growing or writing.
     pinocchio::account::<Board>(board, program_id)
-        .authorize(|b| -> ProgramResult {
-            verify_board_access(b.owner(), b.bump(), &owner_addr, &board_addr, program_id)?;
-            if b.archived()? {
+        .authorize(|board| -> ProgramResult {
+            verify_board_access(
+                board.owner(),
+                board.bump(),
+                &owner_addr,
+                &board_addr,
+                program_id,
+            )?;
+            if board.archived()? {
                 return Err(TodoError::BoardArchived.into());
             }
-            if index >= b.tasks()?.len()? {
+            if index >= board.tasks()?.len()? {
                 return Err(TodoError::TaskNotFound.into());
             }
             Ok(())
         })?
         .grow(grow)?
-        .edit(|mut b| -> ProgramResult {
-            let mut task = b.tasks().at_mut(index)?;
+        .edit(|mut board| -> ProgramResult {
+            let mut task = board.tasks().at_mut(index)?;
             task.set_status(new_status);
             if let Some(body) = new_body {
                 task.rb().body()?.set(body)?;
@@ -287,33 +299,39 @@ fn ix_update_task(
 }
 
 #[inline(never)]
-fn ix_prune_completed(
+fn prune_completed(
     program_id: &Address,
     accounts: &mut [AccountView],
-    cur: IxCursor<'_>,
+    cursor: IxCursor<'_>,
 ) -> ProgramResult {
     let [board, owner] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
-    cur.finish()?;
+    cursor.finish()?;
 
     let owner_addr = *require_signer(owner)?;
     let board_addr = *board.address();
     require_distinct(board, owner)?;
 
     pinocchio::account::<Board>(board, program_id)
-        .authorize(|b| -> ProgramResult {
-            verify_board_access(b.owner(), b.bump(), &owner_addr, &board_addr, program_id)?;
-            if b.archived()? {
+        .authorize(|board| -> ProgramResult {
+            verify_board_access(
+                board.owner(),
+                board.bump(),
+                &owner_addr,
+                &board_addr,
+                program_id,
+            )?;
+            if board.archived()? {
                 return Err(TodoError::BoardArchived.into());
             }
             Ok(())
         })?
-        .edit(|mut b| -> ProgramResult {
-            let count = b.tasks().len()?;
+        .edit(|mut board| -> ProgramResult {
+            let count = board.tasks().len()?;
             for idx in (0..count).rev() {
                 let keep = {
-                    let tasks = b.tasks();
+                    let tasks = board.tasks();
                     let tasks = tasks.as_ref()?;
                     let Some(task) = tasks.get(idx)? else {
                         continue;
@@ -321,7 +339,7 @@ fn ix_prune_completed(
                     logic::keep_on_prune(task.status()?)
                 };
                 if !keep {
-                    b.tasks().remove(idx)?;
+                    board.tasks().remove(idx)?;
                 }
             }
             Ok(())
@@ -333,16 +351,16 @@ fn ix_prune_completed(
 }
 
 #[inline(never)]
-fn ix_set_archived(
+fn set_archived(
     program_id: &Address,
     accounts: &mut [AccountView],
-    mut cur: IxCursor<'_>,
+    mut cursor: IxCursor<'_>,
 ) -> ProgramResult {
     let [board, owner] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
-    let archived = cur.take_bool()?;
-    cur.finish()?;
+    let archived = cursor.take_bool()?;
+    cursor.finish()?;
 
     let owner_addr = *require_signer(owner)?;
     let board_addr = *board.address();
@@ -350,40 +368,52 @@ fn ix_set_archived(
 
     // Edits only a fixed field: no resize or System CPI.
     pinocchio::account::<Board>(board, program_id)
-        .authorize(|b| {
-            verify_board_access(b.owner(), b.bump(), &owner_addr, &board_addr, program_id)
+        .authorize(|board| {
+            verify_board_access(
+                board.owner(),
+                board.bump(),
+                &owner_addr,
+                &board_addr,
+                program_id,
+            )
         })?
-        .edit(|mut b| -> ProgramResult {
-            b.set_archived(archived);
+        .edit(|mut board| -> ProgramResult {
+            board.set_archived(archived);
             Ok(())
         })
 }
 
 #[inline(never)]
-fn ix_close_board(
+fn close_board(
     program_id: &Address,
     accounts: &mut [AccountView],
-    cur: IxCursor<'_>,
+    cursor: IxCursor<'_>,
 ) -> ProgramResult {
     let [board, owner, destination] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
-    cur.finish()?;
+    cursor.finish()?;
 
     let owner_addr = *require_signer(owner)?;
     let board_addr = *board.address();
-    let dest_addr = *destination.address();
+    let destination_address = *destination.address();
     require_distinct(board, owner)?;
     require_distinct(board, destination)?;
 
     // Check both the signer and the rent refund destination before closing.
     // Returning Err leaves the account data, owner, and lamports untouched.
     pinocchio::account::<Board>(board, program_id)
-        .authorize(|b| -> ProgramResult {
-            verify_board_access(b.owner(), b.bump(), &owner_addr, &board_addr, program_id)?;
+        .authorize(|board| -> ProgramResult {
+            verify_board_access(
+                board.owner(),
+                board.bump(),
+                &owner_addr,
+                &board_addr,
+                program_id,
+            )?;
             // Rent must go back to the board owner so an attacker cannot redirect it.
-            require_authority(b.owner(), &dest_addr)?;
-            if !b.tasks()?.is_empty()? && !b.archived()? {
+            require_authority(board.owner(), &destination_address)?;
+            if !board.tasks()?.is_empty()? && !board.archived()? {
                 return Err(blubber::Error::from(ErrorKind::Unauthorized).into());
             }
             Ok(())

@@ -823,7 +823,7 @@ describe('04-clob live LiteSVM E2E', () => {
       undefined,
     );
 
-    // 10. ReclaimRent: rejects below 4,096 B hysteresis threshold, then succeeds once spare >= 4,096 B.
+    // 10. ReclaimRent: rejects below 4 KiB minimum spare threshold (4,096 B), then succeeds once spare >= 4,096 B.
     await assert.rejects(
       send(
         authority,
@@ -1838,7 +1838,7 @@ describe('04-clob live LiteSVM E2E', () => {
     );
   });
 
-  it('reclaims rent on AsksBook and Seats once spare bytes reach the hysteresis threshold', { skip: skipReason }, async () => {
+  it('reclaims rent on AsksBook and Seats once spare bytes reach the 4 KiB minimum spare threshold', { skip: skipReason }, async () => {
     const f = await createClobFixture();
 
     // 1. ReclaimRent on AsksBook: rejects below threshold, then shrinks after 64 temporary asks.

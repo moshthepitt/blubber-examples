@@ -43,7 +43,7 @@ pub const INITIAL_SPARE_BYTES: u32 = 256;
 
 blubber::entrypoint!(process_instruction, 10);
 
-/// Program custom error codes (disjoint from Blubber's `0xB101..=0xB127`).
+/// Program custom error codes (disjoint from Blubber's `0xB101..=0xB126`).
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum VaultError {

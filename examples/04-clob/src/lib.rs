@@ -74,7 +74,7 @@ pub fn market_params_seed(
 
 blubber::entrypoint!(process_instruction, 16);
 
-/// Program custom error codes (disjoint from Blubber's `0xB101..=0xB127`).
+/// Program custom error codes (disjoint from Blubber's `0xB101..=0xB126`).
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ClobError {
@@ -551,7 +551,7 @@ fn validate_deposit_or_withdraw_legs(
 /// - `5`: `CancelOrder`
 /// - `6`: `BatchUpdate` (atomic PostOnly market-maker requote)
 /// - `7`: `Swap` (crankless wallet-to-wallet IOC swap)
-/// - `8`: `ReclaimRent` (rent-hysteresis trim)
+/// - `8`: `ReclaimRent` (trim once spare reaches 4 KiB minimum spare threshold)
 /// - `9`: `CloseSeat`
 /// - `10`: `WithdrawFees`
 /// - `11`: `SetPaused`
@@ -1097,7 +1097,7 @@ fn match_opposite_book(
         still_crossing: false,
     };
 
-    // Read-only BBO peek avoids opening a write lease on non-crossing orders.
+    // Read-only BBO peek avoids opening a mutable edit on non-crossing orders.
     let crosses =
         match read_opposite_best_price(opposite_book, market_addr, program_id, opposite_side)? {
             Some(best_opp) => logic::prices_cross(taker_side, spec.limit_price_ticks, best_opp),

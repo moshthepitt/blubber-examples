@@ -569,7 +569,7 @@ export function swapInstruction(params: {
   };
 }
 
-/** Opcode 8: `ReclaimRent` (rent-hysteresis `pinocchio::trim` on `BidsBook`, `AsksBook`, or `Seats`). */
+/** Opcode 8: `ReclaimRent` (`pinocchio::trim` on `BidsBook`, `AsksBook`, or `Seats` once spare reaches the 4 KiB minimum spare threshold). */
 export function reclaimRentInstruction(params: {
   programAddress: Address;
   market: Address;

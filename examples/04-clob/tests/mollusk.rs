@@ -1391,7 +1391,7 @@ fn full_13_instruction_clob_sbf_lifecycle() {
     assert_eq!(token_balance(&swapper_base), swapper_base_before - 5_000);
     assert_eq!(token_balance(&swapper_quote), swapper_quote_before + 494);
 
-    // 12. ReclaimRent (strict hysteresis with lamport refund verification).
+    // 12. ReclaimRent (strict 4 KiB minimum spare threshold with lamport refund verification).
     // Grow bids book by > RECLAIM_SPARE_THRESHOLD (4,096B) via 5 batches of 16 orders (= 80 orders = 5,120B),
     // then cancel all 80 orders so spare > 4,096B.
     for batch in 0..5u64 {
@@ -1438,7 +1438,7 @@ fn full_13_instruction_clob_sbf_lifecycle() {
     assert!(reclaimed_bids > 0);
     assert_eq!(recipient_acct.lamports, 1_000_000 + reclaimed_bids);
 
-    // AsksBook has spare == BOOK_SPARE_BYTES (2,048 < 4,096), so hysteresis strictly rejects it.
+    // AsksBook has spare == BOOK_SPARE_BYTES (2,048 < 4,096), so the 4 KiB minimum spare threshold strictly rejects it.
     assert_rejected_atomically(
         &m.mollusk,
         &ix_reclaim_rent(m.market, m.asks, AUTHORITY, RECIPIENT, 1),
@@ -2691,7 +2691,7 @@ fn adversarial_exploit_suite_rejects_every_attack_atomically() {
     assert_ne!(default_pda, higher_fee_pda);
 
     // -------------------------------------------------------------------------
-    // 10. ReclaimRent below threshold rejection (strict hysteresis).
+    // 10. ReclaimRent below threshold rejection (strict 4 KiB minimum spare threshold).
     // -------------------------------------------------------------------------
     assert_rejected_atomically(
         &m.mollusk,

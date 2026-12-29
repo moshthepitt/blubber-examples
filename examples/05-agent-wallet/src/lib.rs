@@ -53,7 +53,7 @@ pub const INITIAL_SPARE_BYTES: u32 = 512;
 
 blubber::entrypoint!(process_instruction, 6);
 
-/// Program custom error codes (disjoint from Blubber's `0xB101..=0xB127` and examples 01..04).
+/// Program custom error codes (disjoint from Blubber's `0xB101..=0xB126` and examples 01..04).
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AgentError {
