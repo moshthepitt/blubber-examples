@@ -1,63 +1,34 @@
 # 03-launchpad
 
-Bonding-curve token launchpad built with Pinocchio (`0.12`) and Blubber (`0.6.0`) on `@solana/kit`.
-
-The program enforces `#![forbid(unsafe_code)]`, runs with no heap allocator (`blubber::entrypoint!`), stays well within the `3,840 B` SBF stack-frame gate on both `v0` and `v3`, and pairs a multi-account TypeScript `AccountsRegistry` with a standalone Rust indexer (`indexer/src/lib.rs`).
-
-## When to pick this
-
-Use `03-launchpad` when you need:
-
-- Fixed-prefix RPC byte-range streaming (`dataSlice(0, 126)` via `Curve.decodeFixedPrefix` in TypeScript and `decode_curve_fixed_prefix` in the Rust indexer) so price feeds skip variable metadata, tags, fee splits and allowlists
-- In-place fixed map mutations during swaps (`FlatMapMut::at_mut`) with zero resize and zero heap allocation
-- Variable-width enums (`GraduationTarget`: `Pending`, `Raydium`, `CustomDex`) that grow only when graduated
-- Separating user SOL reserves into a dedicated System-owned PDA (`sol_vault`) so account growth never absorbs buyer SOL
-- Multi-account `AccountsRegistry` scanning in TypeScript and Carbon / Yellowstone Vixen indexing in Rust
+Bonding-curve indexers and price feeds shouldn't have to download token URIs, tags, fee splits, and presale maps on every swap just to read two reserve numbers. This launchpad packs every reserve counter and status flag into a 126-byte fixed prefix (fixed fields up front) so clients stream prices with RPC `dataSlice(0, 126)`. Buyer SOL stays isolated in a dedicated vault PDA (program-owned address) so metadata edits never touch reserves, graduation refunds presale map rent automatically, and `indexer/` ships a standalone Rust decoder for Carbon and Yellowstone Vixen.
 
 ## Account layout
 
-One singleton `GlobalConfig` PDA stores protocol defaults, while every launched token gets a `Curve` PDA and a separate System-owned `sol_vault` PDA holding buyer SOL reserves.
+One singleton `GlobalConfig` PDA stores protocol defaults, while each launched token gets a `Curve` PDA and a separate System-owned `sol_vault` PDA holding buyer SOL:
 
 ```text
 +-------------------------------------------------------------------+
-| GlobalConfig PDA                                                  |
-| seeds: ["global"]                                                 |
-| discriminator: a2dabbb77deec6a4   MIN_ACCOUNT_LEN: 108 B          |
-| fixed prefix (108 B): 16 B header + admin, fee_vault, bump,       |
-|   default_fee_bps, paused, initial_virtual_sol,                   |
-|   initial_virtual_tokens, graduation_sol_threshold                |
-| trailing variable field: protocol_name: Str (max 64 B)            |
+| GlobalConfig PDA   seeds: ["global"]   min size: 108 B            |
+|   fixed prefix (108 B): header + admin, fee_vault, bump,          |
+|     default_fee_bps, paused, initial virtual reserves & threshold |
+|   variable tail: protocol_name: Str (<= 64 B)                     |
 +-------------------------------------------------------------------+
 
 +-------------------------------------------------------------------+
-| Curve PDA                                                         |
-| seeds: ["curve", mint]                                            |
-| discriminator: c86bc50894959e68   MIN_ACCOUNT_LEN: 163 B          |
+| Curve PDA   seeds: ["curve", mint]   min size: 163 B              |
 +-------------------------------------------------------------------+
-| Fixed prefix (126 B) -- streamable via RPC dataSlice(0, 126)      |
-|   16 B  Blubber header (disc, used_len, version, flags, edit_gen) |
-|   32 B  mint: Address                                             |
-|   32 B  creator: Address                                          |
-|    1 B  bump: u8                                                  |
-|    1 B  sol_vault_bump: u8                                        |
-|    1 B  complete: bool             (filterable via RPC `where:`)  |
-|    8 B  virtual_sol_reserves: u64                                 |
-|    8 B  virtual_token_reserves: u64                               |
-|    8 B  real_sol_reserves: u64                                    |
-|    8 B  real_token_reserves: u64                                  |
-|    2 B  total_fee_bps: u16                                        |
-|    9 B  graduation_ts: FixedOption<i64>                           |
+| Fixed prefix (126 B) — streamable via RPC dataSlice(0, 126)       |
+|   16 B  Blubber header                                            |
+|   64 B  mint: Address, creator: Address                           |
+|    3 B  bump, sol_vault_bump, complete (RPC `where:` filterable)  |
+|   32 B  virtual/real SOL & token reserves (4 x u64)               |
+|   11 B  total_fee_bps: u16, graduation_ts: FixedOption<i64>       |
 +-------------------------------------------------------------------+
-| Variable tail (skipped by fixed-prefix `dataSlice` decoders)        |
-|   name: Str (<= 64 B), symbol: Str (<= 16 B), uri: Str (<= 200 B) |
-|   tags: ChunkedList<Str, 32>       (<= 32 B per tag)              |
-|   fee_splits: FlatList<FeeShare>   (34 B each; <= 4 on launch)    |
-|   presale_allowlist: FlatMap<Address, u64>  (40 B each; cleared   |
-|                                              on graduation)       |
-|   graduation_target: GraduationTarget (#[blubber::record] enum)   |
-|     Pending = 0                                                   |
-|     Raydium { pool: Address } = 1                                 |
-|     CustomDex { label: Str (<= 48 B), pool: Address } = 2         |
+| Variable tail (skipped by fixed-prefix `dataSlice` decoders)      |
+|   name (<= 64 B), symbol (<= 16 B), uri (<= 200 B)                |
+|   tags: ChunkedList<Str, 32>      fee_splits: FlatList<FeeShare>  |
+|   presale_allowlist: FlatMap<Address, u64> (cleared on graduate)  |
+|   graduation_target: Pending | Raydium { pool } | CustomDex {..}  |
 +---------------------------+---------------------------------------+
                             |
                             v
@@ -69,64 +40,35 @@ One singleton `GlobalConfig` PDA stores protocol defaults, while every launched 
                 +----------------------------------+
 ```
 
-Placing all reserve counters and `complete` ahead of the first variable field lets indexers and UIs fetch `126 B` per curve instead of downloading URIs, tags and presale maps. Keeping buyer SOL in `sol_vault` instead of `Curve` stops post-buy account growth (`UpdateMetadata`, `Graduate`) from silently consuming buyer reserves as rent.
+## Why it's built this way
 
-## Tasks and traps
-
-| Task | Trap to avoid | Correct behaviour |
-| --- | --- | --- |
-| Launch a curve for a mint | Letting any caller squat another mint's `["curve", mint]` PDA | `LaunchCurve` requires `mint` to sign (`require_signer(mint)`). |
-| Execute a small first buy (`< 890,880` lamports) | Leaving `sol_vault` at `0` lamports and failing runtime rent exemption on the first buy | `LaunchCurve` prefunds `sol_vault` up to `Rent::minimum_balance(0)` so tiny first buys succeed. |
-| Gate early buys with a presale allowlist | Trying to clear public-sale gating with a separate boolean | When `presale_allowlist` is non-empty, `Buy` decrements the buyer's remaining SOL cap in place via `at_mut(&buyer)` and rejects unlisted or over-cap buyers with `PresaleCapExceeded` (`0x3008`). Calling `SetPresaleCap` with `max_sol = 0` removes a buyer and trims rent; once empty, trading is open to anyone. |
-| Quote constant-product buys without draining `k` | Truncating protocol fees down or rounding tokens out up | `logic::quote_buy` uses checked `u128` arithmetic, rounds `fee_lamports` up (`ceil`) and `tokens_out` down (`floor`) so `virtual_sol * virtual_tokens` never decreases (`proptest`-checked in `tests/contract.rs`). |
-| Update metadata or re-graduate after `Graduate` | Mutating `uri`, `tags` or `graduation_target` after the curve graduates | Both `UpdateMetadata` and `Graduate` reject graduated curves with `LaunchpadError::AlreadyGraduated` (`0x3009`). |
-| Reclaim presale allowlist rent on graduation | Trapping freed rent when `creator` is a 0-lamport signer | `Graduate` clears `presale_allowlist` and refunds freed rent to `creator` via `RefundPolicy::IfRentExempt`, falling back to `payer` when `creator` is below the rent-exempt floor. |
-| Decode raw bytes in an off-chain indexer | Calling `decode_launchpad_account` or `decode_curve_fixed_prefix` without authenticating account metadata | Use `decode_launchpad_account_checked` and `decode_curve_fixed_prefix_checked` so wrong `owner`, `executable == true`, and `used_len > full_account_len` are rejected before trusting decoded data. |
+- **126-byte RPC price feeds:** Putting all four reserve counters and `complete` ahead of the first variable field lets UIs and indexers stream `dataSlice(0, 126)` per curve instead of pulling URIs, tags, and presale maps.
+- **Buyer SOL isolated from account rent:** Holding buyer SOL in `sol_vault` instead of `Curve` ensures later metadata or graduation resizes charge `payer` and never silently consume buyer reserves. `LaunchCurve` prefunds `sol_vault` to Solana's 0-byte rent floor so tiny first buys (`< 890,880` lamports) don't fail rent exemption.
+- **Zero-resize presale enforcement & automatic rent refund:** When `presale_allowlist` is non-empty, `Buy` decrements the buyer's remaining cap in place via `at_mut(&buyer)` with zero resizes or heap allocations. Calling `SetPresaleCap` with `max_sol = 0` removes an entry and trims rent; `Graduate` clears the whole map and refunds freed rent to `creator` (falling back to `payer` if `creator` is below the rent-exempt floor).
+- **Mint-signed launches & conservative curve maths:** `LaunchCurve` requires `mint` to sign so nobody can squat another mint's curve PDA. `logic::quote_buy` uses checked `u128` maths, rounds protocol fees up and tokens out down so constant-product `k` never drops (`proptest`-checked in `tests/contract.rs`).
+- **Variable-width graduation enum:** `GraduationTarget` stays 1 byte (`Pending`) while trading and only grows to `Raydium` or `CustomDex { label, pool }` on `Graduate`, after which both `UpdateMetadata` and re-graduation are locked out.
 
 ## Instructions
 
-| Opcode | Name | Signers | Key accounts | Behaviour |
-| --- | --- | --- | --- | --- |
-| `0` | `InitGlobal` | `admin`, `payer` | `global`, `admin`, `payer`, System | Creates singleton `GlobalConfig` PDA; caps `default_fee_bps <= 2,000` (`20%`) and requires non-zero initial reserves and graduation threshold. |
-| `1` | `LaunchCurve` | `mint`, `creator`, `payer` | `global`, `curve`, `sol_vault`, `mint`, `creator`, `payer`, System | Reads defaults from `GlobalConfig` (rejects if paused), validates `<= 4` `fee_splits` summing `<= 10,000 bps`, creates `Curve` PDA, and prefunds `sol_vault` to the 0-byte rent floor. |
-| `2` | `SetPresaleCap` | `creator`, `payer` | `curve`, `creator`, `payer`, System | Creator-only while `!complete`; `max_sol > 0` grows by `40 B` and upserts `(buyer, max_sol)`; `max_sol == 0` removes `buyer` with `Grow::None` and trims + refunds freed rent. |
-| `3` | `Buy` | `buyer` | `global`, `curve`, `sol_vault`, `buyer`, `fee_vault`, System | Edits `Curve` with `Grow::None`, enforces/decrements `presale_allowlist` in place, runs `logic::quote_buy` with `min_tokens_out` slippage guard, sets `complete = true` at threshold, and transfers `net_sol_in` to `sol_vault` and `fee_lamports` to `fee_vault`. |
-| `4` | `UpdateMetadata` | `creator`, `payer` | `curve`, `creator`, `payer`, System | Rejected if already graduated; replaces `uri` in place, optionally appends a tag to `tags`, and trims excess headroom back to `payer`. |
-| `5` | `Graduate` | `creator`, `payer` | `curve`, `creator`, `payer`, System | Requires `complete == true` and not yet graduated; records `graduation_ts` from `Clock`, clears `presale_allowlist`, sets `GraduationTarget` (`1` = `Raydium`, `2` = `CustomDex`), and trims + refunds freed rent. |
+| Instruction | What it does |
+| --- | --- |
+| `0` `InitGlobal` | Creates the singleton `GlobalConfig` PDA (caps `default_fee_bps <= 2,000` and requires non-zero defaults). |
+| `1` `LaunchCurve` | Requires `mint` and `creator` to sign, validates `<= 4` fee splits (`<= 10,000 bps`), creates `Curve`, and prefunds `sol_vault`. |
+| `2` `SetPresaleCap` | Creator-only while `!complete`; `max_sol > 0` upserts `(buyer, max_sol)`, `max_sol == 0` removes and refunds rent. |
+| `3` `Buy` | Edits reserves and optional presale cap in place (`Grow::None`), enforces `min_tokens_out`, flips `complete` at threshold, and transfers SOL to `sol_vault` and `fee_vault`. |
+| `4` `UpdateMetadata` | Rejected after graduation; replaces `uri` in place, optionally appends a tag, and trims excess rent back to `payer`. |
+| `5` `Graduate` | Requires `complete == true`; records `graduation_ts`, clears `presale_allowlist`, sets `GraduationTarget`, and refunds freed rent. |
 
-### Custom error codes (`LaunchpadError`)
+## Rust indexer & multi-account TypeScript client
 
-Disjoint from Blubber's `0xB100+` error codes:
-
-- `0x3001` `Paused`, `0x3002` `CurveComplete`, `0x3003` `CurveNotReady`, `0x3004` `ZeroAmount`, `0x3005` `InvalidFeeBps`
-- `0x3006` `InsufficientLiquidity`, `0x3007` `SlippageExceeded`, `0x3008` `PresaleCapExceeded`, `0x3009` `AlreadyGraduated`
-
-## Rust indexer (`indexer/src/lib.rs`)
-
-`blubber-example-launchpad-indexer` shows the Carbon / Yellowstone Vixen indexing pattern using `blubber` with `features = ["alloc", "derive"]` (no `pinocchio` dependency):
-
-- **`decode_launchpad_account_checked(owner, expected_program_id, executable, data)`** - checks account owner and `!executable`, matches `GlobalConfig::DISCRIMINATOR` or `Curve::DISCRIMINATOR`, validates full bytes with `GlobalConfig::open_verified` / `Curve::open_verified`, and returns `Option<IndexedAccount>`.
-- **`decode_curve_fixed_prefix_checked(owner, expected_program_id, executable, full_account_len, data)`** - validates the 16-byte header (`used_len <= full_account_len`, version, flags) and decodes the `126 B` RPC `dataSlice` fixed prefix without touching the variable tail.
-- Raw `&[u8]` helpers (`decode_launchpad_account`, `decode_curve_fixed_prefix`) are also exported for pipelines that already authenticated account metadata upstream.
-
-## TypeScript SDK
-
-- `ts/schema.ts` - generated by `blubber-codegen` with `.assertContract` guards on `GlobalConfig` (`a2dabbb77deec6a4`, `108 B`) and `Curve` (`c86bc50894959e68`, `163 B`), `createGlobalConfigKit`, `createCurveKit`, and `createAccountsRegistryKit` (`AccountsRegistry = b.registry([GlobalConfig, Curve])`).
-- `ts/client.ts` - exports `findGlobalPda`, `findCurvePda`, `findSolVaultPda` and typed `@solana/kit` builders for all 6 instructions.
-- `ts/e2e.test.ts` - off-chain `AccountsRegistry` + variable enum test and live LiteSVM E2E exercising all 6 instructions, `sol_vault` rent isolation, presale add/reject/remove, `dataSlice` fixed-prefix streaming, both `Raydium` and `CustomDex` graduations, `curveKit.view`, and `registryKit.fetchProgram`.
+- **Rust indexer ([`indexer/src/lib.rs`](indexer/src/lib.rs))** — built for Carbon / Yellowstone Vixen with `blubber` (`alloc`, `derive`, no Pinocchio dep). Use `decode_launchpad_account_checked` and `decode_curve_fixed_prefix_checked` so wrong `owner`, `executable == true`, or truncated headers are rejected before trusting decoded data.
+- **TypeScript client (`ts/schema.ts`, `ts/client.ts`)** — pairs `Curve.decodeFixedPrefix` (for `dataSlice(0, 126)` streams) with `AccountsRegistry` (`createAccountsRegistryKit`) to scan and decode both `GlobalConfig` and `Curve` accounts in one program query.
 
 ## Run the checks
 
 ```bash
-# Schema contract check, host + proptest suite, and Rust indexer tests
-cargo run -p xtask -- codegen --check
 cargo test -p blubber-example-launchpad -p blubber-example-launchpad-indexer
-
-# SBF v3 build, 3,840-byte stack check, and Mollusk SBF + exploit suite
 bash scripts/sbf-stack-check.sh v3
 SBF_OUT_DIR="$PWD/target/sbf-out" cargo test -p blubber-example-launchpad --features sbf-tests
-
-# TypeScript typecheck and live LiteSVM E2E
-npm run typecheck --workspace=@blubber-examples/launchpad
 SBF_OUT_DIR="$PWD/target/sbf-out" REQUIRE_SBF=1 npm test --workspace=@blubber-examples/launchpad
 ```

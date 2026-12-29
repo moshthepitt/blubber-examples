@@ -4,46 +4,45 @@
 
 ## Repo map
 
-- `README.md` - example overview and commands to run every check.
-- `SECURITY.md` - split between Blubber's checks, `blubber::guard::*`, Mollusk exploit tests and Verus.
-- `crates/test-support/src/lib.rs` - host-only Mollusk test helpers.
-- `xtask/src/main.rs` - generates and checks `ts/schema.ts` across all six examples plus `examples/06-anchor-dropin/ts/codama-accounts.ts` via `cargo run -p xtask -- codegen [--check]`.
-- `scripts/sbf-stack-check.sh` - compiles all five programs for SBF (`v3` or `v0`) with `-Zemit-stack-sizes`, fails on any 4,096-byte LLVM stack diagnostic, and enforces a 3,840-byte max stack frame from `.stack_sizes`.
+- `README.md` — showcase overview and local verification commands.
+- `SECURITY.md` — Blubber vs handler security split, attack matrix and Verus scope.
+- `xtask/src/main.rs` — regenerates and checks all `ts/schema.ts` files plus `06-anchor-dropin/ts/codama-accounts.ts`.
+- `scripts/sbf-stack-check.sh` — builds SBF (`v0` / `v3`) and enforces `<= 3,840 B` max stack frame with zero LLVM 4 KiB warnings.
 
 ## Examples
 
-- `examples/01-todo-notes` - per-owner task board (`Board`, `Task`, `#[blubber::record(fixed, padded)]` `TaskStatus`, `FlatList<Task>`, `Str`, `Option<Str>`, `FixedOption<i64>`, `pinocchio::account().authorize().grow().edit()`, `RefundPolicy::IfRentExempt`, tombstone `close`, `where:` RPC filters).
-- `examples/02-allowlist-vault` - SPL Token quota vault (`VaultConfig`, `FlatMap<Address, QuotaEntry>`, `pinocchio::create` with spare reserve, `Payer::Pda`, `Grow::Spare`, `CreateIdempotent`, `cpi_locked` around SPL Token CPI, Verus-verified `src/logic.rs` with `8` verified items).
-- `examples/03-launchpad` - bonding-curve launchpad (`GlobalConfig` + `Curve`, `dataSlice` prefix streaming via `Curve.decodeFixedPrefix` / `decode_curve_fixed_prefix`, `ChunkedList<Str>`, `FlatList<FeeShare>`, `FlatMap<Address, u64>`, variable `GraduationTarget` enum, `AccountsRegistry` and Rust indexer in `examples/03-launchpad/indexer`).
-- `examples/04-clob` - central limit order book settling inline without a crank. Uses four static PDAs (`MarketHeader`, `BidsBook`, `AsksBook`, `Seats`), best-at-tail `FlatMap<u128, OrderSlot>`, `pop_last_n` sweeps, `remove_sorted`/`extend_sorted` requotes, `get_disjoint_mut` settlement, `Swap` with `cpi_locked`, threshold-gated `trim`, `kitAccount.view`, Verus-verified `src/logic.rs` (`63` verified), and a Rust indexer in `examples/04-clob/indexer`. Read `examples/04-clob/README.md` for traps, CU numbers and Phoenix/Manifest comparison.
-- `examples/05-agent-wallet` - single-PDA AI-agent smart account and guardian multisig with 3-level nesting (`AgentWallet -> FlatMap<Address, AgentSession> -> FlatMap<Address, SpendWindow> + FlatSet<Address> + Str`), guardian rotation epochs, `MAX_ESCALATIONS = 64`, `RejectEscalation`, in-place `SpendWindow` edits, `cpi_locked`, `RefundPolicy::IfRentExempt`, Borsh 32 KiB heap comparison, and Verus-verified `src/logic.rs` (`25` verified). Read `examples/05-agent-wallet/README.md` for details.
-- `examples/06-anchor-dropin` - plain Rust library for dropping Blubber straight into an existing Anchor `#[program]` via `account_info.try_borrow_mut_data()?` (`TreasuryLedger` with `FlatMap<Address, u64>` + `ChunkedList<Str>`, `BalanceLedger`, 3-key `get_disjoint_mut`, same-PDA Borsh `migrate_from_prefix` and zero-copy slab `write_migrated_slice` migrations with rent refund, generated `ts/schema.ts` and `ts/codama-accounts.ts`). Not a standalone SBF `.so` binary; runs in host tests, clippy, MSRV 1.89.0, `xtask codegen --check`, and TypeScript codec tests.
+- `examples/01-todo-notes`: per-owner task board — `FlatList<Task>`, `Str`, padded enum, authorise-before-grow, shrink refunds, safe close.
+- `examples/02-allowlist-vault`: SPL Token claim vault — `FlatMap` quotas, `Payer::Pda`, `CreateIdempotent`, `cpi_locked`, 8 Verus proofs.
+- `examples/03-launchpad`: bonding-curve launchpad — 126 B `dataSlice` prefix, `ChunkedList<Str>`, isolated `sol_vault` PDA, `AccountsRegistry`, Rust indexer.
+- `examples/04-clob`: crankless inline-settling order book — 4 PDAs, best-price-at-tail `FlatMap`, `pop_last_n`, batch requotes, `Swap`, 63 Verus proofs, indexer.
+- `examples/05-agent-wallet`: single-PDA AI-agent wallet & multisig — 3-level nesting, `FlatSet`, rolling windows, guardian epochs, 25 Verus proofs.
+- `examples/06-anchor-dropin`: Anchor `&mut [u8]` drop-in library — `get_disjoint_mut`, same-PDA Borsh & zero-copy migrations, `@solana/kit` + Codama.
 
 ## Rules for agents
 
-1. Import `AccountView`, `Address`, `ProgramError` and `ProgramResult` from `blubber::pinocchio_sdk`, and use `blubber::entrypoint!` plus `blubber::guard::*` directly. Never add a separate `pinocchio` dependency or a local guard crate.
+1. Import `AccountView`, `Address`, `ProgramError`, `ProgramResult` from `blubber::pinocchio_sdk`; use `blubber::entrypoint!` and `blubber::guard::*` directly (never add a separate `pinocchio` dep or local guard crate).
 2. Keep `#![forbid(unsafe_code)]` in every crate.
-3. Put all `#[blubber::account]`, `#[blubber::record]`, `#[blubber::record(fixed)]`, `#[blubber::record(fixed, padded)]` and `#[blubber::newtype]` types in `src/state.rs`. After editing `src/state.rs`, run `cargo run -p xtask -- codegen` and verify `cargo run -p xtask -- codegen --check` and `cargo test --workspace`.
-4. Always finish instruction payload parsing with `cursor.finish()?`, and propagate errors from fallible Blubber getters and iterators with `?`.
-5. Use `pinocchio::account::<A>(state, program_id).authorize(|r| ...).grow(...).edit(|mut m| ...)` so authorisation always runs before any resize or rent transfer.
-6. Wrap SPL Token CPIs in `cpi_locked` so reentrant calls into the same Blubber account fail closed.
-7. Call `.trim(RefundPolicy::IfRentExempt(recipient))` after shrinking edits whenever you want to return freed rent lamports safely even if the recipient holds 0 lamports.
-8. Mark non-trivial instruction handlers `#[inline(never)]` and run `scripts/sbf-stack-check.sh` on both `v0` and `v3` to enforce the 3,840-byte SBF stack-frame ceiling.
-9. After editing `examples/02-allowlist-vault/src/logic.rs`, `examples/04-clob/src/logic.rs` or `examples/05-agent-wallet/src/logic.rs`, re-run `verus --crate-type=lib --no-cheating` on the edited file.
+3. Put all `#[blubber::account]` / `#[blubber::record]` types in `src/state.rs`; after edits run `cargo run -p xtask -- codegen` and `codegen --check`.
+4. Always end payload parsing with `cursor.finish()?` and propagate fallible Blubber getters/iterators with `?`.
+5. Use `pinocchio::account::<A>(state, id).authorize(...).grow(...).edit(...)` so auth runs before any resize or rent transfer.
+6. Wrap SPL Token CPIs in `cpi_locked` and call `.trim(RefundPolicy::IfRentExempt(recipient))` after shrinking edits.
+7. Mark non-trivial handlers `#[inline(never)]` and verify `scripts/sbf-stack-check.sh` on both `v0` and `v3`.
+8. After editing `src/logic.rs` in `02`, `04` or `05`, re-run `verus --crate-type=lib --no-cheating` on that file.
 
 ## Verify commands
 
-A change is ready only when every command below exits 0 with zero clippy warnings, zero SBF stack-frame warnings (peak frame `<= 3,840 B` on both `v0` and `v3`), zero Verus errors, and all Mollusk + live LiteSVM tests passing (`REQUIRE_SBF=1` requires compiled `.so` binaries from `sbf-stack-check.sh v3`):
+Every command below must exit 0 with zero clippy/stack warnings, zero Verus errors, and all Mollusk + LiteSVM tests passing:
 
 ```bash
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --features sbf-tests -- -D warnings
 cargo run -p xtask -- codegen --check
+cargo test --workspace
 SBF_OUT_DIR="$PWD/target/sbf-out-v0" bash scripts/sbf-stack-check.sh v0
 bash scripts/sbf-stack-check.sh v3
 SBF_OUT_DIR="$PWD/target/sbf-out" cargo test --workspace --features sbf-tests
+npm ci --ignore-scripts
 REQUIRE_SBF=1 npm test
-# Verus proofs
 verus --crate-type=lib --no-cheating examples/02-allowlist-vault/src/logic.rs
 verus --crate-type=lib --no-cheating examples/04-clob/src/logic.rs
 verus --crate-type=lib --no-cheating examples/05-agent-wallet/src/logic.rs

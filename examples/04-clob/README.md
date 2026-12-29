@@ -1,166 +1,93 @@
 # 04-clob
 
-Central limit order book built with Pinocchio and Blubber (`0.6.0`) on `@solana/kit` - settling maker fills inline with no separate crank or event queue.
+Most on-chain Solana order books reach for custom `unsafe` red-black trees, an SBF heap allocator, or an off-chain crank to settle maker fills. This central limit order book runs across 4 static PDAs (program-owned addresses) with limit, post-only, IOC (immediate-or-cancel), FOK (fill-or-kill), 16-op batch requotes, and wallet-to-wallet swaps. It settles maker fills inline with zero `unsafe`, no heap allocator, lower mature-book rent than both Phoenix and Manifest, and 63 Verus proofs directly on the compiled matching logic.
 
-The program forbids `unsafe` (`#![forbid(unsafe_code)]`), runs without a heap allocator (`blubber::entrypoint!`), and verifies all `63` matching, fee, key-ordering and custody items directly in Rust with Verus (`--no-cheating`).
+## How it compares to Phoenix and Manifest
 
-## Four-PDA layout
-
-Every mutable collection sits as the sole variable-width field of its own static PDA. That layout keeps `pop_last_n`, single-open batch cancels and inserts (`remove_sorted` and `extend_sorted`), and in-place `FlatMapMut` edits (`at_mut` and `get_disjoint_mut`) fast with no heap allocation. Each book and seat PDA also starts with pre-reserved spare capacity (`BOOK_SPARE_BYTES = 2,048`, `SEAT_SPARE_BYTES = 1,024`) to cut down byte movement and resize churn.
-
-```text
-                 +-------------------------------------------------------------------+
-                 | MarketHeader PDA                                                  |
-                 | seeds: ["market", authority, base_mint, quote_mint, params_seed]  |
-                 | discriminator: ba8dcb4043158346   MIN_ACCOUNT_LEN: 254 B          |
-                 | fixed prefix (254 B): 16 B header + config, bumps, vaults,        |
-                 |   lot, tick, fee, next_seq, totals                                |
-                 | trailing variable field: label (Str)                              |
-                 +------+------------+------------+------------+---------------------+
-                        |            |            |            |
-          +-------------+            |            |            +-------------+
-          |                          |            |                          |
-          v                          v            v                          v
-+------------------+    +------------------+ +------------------+ +--------------------+
-| BidsBook PDA     |    | AsksBook PDA     | | Seats PDA        | | SPL Token Vaults   |
-| ["bids", market] |    | ["asks", market] | | ["seats",market] | | Canonical ATAs     |
-| FlatMap<u128,    |    | FlatMap<u128,    | | FlatMap<Address, | | owner = market PDA |
-|   OrderSlot>     |    |   OrderSlot>     | |   SeatBalance>   | | - base_vault       |
-| Best bid at tail |    | Best ask at tail | | Settled in place | | - quote_vault      |
-+------------------+    +------------------+ +------------------+ +--------------------+
-```
-
-### Price-time key encoding
-
-Blubber maps store entries in ascending key order, so placing the best price and earliest sequence at the tail turns top-of-book sweeps into `O(1)` tail pops (`pop_last_n`) and tail best-bid/best-ask (BBO) reads (`last_key_value()` in Rust):
-
-- **Bid key (`BidsBook`)** - `((price_ticks as u128) << 64) | ((u64::MAX - seq) as u128)`
-  - Higher `price_ticks` and smaller `seq` produce a larger `u128` key at the tail.
-- **Ask key (`AsksBook`)** - `(((u64::MAX - price_ticks) as u128) << 64) | ((u64::MAX - seq) as u128)`
-  - Lower `price_ticks` and smaller `seq` produce a larger `u128` key at the tail.
-
-`ts/client.ts` exports `encodeBidKey`, `decodeBidKey`, `encodeAskKey` and `decodeAskKey` matching `src/logic.rs` bit-for-bit.
-
-## Tasks and traps
-
-| Task | Trap to avoid | Correct behaviour |
-| --- | --- | --- |
-| Compute order key after `PlaceOrder` or `BatchUpdate` | Assuming `next_seq` starts at `0` or advances on immediate-or-cancel (IOC) or filled orders | `next_seq` is initialised to `1` in `CreateMarket` and only increments when a resting order is posted (`post_lots > 0`). |
-| Place a crossing `Limit` order across more than `max_fills` resting orders | Expecting the unfilled remainder to rest across unconsumed opposite orders | When a `Limit` order hits `max_fills` while resting opposite liquidity still crosses, the remainder is dropped instead of posted so the book can never become crossed. |
-| Post dust or extreme-notional orders | Submitting tiny bids consumed by fees or asks whose quote notional plus fee overflows `u64` | `plan_lock_order` rejects asks where `quote_atoms + taker_fee` overflows `u64` and rejects bids whose single-lot quote notional would be fully consumed by `taker_fee` (`q1 <= fee1`). |
-| Post many resting orders from one seat | Exceeding the per-seat open-order cap | Each seat is capped at `MAX_OPEN_ORDERS_PER_SEAT = 128` simultaneous resting orders; exceeding it fails with `MaxOpenOrdersExceeded` (`0x4013`). |
-| Cancel multiple orders in `BatchUpdate` | Passing `cancelKeys` unsorted or with duplicates | `cancelKeys` must be strictly ascending `u128` keys (at most `MAX_BATCH_OPS = 16`); unsorted keys fail with `InvalidBatch` (`0x4010`). |
-| Requote near the spread with `BatchUpdate` | Expecting `BatchUpdate` to cross and fill resting orders | `BatchUpdate` is `PostOnly` (maker-only); any posted price crossing the opposite BBO aborts with `PostOnlyWouldCross` (`0x400A`). A net-zero or net-shrinking batch (`post_len <= cancel_len`) uses `Grow::None` with zero requested growth. |
-| Execute a one-shot taker trade | Opening a `Seats` entry for an aggregator or retail wallet | Use `Swap` (opcode `7`): settles directly against the SPL vaults inside `cpi_locked` with no seat entry, enforces both `max_in_atoms` and `min_out_atoms > 0`, and aborts on self-trade. |
-| Pause the market in an emergency | Assuming `SetPaused(true)` freezes user withdrawals or batch cancels | Pausing blocks `OpenSeat`, `Deposit`, `PlaceOrder`, `Swap` and any `BatchUpdate` with `post_len > 0`. `CancelOrder`, cancel-only `BatchUpdate` (`post_len == 0`), `Withdraw` and `CloseSeat` stay open so trader funds are never trapped. Evicting another user's empty seat while paused permanently latches `closing = true` and blocks `SetPaused(false)`. |
-| Shrink sparse book or seat accounts | Calling `ReclaimRent` before spare capacity reaches 4,096 bytes | `ReclaimRent` requires `spare >= 4,096` bytes (no override flag) and returns `BelowReclaimThreshold` (`0x4011`) below threshold. Growth rent paid into the shared book and seat PDAs is pooled and reclaimed to `recipient` rather than refunded per user. |
-| Collect accrued taker fees | Passing a third-party quote token account to `WithdrawFees` | `fee_destination_ata` must be an SPL Token account for `quote_mint` owned by `market.authority` (any authority-owned account for `quote_mint` works, including non-ATA token accounts). |
-| Close a market | Calling `CloseMarket` while seats, orders, custody totals or fees remain | While paused, the authority can evict only empty seats (`base_free == 0 && base_locked == 0 && quote_free == 0 && quote_locked == 0 && open_orders == 0`), which permanently latches `closing = true` (active seats always stay withdrawable by their owners). Once all fees are withdrawn and all seats are closed, `CloseMarket` sweeps any unsolicited vault dust to `authority`'s SPL Token accounts (validating each destination only when its vault holds dust), closes both vaults, and closes all four Blubber PDAs. |
-| Read BBO or one order off-chain | Decoding the entire `BidsBook` or `AsksBook` to inspect one key | Use `bidsBookKit.view(raw)` / `asksBookKit.view(raw)` (`blubber-client/kit`) for RPC and SVM accounts to get `O(log N)` `MapView.get(orderKey)` lookups on raw wire bytes with fail-closed owner and executable checks. Direct `BidsBook.view(bytes)` skips account metadata checks, so callers must verify `owner` and `!executable` first. |
-| Poll market config and counters | Fetching trailing `label` bytes on every RPC poll | Use `marketHeaderKit.fetchFixedPrefix` or `marketHeaderKit.fetchProgramFixedPrefixes` to stream fixed-prefix fields via RPC `dataSlice`. |
-
-## Instructions
-
-| Opcode | Name | Signers | Key accounts | Behaviour |
-| --- | --- | --- | --- | --- |
-| `0` | `CreateMarket` | `authority`, `payer` | `market`, `bids`, `asks`, `seats`, mints, vault ATAs, System, Token, ATA | Initialises the four PDAs with spare capacity and creates canonical SPL vaults via `CreateIdempotent`. |
-| `1` | `OpenSeat` | `trader` | `market`, `seats`, `trader`, System | Inserts a zeroed `SeatBalance` for `trader` in `Seats` (`Grow::Spare`). |
-| `2` | `Deposit` | `trader` | `market`, `seats`, `trader`, trader token accounts, vault ATAs, Token | Transfers base or quote SPL tokens (or both) into vaults inside `cpi_locked` and credits free seat balances. |
-| `3` | `Withdraw` | `trader` | `market`, `seats`, `trader`, trader token accounts, vault ATAs, Token | Debits free seat balances and transfers base or quote SPL tokens (or both) from vaults inside `cpi_locked` (allowed while paused). |
-| `4` | `PlaceOrder` | `trader` | `market`, `bids`, `asks`, `seats`, `trader`, System | Matches up to 16 fills against the opposite book tail (`Limit`, `PostOnly`, `ImmediateOrCancel`, `FillOrKill`), settles seats in one pass with `get_disjoint_mut`, and posts any non-crossing remainder (the remainder never rests across unconsumed opposite liquidity). |
-| `5` | `CancelOrder` | `trader` | `market`, `book`, `seats`, `trader` | Verifies maker ownership (`orders.get` + `require_authority`), removes the resting order (`orders.remove`) and frees locked funds (allowed while paused). |
-| `6` | `BatchUpdate` | `trader` | `market`, `own_book`, `opposite_book`, `seats`, `trader`, System | Atomic `PostOnly` market-maker requote: single-pass `remove_sorted` (up to 16 cancels) and single-pass `extend_sorted` (up to 16 posts) in one book edit. Cancel-only batches (`post_len == 0`) are allowed while paused, and net-zero or net-shrinking batches (`post_len <= cancel_len`) use `Grow::None`. |
-| `7` | `Swap` | `taker` | `market`, `opposite_book`, `seats`, `taker`, taker token accounts, vault ATAs, Token | Inline wallet-to-wallet IOC swap inside `cpi_locked` with two-sided slippage guard (`max_in_atoms` and `min_out_atoms > 0`); requires no `Seats` entry for the taker. |
-| `8` | `ReclaimRent` | `authority` | `market`, `target`, `authority`, `recipient` | Calls `.trim(RefundPolicy::Always(recipient))` on `BidsBook`, `AsksBook` or `Seats` once spare bytes reach 4,096 B and refunds freed rent lamports to `recipient`. |
-| `9` | `CloseSeat` | `signer` (`seat_owner` or paused `authority`) | `market`, `seats`, `signer` | Removes a zero-balance, zero-open-order seat from `Seats` (self-close allowed any time; authority eviction of abandoned empty seats allowed while paused and permanently latches `closing = true`). |
-| `10` | `WithdrawFees` | `authority` | `market`, `authority`, `quote_vault`, `fee_destination_ata`, Token | Transfers accrued `collected_quote_fees` from `quote_vault` inside `cpi_locked` to any SPL Token account for `quote_mint` owned by `authority` (including non-ATA token accounts). |
-| `11` | `SetPaused` | `authority` | `market`, `authority` | Toggles `paused` in `MarketHeader` (unpausing is blocked once `closing` is latched). |
-| `12` | `CloseMarket` | `authority` | `market`, `bids`, `asks`, `seats`, `base_vault`, `quote_vault`, `authority_base_ata`, `authority_quote_ata`, `authority`, `recipient`, Token | Checks zero orders, seats, fees and custody totals, sweeps any unsolicited vault dust to `authority`'s token accounts, closes both SPL Token vaults and all four Blubber PDAs, and refunds rent to `recipient`. |
-
-### Custom error codes (`ClobError`)
-
-Disjoint from Blubber's `0xB100+` error codes:
-
-- `0x4001` `Paused`, `0x4002` `SameMint`, `0x4003` `InvalidFeeBps`, `0x4004` `ZeroAmount`, `0x4005` `ZeroPrice`, `0x4006` `InsufficientFunds`
-- `0x4007` `SeatAlreadyExists`, `0x4008` `SeatNotFound`, `0x4009` `OrderNotFound`, `0x400A` `PostOnlyWouldCross`, `0x400B` `FokUnfilled`, `0x400C` `SelfTradeAborted`
-- `0x400D` `SlippageExceeded`, `0x400E` `OpenOrdersRemaining`, `0x400F` `MarketNotEmpty`, `0x4010` `InvalidBatch`, `0x4011` `BelowReclaimThreshold`, `0x4012` `InvalidMint`, `0x4013` `MaxOpenOrdersExceeded`
-
-## What Verus checks
-
-`examples/04-clob/src/logic.rs` is compiled directly into the SBF `.so` binary and verified directly with Verus (`--no-cheating`, `63` verified items, no separate proof model, no `assume` or `admit`):
-
-- **Price-time key ordering (`encode_bid_key`, `decode_bid_key`, `encode_ask_key`, `decode_ask_key`, `bid_key_price_time_order`, `ask_key_price_time_order`)** - exact round-trip bit layout and strict tail priority for higher bid prices, lower ask prices and earlier sequence numbers.
-- **Exact lot and fee arithmetic (`base_atoms`, `quote_atoms`, `quote_atoms_additive`, `compute_taker_fee`)** - zero rounding drift across partial fills (`quote_atoms(a + b) == quote_atoms(a) + quote_atoms(b)`), ceiling taker fee bounded by `0 <= fee <= quote` and checked `u64` overflow handling.
-- **Custody conservation (`plan_deposit`, `plan_withdraw`, `plan_lock_order`, `plan_unlock_cancel`, `plan_fill_distinct`, `plan_fill_self_trade`, `plan_wallet_swap_fill`)** - exact conservation of base and quote atoms across maker and taker seats, market custody totals and accrued fees, plus `open_orders` count preservation, `MAX_OPEN_ORDERS_PER_SEAT = 128` enforcement, ask `quote_atoms + taker_fee` overflow rejection and dust-bid fee rejection.
-- **Lifecycle and rent guards (`check_seat_closeable`, `should_reclaim_rent`, `verify_full_clob_lifecycle_conservation`)** - seats close if and only if all balances and open orders are zero, rent reclamation enforces the 4,096-byte spare threshold, and an end-to-end deposit -> lock -> partial fill -> cancel sequence conserves both vaults identically.
-
-Runtime wiring outside Verus (entrypoints, PDA derivations, SPL Token CPIs, rent top-ups and SBF stack bounds) is checked by `scripts/sbf-stack-check.sh`, Mollusk tests and the LiteSVM TypeScript suite.
-
-## TypeScript SDK and raw-wire views
-
-- `ts/schema.ts` - generated by `blubber-codegen` with `.assertContract(...)` guards on `MarketHeader` (`ba8dcb4043158346`, `254 B`), `BidsBook` (`80e7c8339c953faa`, `53 B`), `AsksBook` (`17a93d3c5e1f3345`, `53 B`) and `Seats` (`39b06c5001c8937c`, `53 B`), plus `createMarketHeaderKit`, `createBidsBookKit`, `createAsksBookKit`, `createSeatsKit` and `createAccountsRegistryKit`.
-- `ts/client.ts` - `@solana/kit` PDA helpers (`findMarketPda`, `findBidsPda`, `findAsksPda`, `findSeatsPda`, `findAta`), bit-exact key encoders (`encodeBidKey`, `decodeBidKey`, `encodeAskKey`, `decodeAskKey`) and typed builders for all 13 instructions.
-- `ts/e2e.test.ts` - off-chain codec and key tests plus live LiteSVM lifecycle tests exercising all 13 instructions, `kitAccount.view` raw-wire `MapView.get(orderKey)` lookups, and `marketHeaderKit.fetchFixedPrefix` / `fetchProgramFixedPrefixes`.
-
-## SBF v3 compute unit benchmarks
-
-Run `SBF_OUT_DIR="$PWD/target/sbf-out" cargo test -p blubber-example-clob --features sbf-tests sbf_v3_clob_cu_benchmarks -- --nocapture` after `bash scripts/sbf-stack-check.sh v3` to reproduce live CU readings across `N = 500`, `2,048` and `10,000` resting orders per side.
-
-## How 04-clob compares to Phoenix and Manifest
-
-`04-clob` is a reference example built on a general-purpose storage crate. [Phoenix](https://github.com/Ellipsis-Labs/phoenix-v1) (commit `6ae54af`, pinning `lib-sokoban` `0.3.0`; [`sokoban`](https://github.com/Ellipsis-Labs/sokoban) inspected at `f8ecce2`, `0.3.3`) and [Manifest](https://github.com/CKS-Systems/manifest) (commit `5f4272e`) are audited mainnet venues with custom red-black trees.
-
-Rent figures in the table use Solana's standard formula `((bytes + 128) * 6,960) / 1e9` SOL per account and include two 165-byte SPL Token vaults.
+`04-clob` is a reference example built on a general-purpose storage library; [Phoenix](https://github.com/Ellipsis-Labs/phoenix-v1) (`6ae54af`) and [Manifest](https://github.com/CKS-Systems/manifest) (`5f4272e`) are audited mainnet venues with custom red-black trees. Rent uses Solana's standard formula `((bytes + 128) * 6,960) / 1e9` SOL including two 165-byte SPL Token vaults:
 
 | Dimension | `04-clob` (Blubber `0.6.0`) | Phoenix v1 (`sokoban`) | Manifest (`hypertree`) |
 | --- | --- | --- | --- |
-| Core data structure | Three flat sorted `blubber::FlatMap` arrays across separate PDAs (`BidsBook`, `AsksBook`, `Seats`), best price at tail | Three fixed-capacity array-backed red-black trees inside one market account | Three interleaved red-black trees and a free list sharing 80-byte blocks inside one dynamic market account |
-| Bytes per resting order | 64 B (16 B key + 48 B `OrderSlot`) | 64 B (16 B tree registers + 16 B key + 32 B order) | 80 B (16 B `RBNode` + 64 B `RestingOrder`) |
-| Bytes per seat | 72 B (32 B `Address` + 40 B `SeatBalance`) | 144 B inline + 128 B external `Seat` PDA | 80 B (16 B `RBNode` + 64 B `ClaimedSeat`) |
-| Market creation rent | 0.046 SOL (8 B label, default spare capacity, 4 PDAs + 2 vaults) | 0.596 to 12.000 SOL across 12 fixed `(bids, asks, seats)` sizes | 0.0073 SOL (336 B market + 2 vaults) |
-| Rent at N = 2,048 orders per side, 128 seats | 1.899 SOL exact (1.935 SOL with spare) | 1.965 SOL market + vaults (2.193 SOL with 128 `Seat` PDAs) | 2.360 SOL (with 2 spare blocks) |
-| Rent at N = 10,000 orders per side, 1,000 seats | 9.420 SOL exact (9.456 SOL with spare) | Unsupported (hardcoded max is 4,096 per side) | 11.701 SOL (with 2 spare blocks) |
-| Shrinking live accounts | `ReclaimRent` (`trim`) trims freed tail spare in constant time once spare reaches 4,096 B (doesn't evict abandoned empty seats while live) | Never shrinks while live (`realloc(0)` only after permanently closing the market) | Collector-only `Defrag` evicts empty seats, compacts and rebuilds trees (~750,000 to ~1,330,000 CU on large markets of 2,202 to 6,402 blocks; capped at 65,536 blocks and ~2,000 surviving seats) |
-| Byte-format ceiling (10 MiB per account) | 163,839 orders per side + 145,634 seats across 3 PDAs | 4,096 bids + 4,096 asks + 8,321 seats (hardcoded) | 131,068 shared nodes across bids, asks and seats |
-| Accounts for `Swap` and batch update | 9 for `Swap`, 6 for single-side `BatchUpdate` (cancel + post) | 9 for `Swap` (5 with free funds), 10 for two-side `PlaceMultiplePostOnlyOrders` (5 with free funds; cancels are separate) | 8 for `Swap`, 3 for two-side non-global `BatchUpdate` (cancel + post) |
-| `unsafe` syntax tokens | 0 in `04-clob` and Blubber crates (`#![forbid(unsafe_code)]`; Pinocchio runtime excluded) | 1 in `phoenix-v1` + 29 in `sokoban` (8 in `RedBlackTree` and `NodeAllocator`) | 12 in on-chain `manifest` core (+ 6 in off-chain `jupiter_account.rs`; excludes tests and Certora mocks) + 6 non-test (7 total) in `hypertree` |
-| SBF heap allocator | None (`blubber::entrypoint!`) | Uses SBF heap | Uses SBF heap |
-| Formal verification | Verus (`--no-cheating`) directly on `src/logic.rs` (`63` verified; handlers, PDA checks and SPL CPIs sit outside Verus), plus Blubber core's Verus and Kani suites | None (external audits and fuzzing) | Certora Solana Prover gates core matching, balance, reverse-order, global-order and seat-integrity rules in CI (`docs/market-defrag.md` notes `hypertree`, processor and most defrag rules are blocked on SBPF v3) |
+| Core data structure | Three flat sorted `FlatMap` arrays across separate PDAs, best price at tail | Three fixed-size array red-black trees in one account | Three interleaved red-black trees + free list in one dynamic account |
+| Bytes per order / seat | **64 B** order · **72 B** seat | 64 B order · 144 B + 128 B PDA seat | 80 B order · 80 B seat |
+| Market creation rent | 0.046 SOL (4 PDAs + 2 vaults) | 0.596–12.000 SOL (12 fixed sizes) | **0.0073 SOL** (1 market + 2 vaults) |
+| Rent at 2,048 orders/side, 128 seats | **1.899 SOL** exact (1.935 w/ spare) | 1.965 SOL (2.193 w/ `Seat` PDAs) | 2.360 SOL (w/ 2 spare blocks) |
+| Rent at 10,000 orders/side, 1,000 seats | **9.420 SOL** exact (9.456 w/ spare) | Unsupported (max 4,096/side) | 11.701 SOL (w/ 2 spare blocks) |
+| Live rent shrink | `ReclaimRent` trims idle tail in `O(1)` at 4 KiB spare [1] | Never shrinks while live | Collector `Defrag` rebuilds trees (`~750k–1.33M` CU) [2] |
+| 10 MiB format ceiling | **163,839**/side + **145,634** seats | 4,096/side + 8,321 seats | 131,068 shared nodes |
+| Accounts (`Swap` / `BatchUpdate`) | 9 / 6 (single-side) | 9 (5 w/ free funds) / 10 (two-side) | **8** / **3** (two-side non-global) |
+| `unsafe` source tokens | **0** (`#![forbid(unsafe_code)]`) [3] | 1 in `phoenix-v1` + 29 in `sokoban` | 12 in `manifest` + 6 in `hypertree` [3] |
+| SBF heap / formal proofs | **No heap** · **63 Verus** (`logic.rs`) [4] | SBF heap · Audits + fuzzing | SBF heap · Certora CI rules [4] |
 
-### Where 04-clob's layout wins
+- **Where `04-clob` wins:** At `64 B/order` and `72 B/seat` with zero tree pointers, it uses less rent than both venues once a book fills up, splits books and seats across separate 10 MiB PDAs, and reclaims idle tail rent without rebuilding trees. (In Manifest's mainnet census of 3,717 markets, free-list fragmentation alone held 15,809 blocks / `22.0%` of allocated nodes / `6.42 SOL`.) Putting best prices at the tail also makes a 10-fill sweep one flat `pop_last_n(10)` call regardless of depth.
+- **Where Phoenix and Manifest win:** Manifest opens a market for `0.0073 SOL` and updates both sides in 3 accounts; red-black trees beat packed sorted arrays on random mid-book inserts and deep single cancels; both venues can evict abandoned empty seats while live; and both ship full mainnet features (event logs, order expiry, Token-2022, global liquidity, tickless pricing) omitted here to keep the example small and verifiable.
 
-At 64 bytes per order and 72 bytes per seat with zero tree pointers, `04-clob` uses less rent than both Phoenix and Manifest once a book fills up (`1.899` to `1.935` SOL at 2,048 orders per side and 128 seats; `9.420` to `9.456` SOL at 10,000 orders per side and 1,000 seats).
+*[1] `ReclaimRent` reclaims free-tail fragmentation while live; abandoned empty seats are only evicted during permanent wind-down. [2] Manifest `Defrag` handles up to 65,536 blocks and ~2,000 surviving seats. [3] Source tokens in program + data-structure crates (excluding Pinocchio runtime, tests, Certora mocks, and off-chain `jupiter_account.rs`). [4] `04-clob` handlers/PDAs/CPIs sit outside Verus; Manifest notes `hypertree`, processor, and most defrag Certora rules are blocked on SBF v3.*
 
-Splitting `BidsBook`, `AsksBook` and `Seats` into separate 10 MiB PDAs also pushes the byte-format ceiling to 163,839 orders per side and 145,634 seats - compared with 131,068 shared nodes in Manifest and 4,096 per side in Phoenix.
+## Four-PDA layout & best-at-tail keys
 
-Because entries stay packed with no internal node indices to rewrite, `ReclaimRent` trims idle tail capacity cheaply. In Manifest's mainnet rent census across 3,717 markets (priced at 5,080 lamports per byte), free-list fragmentation alone accounted for 15,809 free blocks (22.0% of allocated nodes, 6.42 SOL), alongside 28,422 abandoned empty seats (11.55 SOL) and 10.82 SOL in pre-existing excess lamports. `ReclaimRent` removes free-list fragmentation on live markets cheaply, while empty-seat eviction in `04-clob` only runs during permanent market wind-down.
+Every mutable map is the sole variable field of its own PDA (`BOOK_SPARE_BYTES = 2,048`, `SEAT_SPARE_BYTES = 1,024` at creation to cut resize churn):
 
-On the execution path, putting the best bid and best ask at the tail turns a 10-fill BBO sweep into a single `pop_last_n(10)` call that stays flat as book depth grows. Both `04-clob` and the Blubber crates compile with `#![forbid(unsafe_code)]` and no SBF heap allocator.
+```text
+                  +------------------------------------------------------------------+
+                  | MarketHeader PDA  ["market", authority, base, quote, params]     |
+                  | 254 B fixed prefix (config, vaults, next_seq, totals)            |
+                  | + trailing variable label: Str                                   |
+                  +--------+-----------------+-----------------+-----------------+---+
+                           |                 |                 |                 |
+                           v                 v                 v                 v
+                +------------------+ +------------------+ +------------------+ +------------------+
+                | BidsBook PDA     | | AsksBook PDA     | | Seats PDA        | | SPL Token Vaults |
+                | ["bids", market] | | ["asks", market] | | ["seats",market] | | Standard ATAs    |
+                | FlatMap<u128,    | | FlatMap<u128,    | | FlatMap<Address, | | owner = market   |
+                |  OrderSlot>      | |  OrderSlot>      | |  SeatBalance>    | | base + quote     |
+                | Best at tail     | | Best at tail     | | In-place edit    | | CreateIdempotent |
+                +------------------+ +------------------+ +------------------+ +------------------+
+```
 
-### Where Phoenix and Manifest win
+Blubber maps sort keys ascending, so encoding the best price and earliest sequence at the **tail** turns BBO (best bid/ask) reads into `last_key_value()` and multi-fill sweeps into `O(1)` tail pops (`pop_last_n`):
+- **Bid key:** `((price_ticks as u128) << 64) | ((u64::MAX - seq) as u128)` (higher price, earlier `seq` -> tail)
+- **Ask key:** `(((u64::MAX - price_ticks) as u128) << 64) | ((u64::MAX - seq) as u128)` (lower price, earlier `seq` -> tail)
 
-- **Upfront creation rent and account count** - Manifest opens a market in 666 bytes (`336 B` market account + `2 * 165 B` SPL Token vaults, `0.0073 SOL`) and updates both sides in a 3-account non-global `BatchUpdate`. `04-clob` opens 4 PDAs (`0.046 SOL` with default spare capacity), updates one side per 6-account `BatchUpdate` and passes 9 accounts to `Swap`.
-- **Random and deep-book writes** - Red-black trees beat packed sorted arrays on mid-map inserts and single removals at deep book sizes, and Manifest adds `O(1)` index hints on cancels. Single-pass `remove_sorted` + `extend_sorted` keeps spread requotes linear with book depth.
-- **Live empty-seat cleanup** - Manifest's `Defrag` and Phoenix's `EvictSeat` can clear abandoned empty seats while a market stays open. `04-clob` only lets the authority evict empty seats after latching `closing = true`.
-- **Production venue features** - Phoenix has self-CPI (calling itself via CPI) event logging (`EventRecorder`), seat approval and governance, tail order eviction when a fixed book fills, and order expiry. Manifest has zero protocol fees, Token-2022 support, global cross-market liquidity, reverse orders, tickless pricing and order expiry. `04-clob` omits these so the example stays small and directly verifiable.
+## Why it's built this way
+
+- **Inline multi-seat settlement with zero heap:** `PlaceOrder` matches up to 16 fills off the opposite tail, settles maker and taker seats in one pass using `get_disjoint_mut`, and drops any remainder that would still cross after hitting `max_fills` so the book can never become crossed. `next_seq` starts at `1` and only advances when a resting order actually posts.
+- **Atomic 16-op market-maker requotes & crankless `Swap`:** `BatchUpdate` runs single-pass `remove_sorted` (strictly ascending keys, up to 16 cancels) and `extend_sorted` (up to 16 maker-only posts) in one book edit, using `Grow::None` whenever `post_len <= cancel_len`. Retail/aggregator takers use `Swap` to trade wallet-to-wallet inside `cpi_locked` (reentrancy-locked cross-program call) without opening a `Seats` entry.
+- **Dust, overflow & per-seat order guards:** Rejects asks where `quote_atoms + taker_fee` overflows `u64`, rejects tiny bids whose single-lot quote value is eaten by fees, caps every seat at `128` resting orders, and aborts on self-trades when requested.
+- **Pause never traps user funds:** `SetPaused(true)` halts new orders, deposits and swaps while leaving `CancelOrder`, cancel-only `BatchUpdate`, `Withdraw`, and `CloseSeat` open. Authority eviction only removes *empty* seats while paused and permanently latches `closing = true` so the authority can't bounce pause to harvest pooled rent.
+- **4 KiB minimum spare threshold on shrink:** `ReclaimRent` only trims a book or seats PDA once idle spare bytes reach `4,096 B`, preventing resize thrashing while returning freed rent to `recipient`.
+- **Zero-decode client & indexer reads:** `bidsBookKit.viewUnchecked(raw)` / `asksBookKit.viewUnchecked(raw)` run `O(log N)` key lookups straight on raw account bytes (still verifying owner, non-executable status, and the 16-byte header; use `.view(raw)` when you want full-account validation first), `marketHeaderKit.fetchFixedPrefix` skips trailing labels, and [`indexer/src/lib.rs`](indexer/src/lib.rs) decodes accounts for Rust pipelines.
+
+## Instructions
+
+| Instruction | What it does |
+| --- | --- |
+| `0` `CreateMarket` | Creates the 4 PDAs with initial spare bytes and creates both SPL Token vault ATAs (standard token accounts) via `CreateIdempotent` (safe even if pre-created). |
+| `1` `OpenSeat` | Adds a zeroed `SeatBalance` entry for `trader` in `Seats`. |
+| `2` `Deposit` | Transfers base and/or quote tokens into vaults inside `cpi_locked` and credits free seat balances. |
+| `3` `Withdraw` | Debits free seat balances and transfers tokens out inside `cpi_locked` (stays open while paused). |
+| `4` `PlaceOrder` | Matches up to 16 fills (`Limit`, `PostOnly`, `IOC`, `FOK`), settles seats inline via `get_disjoint_mut`, and posts any non-crossing remainder. |
+| `5` `CancelOrder` | Checks maker ownership, removes the resting order, and unlocks funds (stays open while paused). |
+| `6` `BatchUpdate` | Atomic maker-only requote: up to 16 sorted cancels + 16 sorted posts in one edit (cancel-only allowed while paused). |
+| `7` `Swap` | Wallet-to-wallet IOC swap inside `cpi_locked` with `max_in_atoms` and `min_out_atoms > 0` slippage guards; no seat needed. |
+| `8` `ReclaimRent` | Shrinks `BidsBook`, `AsksBook`, or `Seats` once spare bytes reach `4,096 B` and refunds rent to `recipient`. |
+| `9` `CloseSeat` | Removes an empty seat (self-close any time; paused authority eviction latches `closing = true`). |
+| `10` `WithdrawFees` | Transfers accrued quote fees inside `cpi_locked` to any authority-owned quote token account. |
+| `11` `SetPaused` | Toggles `paused` (unpausing is blocked once `closing` is latched). |
+| `12` `CloseMarket` | Requires zero orders, seats, custody and fees; sweeps unsolicited vault dust, closes both vaults and all 4 PDAs. |
+
+## Formal proofs, Rust indexer & CU benchmarks
+
+- **Verus (`63` verified, `--no-cheating`):** Runs directly on [`src/logic.rs`](src/logic.rs) (the exact Rust compiled into the `.so` binary) proving price-time key round-trips and tail ordering, zero rounding drift across partial fills, ceiling fee bounds, `128`-order cap, ask overflow and dust-bid guards, base/quote/fee custody conservation across every fill/swap/cancel path, and close/shrink rules. Entrypoints, PDAs and CPIs are tested in Mollusk and LiteSVM.
+- **CU (Solana compute cost) benchmarks:** Reproduce live SBF v3 CU numbers at `N = 500`, `2,048`, and `10,000` resting orders per side with:
+  `SBF_OUT_DIR="$PWD/target/sbf-out" cargo test -p blubber-example-clob --features sbf-tests sbf_v3_clob_cu_benchmarks -- --nocapture`
 
 ## Run the checks
 
-A change to `04-clob` is ready only when every command below exits 0 with zero stack-frame warnings (peak frame `<= 3,840 B`), zero Verus errors, and all Mollusk and live LiteSVM tests passing:
-
 ```bash
-# Schema contract check, host tests, and indexer tests
-cargo run -p xtask -- codegen --check
 cargo test -p blubber-example-clob -p blubber-example-clob-indexer
-
-# SBF v3 build, 3,840-byte stack check, and Mollusk SBF, exploit and CU suite
 bash scripts/sbf-stack-check.sh v3
 SBF_OUT_DIR="$PWD/target/sbf-out" cargo test -p blubber-example-clob --features sbf-tests
-
-# TypeScript typecheck and live LiteSVM E2E
-npm run typecheck --workspace=@blubber-examples/clob
 SBF_OUT_DIR="$PWD/target/sbf-out" REQUIRE_SBF=1 npm test --workspace=@blubber-examples/clob
-
-# Verus formal verification of src/logic.rs (63 verified)
 verus --crate-type=lib --no-cheating examples/04-clob/src/logic.rs
 ```
