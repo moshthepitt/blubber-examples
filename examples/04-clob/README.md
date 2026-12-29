@@ -10,10 +10,10 @@ Rent uses Solana's standard formula `((bytes + 128) * 6,960) / 1e9` SOL includin
 | --- | --- | --- | --- |
 | Core data structure | Three flat sorted `Map` arrays across separate PDAs, best price at tail | Three fixed-size array red-black trees in one account | Three interleaved red-black trees + free list in one dynamic account |
 | Bytes per order / seat | **64 B** order · **72 B** seat | 64 B order · 144 B + 128 B PDA seat | 80 B order · 80 B seat |
-| Market creation rent | 0.046 SOL (4 PDAs + 2 vaults) | 0.596–12.000 SOL (12 fixed sizes) | **0.0073 SOL** (1 market + 2 vaults) |
+| Market creation rent | 0.046 SOL (4 PDAs + 2 vaults) | 0.596-12.000 SOL (12 fixed sizes) | **0.0073 SOL** (1 market + 2 vaults) |
 | Rent at 2,048 orders/side, 128 seats | **1.899 SOL** exact (1.935 w/ spare) | 1.965 SOL (2.193 w/ `Seat` PDAs) | 2.360 SOL (w/ 2 spare blocks) |
 | Rent at 10,000 orders/side, 1,000 seats | **9.420 SOL** exact (9.456 w/ spare) | Unsupported (max 4,096/side) | 11.701 SOL (w/ 2 spare blocks) |
-| Live rent shrink | `ReclaimRent` trims idle tail in `O(1)` at 4 KiB spare [1] | Never shrinks while live | Collector `Defrag` rebuilds trees (`~750k–1.33M` CU) [2] |
+| Live rent shrink | `ReclaimRent` trims idle tail in `O(1)` at 4 KiB spare [1] | Never shrinks while live | Collector `Defrag` rebuilds trees (`~750k-1.33M` CU) [2] |
 | 10 MiB format ceiling | **163,839**/side + **145,634** seats | 4,096/side + 8,321 seats | 131,068 shared nodes |
 | Accounts (`Swap` / `BatchUpdate`) | 9 / 6 (single-side) | 9 (5 w/ free funds) / 10 (two-side) | **8** / **3** (two-side non-global) |
 | `unsafe` source tokens | **0** (`#![forbid(unsafe_code)]`) [3] | 1 in `phoenix-v1` + 29 in `sokoban` | 12 in `manifest` + 6 in `hypertree` [3] |
