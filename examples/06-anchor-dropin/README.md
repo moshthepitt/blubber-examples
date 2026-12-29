@@ -108,7 +108,7 @@ Both paths keep the exact same PDA address and seeds, validate legacy bytes befo
 
 ## Generated TypeScript + Codama adapters
 
-`xtask` generates both [`ts/schema.ts`](ts/schema.ts) (`@solana/kit` client) and [`ts/codama-accounts.ts`](ts/codama-accounts.ts) (Codama custom-account-data adapter) straight from `rustc` metadata, and [`ts/codec.test.ts`](ts/codec.test.ts) tests both round-trips. Outside this repo, generate the same files with:
+`xtask` generates both [`ts/schema.ts`](ts/schema.ts) (`@solana/kit` client with lazy `view` and full-scan `viewVerified` helpers) and [`ts/codama-accounts.ts`](ts/codama-accounts.ts) (Codama custom-account-data adapter) straight from `rustc` metadata, and [`ts/codec.test.ts`](ts/codec.test.ts) tests both round-trips. Outside this repo, generate the same files with:
 
 ```bash
 blubber-codegen \

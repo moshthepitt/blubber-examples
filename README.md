@@ -34,7 +34,16 @@ Packs a board title and an unbounded list of variable-length tasks into one PDA 
 
 ## Security and verification
 
-Safety is split between Blubber's per-operation header, owner and reentrancy checks and each handler's `blubber::guard::*` checks (signers, PDAs, duplicate accounts, token vaults). Every Pinocchio example runs a Mollusk exploit suite and live LiteSVM tests, stays under Solana's 4 KiB stack limit, and proves its core maths in Verus on `02`, `04` and `05`. Read [`SECURITY.md`](SECURITY.md) for the threat model and Verus scope.
+Safety is split between Blubber's per-operation header, owner and reentrancy checks and each handler's `blubber::guard::*` checks (signers, PDAs, duplicate accounts, token vaults). Every Pinocchio example runs a Mollusk exploit suite and live LiteSVM tests, stays well below Solana's 4 KiB stack limit (`<= 3,840 B` gate), and proves its core maths in Verus on `02`, `04` and `05` (`96` verified items total). Read [`SECURITY.md`](SECURITY.md) for the threat model and Verus scope.
+
+| Example | Peak SBF stack (`<= 3,840 B` gate) | Verus proofs (`--no-cheating`) |
+| --- | ---: | ---: |
+| `01-todo-notes` | 1,600 B | - |
+| `02-allowlist-vault` | 1,536 B | 8 |
+| `03-launchpad` | 896 B | - |
+| `04-clob` | 2,816 B | 63 |
+| `05-agent-wallet` | 1,728 B | 25 |
+| **Total** | **max 2,816 B** | **96** |
 
 ## Run locally
 

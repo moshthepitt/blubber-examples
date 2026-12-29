@@ -62,9 +62,11 @@ One singleton `GlobalConfig` PDA stores protocol defaults, while each launched t
 ## Rust indexer & multi-account TypeScript client
 
 - **Rust indexer ([`indexer/src/lib.rs`](indexer/src/lib.rs))** - built for Carbon / Yellowstone Vixen with `blubber` (`alloc`, `derive`, no Pinocchio dep). Use `decode_launchpad_account_checked` and `decode_curve_fixed_prefix_checked` so wrong `owner`, `executable == true`, or truncated headers are rejected before trusting decoded data.
-- **TypeScript client (`ts/schema.ts`, `ts/client.ts`)** - pairs `Curve.decodeFixedPrefix` (for `dataSlice(0, 126)` streams) with `AccountsRegistry` (`createAccountsRegistryKit`) to scan and decode both `GlobalConfig` and `Curve` accounts in one program query.
+- **TypeScript client (`ts/schema.ts`, `ts/client.ts`)** - pairs `Curve.decodeFixedPrefix` (for `dataSlice(0, 126)` streams) and lazy `curveKit.view(raw)` / `curveKit.viewVerified(raw)` reads with `AccountsRegistry` (`createAccountsRegistryKit`) to scan and decode both `GlobalConfig` and `Curve` accounts in one program query.
 
 ## Run the checks
+
+Peak SBF stack frame: `896 B` (`<= 3,840 B` gate).
 
 ```bash
 cargo test -p blubber-example-launchpad -p blubber-example-launchpad-indexer

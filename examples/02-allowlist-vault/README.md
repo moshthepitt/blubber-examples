@@ -54,7 +54,7 @@ Each `(authority, mint)` pair owns one `VaultConfig` PDA, one System-owned `rent
 
 ## Formal proofs & tests
 
-`examples/02-allowlist-vault/src/logic.rs` is compiled straight into the `.so` binary and proved with `verus --crate-type=lib --no-cheating` (`8` verified, no separate proof model): `total_claimed <= total_allocated`, `claimed <= max_amount`, exact outstanding totals and expiry preservation across upsert/claim/revoke, overflow-free `u64` maths, and close safety. `tests/contract.rs` adds a stateful `proptest` checking map sum conservation, and `tests/mollusk.rs` + `ts/e2e.test.ts` test entrypoints, PDAs, CPIs and exploits against the live `.so`.
+`examples/02-allowlist-vault/src/logic.rs` is compiled straight into the `.so` binary and proved with `verus --crate-type=lib --no-cheating` (`8` verified, no separate proof model): `total_claimed <= total_allocated`, `claimed <= max_amount`, exact outstanding totals and expiry preservation across upsert/claim/revoke, overflow-free `u64` maths, and close safety. Peak SBF stack frame is `1,536 B` (`<= 3,840 B` gate). `tests/contract.rs` adds a stateful `proptest` checking map sum conservation, and `tests/mollusk.rs` + `ts/e2e.test.ts` test entrypoints, PDAs, CPIs and exploits against the live `.so`.
 
 ## Run the checks
 

@@ -74,7 +74,7 @@ AgentWallet PDA   seeds: ["agent_wallet", owner, salt_le]   min size: 99 B
 
 ## Formal proofs & CU benchmarks
 
-- **Verus (`25` verified, `--no-cheating`):** Proves directly on [`src/logic.rs`](src/logic.rs) rolling spend-window bounds, `i128` reset maths, always-increasing window starts under clock skew, pause/expiry/allowlist guards, `1 <= threshold <= 16`, `MAX_ESCALATIONS = 64`, duplicate-vote and stale-epoch rejection, guardian/owner role separation, spare-byte bounds, and full lifecycle soundness.
+- **Verus (`25` verified, `--no-cheating`):** Proves directly on [`src/logic.rs`](src/logic.rs) (peak SBF stack frame `1,728 B`, `<= 3,840 B` gate) rolling spend-window bounds, `i128` reset maths, always-increasing window starts under clock skew, pause/expiry/allowlist guards, `1 <= threshold <= 16`, `MAX_ESCALATIONS = 64`, duplicate-vote and stale-epoch rejection, guardian/owner role separation, spare-byte bounds, and full lifecycle soundness.
 - **CU (Solana compute cost) benchmarks:** Measure per-instruction SBF v3 CU with:
   `SBF_OUT_DIR="$PWD/target/sbf-out" cargo test -p blubber-example-agent-wallet --features sbf-tests sbf_v3_agent_wallet_cu_benchmarks -- --nocapture`
 

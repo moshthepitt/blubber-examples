@@ -78,7 +78,7 @@ Blubber maps sort keys ascending, so encoding the best price and earliest sequen
 
 ## Formal proofs, Rust indexer & CU benchmarks
 
-- **Verus (`63` verified, `--no-cheating`):** Runs directly on [`src/logic.rs`](src/logic.rs) (the exact Rust compiled into the `.so` binary) proving price-time key round-trips and tail ordering, zero rounding drift across partial fills, ceiling fee bounds, `128`-order cap, ask overflow and dust-bid guards, base/quote/fee custody conservation across every fill/swap/cancel path, and close/shrink rules. Entrypoints, PDAs and CPIs are tested in Mollusk and LiteSVM.
+- **Verus (`63` verified, `--no-cheating`):** Runs directly on [`src/logic.rs`](src/logic.rs) (the exact Rust compiled into the `.so` binary; peak SBF stack frame `2,816 B`, `<= 3,840 B` gate) proving price-time key round-trips and tail ordering, zero rounding drift across partial fills, ceiling fee bounds, `128`-order cap, ask overflow and dust-bid guards, base/quote/fee custody conservation across every fill/swap/cancel path, and close/shrink rules. Entrypoints, PDAs and CPIs are tested in Mollusk and LiteSVM.
 - **CU (Solana compute cost) benchmarks:** Reproduce live SBF v3 CU numbers at `N = 500`, `2,048`, and `10,000` resting orders per side with:
   `SBF_OUT_DIR="$PWD/target/sbf-out" cargo test -p blubber-example-clob --features sbf-tests sbf_v3_clob_cu_benchmarks -- --nocapture`
 

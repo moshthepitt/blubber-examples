@@ -50,6 +50,8 @@ Each owner gets one `Board` PDA (`seeds = ["board", owner]`) with a 54-byte fixe
 
 ## Run the checks
 
+Peak SBF stack frame: `1,600 B` (`<= 3,840 B` gate).
+
 ```bash
 cargo test -p blubber-example-todo-notes
 bash scripts/sbf-stack-check.sh v3

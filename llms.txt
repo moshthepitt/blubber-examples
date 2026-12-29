@@ -1,33 +1,34 @@
 # blubber-examples
 
-> Solana program examples built with Pinocchio (`0.12`), `blubber` (`0.6.0`), `blubber-codegen` (`0.6.0`) and `blubber-client` (`0.6.0`) on `@solana/kit`.
+> Solana program examples built with Pinocchio (`0.12`), `blubber` (`0.7.0`), `blubber-codegen` (`0.7.0`) and `blubber-client` (`0.7.0`) on `@solana/kit`.
 
 ## Repo map
 
-- `README.md` - example overview and local verification commands.
-- `SECURITY.md` - Blubber vs handler security split, attack matrix and Verus scope.
+- `README.md` - example overview, v0.7 stack/Verus summary and local verification commands.
+- `SECURITY.md` - Blubber vs handler security split, attack matrix and Verus scope (`96` verified total).
 - `xtask/src/main.rs` - regenerates and checks all `ts/schema.ts` files plus `06-anchor-dropin/ts/codama-accounts.ts`.
 - `scripts/sbf-stack-check.sh` - builds SBF (`v0` / `v3`) and enforces `<= 3,840 B` max stack frame with zero LLVM 4 KiB warnings.
 
 ## Examples
 
-- `examples/01-todo-notes` - per-owner task board (`FlatList<Task>`, `Str`, padded enum, authorise-before-grow, shrink refunds, safe close).
-- `examples/02-allowlist-vault` - SPL Token claim vault (`FlatMap` quotas, `Payer::Pda`, `CreateIdempotent`, `cpi_locked`, 8 Verus proofs).
-- `examples/03-launchpad` - bonding-curve launchpad (126 B `dataSlice` prefix, `ChunkedList<Str>`, isolated `sol_vault` PDA, `AccountsRegistry`, Rust indexer).
-- `examples/04-clob` - crankless inline-settling order book (4 PDAs, best-price-at-tail `FlatMap`, `pop_last_n`, batch requotes, `Swap`, 63 Verus proofs, indexer).
-- `examples/05-agent-wallet` - single-PDA AI-agent wallet and multisig (3-level nesting, `FlatSet`, rolling windows, guardian epochs, 25 Verus proofs).
-- `examples/06-anchor-dropin` - Anchor `&mut [u8]` drop-in library (`get_disjoint_mut`, same-PDA Borsh and zero-copy migrations, `@solana/kit` and Codama).
+- `examples/01-todo-notes` - per-owner task board (`List<Task>`, `Str`, padded enum, authorise-before-grow, shrink refunds, safe close; peak SBF stack `1,600 B`).
+- `examples/02-allowlist-vault` - SPL Token claim vault (`Map<Address, QuotaEntry>` quotas, `Payer::Pda`, `CreateIdempotent`, `cpi_locked`; `8` Verus proofs; peak SBF stack `1,536 B`).
+- `examples/03-launchpad` - bonding-curve launchpad (126 B `dataSlice` prefix, `List<Str>`, `Map<Address, u64>`, isolated `sol_vault` PDA, `AccountsRegistry`, Rust indexer; peak SBF stack `896 B`).
+- `examples/04-clob` - crankless inline-settling order book (4 PDAs, best-price-at-tail `Map<u128, OrderSlot>`, `pop_last_n`, batch requotes, `Swap`, Rust indexer; `63` Verus proofs; peak SBF stack `2,816 B`).
+- `examples/05-agent-wallet` - single-PDA AI-agent wallet and multisig (3-level nesting, `Map`, `Set`, `List<u8>`, rolling windows, guardian epochs; `25` Verus proofs; peak SBF stack `1,728 B`).
+- `examples/06-anchor-dropin` - Anchor `&mut [u8]` drop-in library (`Map<Address, u64>`, `List<Str>`, `get_disjoint_mut`, same-PDA Borsh and zero-copy migrations, `@solana/kit` and Codama).
 
 ## Rules for agents
 
 1. Import `AccountView`, `Address`, `ProgramError`, `ProgramResult` from `blubber::pinocchio_sdk`; use `blubber::entrypoint!` and `blubber::guard::*` directly (never add a separate `pinocchio` dep or local guard crate).
 2. Keep `#![forbid(unsafe_code)]` in every crate.
-3. Put all `#[blubber::account]` / `#[blubber::record]` types in `src/state.rs`; after edits run `cargo run -p xtask -- codegen` and `codegen --check`.
+3. Put all `#[blubber::account]` / `#[blubber::record]` types in `src/state.rs` using unified `List<T>`, `Map<K, V>`, and `Set<K>`; after edits run `cargo run -p xtask -- codegen` and `codegen --check`.
 4. Always end payload parsing with `cursor.finish()?` and propagate fallible Blubber getters/iterators with `?`.
-5. Use `pinocchio::account::<A>(state, id).authorize(...).grow(...).edit(...)` so auth runs before any resize or rent transfer.
+5. Use `pinocchio::account::<A>(state, id).authorize(...).grow(...).edit(...)` so auth runs before any resize or rent transfer. Pinocchio closures return `Result<R, ProgramError>` directly (no manual `-> ProgramResult` closure annotations needed), and `Map`/`Set` take keys uniformly by reference (`&key`).
 6. Wrap SPL Token CPIs in `cpi_locked` and call `.trim(RefundPolicy::IfRentExempt(recipient))` after shrinking edits.
-7. Mark non-trivial handlers `#[inline(never)]` and verify `scripts/sbf-stack-check.sh` on both `v0` and `v3`.
-8. After editing `src/logic.rs` in `02`, `04` or `05`, re-run `verus --crate-type=lib --no-cheating` on that file.
+7. In TypeScript clients, use lazy `view` / `viewAccount` by default and `viewVerified` / `viewAccountVerified` when full-account validation is required.
+8. Mark non-trivial handlers `#[inline(never)]` and verify `scripts/sbf-stack-check.sh` on both `v0` and `v3`.
+9. After editing `src/logic.rs` in `02`, `04` or `05`, re-run `verus --crate-type=lib --no-cheating` on that file (`96` total verified: `02`: `8`, `04`: `63`, `05`: `25`).
 
 ## Verify commands
 

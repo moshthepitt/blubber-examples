@@ -28,7 +28,7 @@ Every Pinocchio example's `tests/mollusk.rs` runs an exploit suite asserting bot
 - **Closed accounts and fake programs** - touching zero-lamport closed accounts, fake System / SPL Token / ATA program IDs, decoy non-ATA vaults, wrong mints, and frozen token accounts.
 - **Order-book and custody attacks (`04-clob`)** - maker cancel hijacks, crossing maker-only orders, unfilled fill-or-kill orders, fee-eaten dust bids, ask quote+fee overflow, self-trade aborts, swap slippage violations, reclaiming rent below the 4 KiB minimum spare threshold, and closing non-empty seats or markets.
 - **Smart-account and multisig attacks (`05-agent-wallet`)** - per-tx and rolling-window breaches (including timestamp `0`), disallowed programs/mints, guardian unpause attempts, double votes, below-quorum execution, destination swaps, replayed or stale-epoch proposals, and queue-limit overflow.
-- **Malformed inputs and SBF limits** - trailing instruction bytes, rent shortfalls, and Solana stack frames over `3,840 B` (`scripts/sbf-stack-check.sh` on both `v0` and `v3`).
+- **Malformed inputs and SBF limits** - trailing instruction bytes, rent shortfalls, and Solana stack frames over `3,840 B` (`scripts/sbf-stack-check.sh` on both `v0` and `v3`; measured v0.7 peaks: `01` `1,600 B`, `02` `1,536 B`, `03` `896 B`, `04` `2,816 B`, `05` `1,728 B`).
 
 ## What Verus checks (and doesn't check)
 
@@ -38,8 +38,8 @@ Every Pinocchio example's `tests/mollusk.rs` runs an exploit suite asserting bot
 | `02-allowlist-vault/src/logic.rs` | Verus (`--no-cheating`) | `total_claimed <= total_allocated`, `claimed <= max_amount`, exact totals and expiry preservation across upsert/claim/revoke, close safety, no `u64` overflow (`8` verified) |
 | `04-clob/src/logic.rs` | Verus (`--no-cheating`) | Price-time key round-trips and tail order, additive lot and ceiling fee maths, per-seat order cap, ask overflow and dust-bid guards, base/quote/fee custody conservation, close and 4 KiB shrink guards (`63` verified) |
 | `05-agent-wallet/src/logic.rs` | Verus (`--no-cheating`) | Rolling spend-window rules (clock skew, `i128` reset, per-tx and window caps), pause/expiry/program guards, guardian quorum, queue cap, duplicate-vote and stale-epoch rejection, lifecycle soundness (`25` verified) |
-| Property tests (`01`–`05`) | `proptest` | Map/vault conservation, constant-product `k` never drops, split-fill additivity, rolling-window clock-skew safety |
+| Property tests (`01` to `05`) | `proptest` | Map/vault conservation, constant-product `k` never drops, split-fill additivity, rolling-window clock-skew safety |
 | Rust & TypeScript schema match | `xtask codegen --check`, `.assertContract()` | Exact account type tag, minimum length, fixed-prefix length and schema match between `rustc` and `ts/schema.ts` |
 | Entrypoints, PDAs, CPIs, rent & runtime | Mollusk & LiteSVM | Outside Verus; verified against the compiled `.so` binaries |
 
-Verus runs directly on `02`, `04` and `05`'s `src/logic.rs` files (no separate proof model), so the proved code is the exact Rust compiled into the SBF binaries.
+Verus runs directly on `02`, `04` and `05`'s `src/logic.rs` files (`96` verified items total, no separate proof model), so the proved code is the exact Rust compiled into the SBF binaries.
