@@ -4,7 +4,7 @@ Most on-chain Solana order books reach for custom `unsafe` red-black trees, an S
 
 ## How it compares to Phoenix and Manifest
 
-`04-clob` is a reference example built on a general-purpose storage library; [Phoenix](https://github.com/Ellipsis-Labs/phoenix-v1) (`6ae54af`) and [Manifest](https://github.com/CKS-Systems/manifest) (`5f4272e`) are audited mainnet venues with custom red-black trees. Rent uses Solana's standard formula `((bytes + 128) * 6,960) / 1e9` SOL including two 165-byte SPL Token vaults:
+Rent uses Solana's standard formula `((bytes + 128) * 6,960) / 1e9` SOL including two 165-byte SPL Token vaults ([Phoenix](https://github.com/Ellipsis-Labs/phoenix-v1) `6ae54af`, [Manifest](https://github.com/CKS-Systems/manifest) `5f4272e`):
 
 | Dimension | `04-clob` (Blubber `0.6.0`) | Phoenix v1 (`sokoban`) | Manifest (`hypertree`) |
 | --- | --- | --- | --- |
@@ -56,7 +56,7 @@ Blubber maps sort keys ascending, so encoding the best price and earliest sequen
 - **Dust, overflow & per-seat order guards:** Rejects asks where `quote_atoms + taker_fee` overflows `u64`, rejects tiny bids whose single-lot quote value is eaten by fees, caps every seat at `128` resting orders, and aborts on self-trades when requested.
 - **Pause never traps user funds:** `SetPaused(true)` halts new orders, deposits and swaps while leaving `CancelOrder`, cancel-only `BatchUpdate`, `Withdraw`, and `CloseSeat` open. Authority eviction only removes *empty* seats while paused and permanently latches `closing = true` so the authority can't bounce pause to harvest pooled rent.
 - **4 KiB minimum spare threshold on shrink:** `ReclaimRent` only trims a book or seats PDA once idle spare bytes reach `4,096 B`, preventing resize thrashing while returning freed rent to `recipient`.
-- **Zero-decode client & indexer reads:** `bidsBookKit.viewUnchecked(raw)` / `asksBookKit.viewUnchecked(raw)` run `O(log N)` key lookups straight on raw account bytes (still verifying owner, non-executable status, and the 16-byte header; use `.view(raw)` when you want full-account validation first), `marketHeaderKit.fetchFixedPrefix` skips trailing labels, and [`indexer/src/lib.rs`](indexer/src/lib.rs) decodes accounts for Rust pipelines.
+- **Zero-decode client & indexer reads:** `bidsBookKit.viewUnchecked(raw)` / `asksBookKit.viewUnchecked(raw)` run `O(log N)` key lookups straight on raw account bytes (or `.view(raw)` for full validation), `marketHeaderKit.fetchFixedPrefix` skips trailing labels, and [`indexer/src/lib.rs`](indexer/src/lib.rs) decodes accounts for Rust pipelines.
 
 ## Instructions
 
