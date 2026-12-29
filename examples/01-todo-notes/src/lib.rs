@@ -162,7 +162,7 @@ fn add_task(
 
     // Authorise owner and check archive state before growing or writing.
     pinocchio::account::<Board>(board, program_id)
-        .authorize(|board| -> ProgramResult {
+        .authorize(|board| {
             verify_board_access(
                 board.owner(),
                 board.bump(),
@@ -182,7 +182,7 @@ fn add_task(
                 system_program,
             },
         })?
-        .edit(|mut board| -> ProgramResult {
+        .edit(|mut board| {
             let id = board.next_id();
             let next_id = logic::next_task_id(id).map_err(blubber::Error::from)?;
             board.set_next_id(next_id);
@@ -262,7 +262,7 @@ fn update_task(
 
     // Authorise owner and check task bounds before growing or writing.
     pinocchio::account::<Board>(board, program_id)
-        .authorize(|board| -> ProgramResult {
+        .authorize(|board| {
             verify_board_access(
                 board.owner(),
                 board.bump(),
@@ -279,14 +279,14 @@ fn update_task(
             Ok(())
         })?
         .grow(grow)?
-        .edit(|mut board| -> ProgramResult {
+        .edit(|mut board| {
             let mut task = board.tasks().at_mut(index)?;
             task.set_status(new_status);
             if let Some(body) = new_body {
                 task.rb().body()?.set(body)?;
             }
             if let Some(tag_opt) = new_tag_action {
-                task.rb().tag()?.set(&tag_opt)?;
+                task.rb().tag()?.set(tag_opt)?;
             }
             Ok(())
         })?;
@@ -314,7 +314,7 @@ fn prune_completed(
     require_distinct(board, owner)?;
 
     pinocchio::account::<Board>(board, program_id)
-        .authorize(|board| -> ProgramResult {
+        .authorize(|board| {
             verify_board_access(
                 board.owner(),
                 board.bump(),
@@ -327,7 +327,7 @@ fn prune_completed(
             }
             Ok(())
         })?
-        .edit(|mut board| -> ProgramResult {
+        .edit(|mut board| {
             let count = board.tasks().len()?;
             for idx in (0..count).rev() {
                 let keep = {
@@ -377,7 +377,7 @@ fn set_archived(
                 program_id,
             )
         })?
-        .edit(|mut board| -> ProgramResult {
+        .edit(|mut board| {
             board.set_archived(archived);
             Ok(())
         })
@@ -403,7 +403,7 @@ fn close_board(
     // Check both the signer and the rent refund destination before closing.
     // Returning Err leaves the account data, owner, and lamports untouched.
     pinocchio::account::<Board>(board, program_id)
-        .authorize(|board| -> ProgramResult {
+        .authorize(|board| {
             verify_board_access(
                 board.owner(),
                 board.bump(),

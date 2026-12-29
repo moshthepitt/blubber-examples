@@ -69,9 +69,9 @@ export const createMarketHeaderKit = (programAddress: AddressLike) => kitAccount
 export const BidsBook = b.account('BidsBook', {
   market: b.address(),
   bump: b.u8(),
-  orders: b.flatMap(b.u128(), OrderSlotSchema),
+  orders: b.map(b.u128(), OrderSlotSchema),
 }).assertContract({
-  discriminatorHex: '80e7c8339c953faa',
+  discriminatorHex: '94488a269c3dd569',
   minAccountLen: 53,
   fixedPrefixLen: 33,
 });
@@ -87,9 +87,9 @@ export const createBidsBookKit = (programAddress: AddressLike) => kitAccount(Bid
 export const AsksBook = b.account('AsksBook', {
   market: b.address(),
   bump: b.u8(),
-  orders: b.flatMap(b.u128(), OrderSlotSchema),
+  orders: b.map(b.u128(), OrderSlotSchema),
 }).assertContract({
-  discriminatorHex: '17a93d3c5e1f3345',
+  discriminatorHex: '1f5541e494896ebc',
   minAccountLen: 53,
   fixedPrefixLen: 33,
 });
@@ -104,9 +104,9 @@ export const createAsksBookKit = (programAddress: AddressLike) => kitAccount(Ask
 export const Seats = b.account('Seats', {
   market: b.address(),
   bump: b.u8(),
-  entries: b.flatMap(b.address(), SeatBalanceSchema),
+  entries: b.map(b.address(), SeatBalanceSchema),
 }).assertContract({
-  discriminatorHex: '39b06c5001c8937c',
+  discriminatorHex: '766b664627f3d0b1',
   minAccountLen: 53,
   fixedPrefixLen: 33,
 });

@@ -21,9 +21,9 @@ export const VaultConfig = b.account('VaultConfig', {
   paused: b.bool(),
   total_allocated: b.u64(),
   total_claimed: b.u64(),
-  quotas: b.flatMap(b.address(), QuotaEntrySchema),
+  quotas: b.map(b.address(), QuotaEntrySchema),
 }).assertContract({
-  discriminatorHex: 'bdadaa72dbfa7ad3',
+  discriminatorHex: 'adf09e9943cb89ae',
   minAccountLen: 104,
   fixedPrefixLen: 84,
 });

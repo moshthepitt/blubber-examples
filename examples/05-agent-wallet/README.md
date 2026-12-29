@@ -18,14 +18,14 @@ Fleet benchmark: **5 guardians, 20 agent sessions x 4 mint limits (80 spending l
 
 Same 20-session x 4-mint + 24-proposal state compared in `tests/contract.rs::borsh_32kib_heap_oom_comparison_vs_blubber`:
 
-| Metric | Borsh (`BTreeMap` / `Vec` / `String`) | Blubber `0.6.0` (`AgentWallet`) |
+| Metric | Borsh (`BTreeMap` / `Vec` / `String`) | Blubber `0.7.0` (`AgentWallet`) |
 | --- | ---: | ---: |
 | Serialised account size | 21,255 B | 21,975 B (+3.4%) |
 | Deserialise-only heap lower bound | `>= 37,804 B` (**exceeds 32,768 B heap -> OOM**) | **0 B** (no heap allocator) |
 | Deserialise + `borsh::to_vec` heap lower bound | `>= 59,059 B` | **0 B** |
 | Update one nested `SpendWindow` | Full tree deserialise + re-serialise | In-place `at_mut` (`Grow::None`) |
 
-*Account sizes are directly measured (`borsh 1.9.0` vs `blubber 0.6.0`); Borsh heap lower bounds are analytically computed from `size_of` and Rust `BTreeMap` leaf capacity (`B = 6`, 11 entries/leaf).*
+*Account sizes are directly measured (`borsh 1.9.0` vs `blubber 0.7.0`); Borsh heap lower bounds are analytically computed from `size_of` and Rust `BTreeMap` leaf capacity (`B = 6`, 11 entries/leaf).*
 
 ## Three-level nested layout
 
@@ -34,17 +34,17 @@ AgentWallet PDA   seeds: ["agent_wallet", owner, salt_le]   min size: 99 B
 ├── Fixed prefix (79 B: 16 B header + 63 B fields - RPC dataSlice / where: filterable)
 │   └── owner, salt, vault_bump, threshold (1..=16), guardian_epoch,
 │       next_proposal_id (starts at 1), paused, active_sessions, active_escalations
-├── guardians: FlatSet<Address>                 (sorted unique signers)
-├── sessions: FlatMap<Address, AgentSession>                    [Level 1]
+├── guardians: Set<Address>                     (sorted unique signers)
+├── sessions: Map<Address, AgentSession>                        [Level 1]
 │   └── AgentSession                                            [Level 2]
 │       ├── expires_at: FixedOption<i64>, status: SessionStatus (fixed, padded)
-│       ├── label: Str, allowed_programs: FlatSet<Address>      [Level 3]
-│       └── mint_limits: FlatMap<Address, SpendWindow>          [Level 3 -> Fixed]
+│       ├── label: Str, allowed_programs: Set<Address>          [Level 3]
+│       └── mint_limits: Map<Address, SpendWindow>              [Level 3 -> Fixed]
 │           └── SpendWindow { per_tx_cap, window_cap, window_secs, window_start, window_spent }
-└── escalations: FlatMap<u64, Proposal>                         [Level 1]
+└── escalations: Map<u64, Proposal>                             [Level 1]
     └── Proposal                                                [Level 2]
         ├── proposer, epoch, expires_at, amount, mint, destination, status (fixed, padded)
-        └── memo: Str, approvals: FlatSet<Address>, calldata: FlatList<u8>   [Level 3]
+        └── memo: Str, approvals: Set<Address>, calldata: List<u8>           [Level 3]
 ```
 
 ## Security & design highlights
@@ -53,7 +53,7 @@ AgentWallet PDA   seeds: ["agent_wallet", owner, salt_le]   min size: 99 B
 - **Emergency brake vs owner-only recovery:** Any guardian can immediately pause (`SetPaused(true)`), revoke a compromised agent (`RevokeSession`), or reject a hostile pending proposal (`RejectEscalation`, even while paused). Only `owner` can register sessions, rotate guardians, unpause, or close the wallet.
 - **Clock-skew-safe rolling spend windows:** `plan_agent_spend` uses `window_spent == 0` as the uninitialised marker (safe even at `unix_timestamp == 0`), widens elapsed time to `i128` to avoid overflow, and never resets an active window if the clock moves backwards.
 - **Pinned rent refunds & safe close:** `RevokeSession`, `PruneProposals`, and `CloseWallet` pin rent refunds to `wallet.owner` so guardians can't redirect lamports. Drain wallet-owned SPL Token ATAs (standard token accounts) before calling `CloseWallet`, which checks that `sessions` and `escalations` are empty and writes a permanent closed marker (`[0xFF; 8]`).
-- **Zero-decode 3-level client reads:** Off-chain code can stream the 79-byte status prefix with `walletKit.fetchFixedPrefix` or read a single nested spend window directly from raw account bytes with `walletKit.viewUnchecked(raw).data.get('sessions').get(agent)?.get('mint_limits').get(mint)` (or `walletKit.view(raw)` for full validation).
+- **Zero-decode 3-level client reads:** Off-chain code can stream the 79-byte status prefix with `walletKit.fetchFixedPrefix` or read a single nested spend window directly from raw account bytes with `walletKit.view(raw).data.get('sessions').get(agent)?.get('mint_limits').get(mint)` (or `walletKit.viewVerified(raw)` for full validation).
 
 ## Instructions
 
@@ -64,7 +64,7 @@ AgentWallet PDA   seeds: ["agent_wallet", owner, salt_le]   min size: 99 B
 | `2` `RevokeSession` | Owner or guardian kill switch removing an agent session and refunding freed rent to `owner`. |
 | `3` `AgentSpend` | Enforces pause, session status, expiry, program allowlist, per-tx and rolling window caps; updates `SpendWindow` in place and transfers SPL tokens inside `cpi_locked`. |
 | `4` `ProposeEscalation` | Owner, guardian, or active agent submits an above-cap `Proposal` (capped at `64` stored proposals) stamped with `guardian_epoch`. |
-| `5` `ApproveEscalation` | Guardian records approval into `FlatSet<Address>` after checking pause, epoch, expiry, and no double vote. |
+| `5` `ApproveEscalation` | Guardian records approval into `Set<Address>` after checking pause, epoch, expiry, and no double vote. |
 | `6` `ExecuteEscalation` | Verifies quorum (`>= threshold`), epoch, expiry, and destination match; marks `Executed` before the `cpi_locked` SPL Token CPI (cross-program call). |
 | `7` `UpdateGuardians` | Owner rotates guardians/threshold and bumps `guardian_epoch` (`Grow::None` when not growing). |
 | `8` `PruneProposals` | Removes up to `32` executed, rejected, stale-epoch, or expired proposals and refunds freed rent to `owner`. |

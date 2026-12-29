@@ -41,9 +41,9 @@ export const Board = b.account('Board', {
   archived: b.bool(),
   next_id: b.u32(),
   title: b.str(),
-  tasks: b.flatList(TaskSchema),
+  tasks: b.list(TaskSchema),
 }).assertContract({
-  discriminatorHex: 'e389c9ab6c33c0b0',
+  discriminatorHex: 'c544b54cecf2caf6',
   minAccountLen: 62,
   fixedPrefixLen: 38,
 });

@@ -715,6 +715,8 @@ describe('04-clob live LiteSVM E2E', () => {
     assert.equal(rawAsks.executable, false);
     const directAsksView = AsksBook.view(rawAsks.data);
     assert.equal(directAsksView.get('orders').get(bobAskAKey)?.get('client_order_id'), 203n);
+    const verifiedAsksView = AsksBook.viewVerified(rawAsks.data);
+    assert.equal(verifiedAsksView.get('orders').get(bobAskAKey)?.get('client_order_id'), 203n);
 
     const headerPrefixes = await marketHeaderKit.fetchFixedPrefix(client, [marketPda]);
     assert.equal(headerPrefixes.length, 1);
@@ -1283,7 +1285,7 @@ describe('04-clob live LiteSVM E2E', () => {
     };
   }
 
-  it('exercises FillOrKill, SelfTradeBehavior (Abort & CancelMaker), and blubber-client@0.6.0 Kit helpers', { skip: skipReason }, async () => {
+  it('exercises FillOrKill, SelfTradeBehavior (Abort & CancelMaker), and blubber-client@0.7.0 Kit helpers', { skip: skipReason }, async () => {
     const f = await createClobFixture();
 
     // Bob posts 5 lots ask at 105 (seq=1).
@@ -1409,7 +1411,7 @@ describe('04-clob live LiteSVM E2E', () => {
     assert.equal(headerAfterStp.data.active_bids, 1);
     assert.equal(headerAfterStp.data.collected_quote_fees, 14n);
 
-    // blubber-client@0.6.0 Kit helpers:
+    // blubber-client@0.7.0 Kit helpers:
     // 1. Sync decode & decodeFixedPrefix helpers.
     const rawHeader = f.client.svm.getAccount(f.marketPda);
     assert.equal(rawHeader.exists, true);

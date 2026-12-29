@@ -70,12 +70,12 @@ export const Curve = b.account('Curve', {
   name: b.str(),
   symbol: b.str(),
   uri: b.str(),
-  tags: b.chunkedList(b.str(), 32),
-  fee_splits: b.flatList(FeeShareSchema),
-  presale_allowlist: b.flatMap(b.address(), b.u64()),
+  tags: b.list(b.str()),
+  fee_splits: b.list(FeeShareSchema),
+  presale_allowlist: b.map(b.address(), b.u64()),
   graduation_target: GraduationTargetSchema,
 }).assertContract({
-  discriminatorHex: 'c86bc50894959e68',
+  discriminatorHex: 'cf295847e9faf1ad',
   minAccountLen: 163,
   fixedPrefixLen: 110,
 });

@@ -1,7 +1,7 @@
 //! SPL Token allowlist and claim vault built with Pinocchio and Blubber.
 //!
 //! Shows:
-//! - Storing all per-user quotas in one sorted `FlatMap<Address, QuotaEntry>`
+//! - Storing all per-user quotas in one sorted `Map<Address, QuotaEntry>`
 //! - Reserving spare bytes on creation and paying growth from a PDA (`Payer::Pda` + `Grow::Spare`)
 //! - Creating the vault ATA with `CreateIdempotent` so pre-creating it cannot block setup
 //! - Updating state before the SPL Token CPI and wrapping the CPI in `cpi_locked`
@@ -301,8 +301,8 @@ fn ix_upsert_quota(
     require_distinct(vault, rent_payer)?;
 
     // Read canonical bumps and authorise before any resize or rent CPI.
-    let rent_payer_bump = pinocchio::account_readonly::<VaultConfig>(vault, program_id).read(
-        |v| -> Result<u8, ProgramError> {
+    let rent_payer_bump =
+        pinocchio::account_readonly::<VaultConfig>(vault, program_id).read(|v| {
             verify_vault_and_rent_payer(
                 &v,
                 &authority_addr,
@@ -311,8 +311,7 @@ fn ix_upsert_quota(
                 program_id,
             )?;
             Ok(v.rent_payer_bump())
-        },
-    )?;
+        })?;
 
     let rp_bump_slice = [rent_payer_bump];
     let rp_seeds: [&[u8]; 3] = [RENT_PAYER_SEED, vault_addr.as_ref(), &rp_bump_slice];
@@ -329,7 +328,7 @@ fn ix_upsert_quota(
                 seeds: &rp_seeds,
             },
         })?
-        .edit(|mut v| -> ProgramResult {
+        .edit(|mut v| {
             let totals = VaultTotals {
                 total_allocated: v.total_allocated(),
                 total_claimed: v.total_claimed(),
@@ -342,7 +341,7 @@ fn ix_upsert_quota(
             v.set_total_claimed(next_totals.total_claimed);
             let _ = v
                 .quotas()
-                .upsert(beneficiary, from_quota_state(next_quota))?;
+                .upsert(&beneficiary, from_quota_state(next_quota))?;
             Ok(())
         })
 }
@@ -370,7 +369,7 @@ fn ix_claim(
     // Commit updated Blubber state before calling SPL Token.
     let (authority_addr, mint_addr, bump, vault_ata_bump) =
         pinocchio::account::<VaultConfig>(vault, program_id)
-            .authorize(|v| -> ProgramResult {
+            .authorize(|v| {
                 let auth = v.authority();
                 let mint = v.mint();
                 require_pda_address_with_bump(
@@ -380,38 +379,36 @@ fn ix_claim(
                     v.bump(),
                 )
             })?
-            .edit(
-                |mut v| -> Result<(Address, Address, u8, u8), ProgramError> {
-                    let authority_addr = v.authority();
-                    let mint_addr = v.mint();
-                    let bump = v.bump();
-                    let vault_ata_bump = v.vault_ata_bump();
-                    let totals = VaultTotals {
-                        total_allocated: v.total_allocated(),
-                        total_claimed: v.total_claimed(),
-                    };
-                    let paused = v.paused()?;
-                    let next_totals = {
-                        let mut entry_mut =
-                            v.quotas().at_mut(&beneficiary_addr).map_err(|e| match e {
-                                blubber::Error::Fault {
-                                    kind: ErrorKind::MissingKey,
-                                    ..
-                                } => ProgramError::from(VaultError::QuotaNotFound),
-                                _ => e.into(),
-                            })?;
-                        let entry = entry_mut.get()?;
-                        let (next_totals, next_quota) =
-                            logic::plan_claim(totals, to_quota_state(entry), amount, now, paused)
-                                .map_err(map_accounting_err)?;
-                        entry_mut.set(from_quota_state(next_quota));
-                        next_totals
-                    };
-                    v.set_total_allocated(next_totals.total_allocated);
-                    v.set_total_claimed(next_totals.total_claimed);
-                    Ok((authority_addr, mint_addr, bump, vault_ata_bump))
-                },
-            )?;
+            .edit(|mut v| {
+                let authority_addr = v.authority();
+                let mint_addr = v.mint();
+                let bump = v.bump();
+                let vault_ata_bump = v.vault_ata_bump();
+                let totals = VaultTotals {
+                    total_allocated: v.total_allocated(),
+                    total_claimed: v.total_claimed(),
+                };
+                let paused = v.paused()?;
+                let next_totals = {
+                    let mut entry_mut =
+                        v.quotas().at_mut(&beneficiary_addr).map_err(|e| match e {
+                            blubber::Error::Fault {
+                                kind: ErrorKind::MissingKey,
+                                ..
+                            } => ProgramError::from(VaultError::QuotaNotFound),
+                            _ => e.into(),
+                        })?;
+                    let entry = entry_mut.get()?;
+                    let (next_totals, next_quota) =
+                        logic::plan_claim(totals, to_quota_state(entry), amount, now, paused)
+                            .map_err(map_accounting_err)?;
+                    entry_mut.set(from_quota_state(next_quota));
+                    next_totals
+                };
+                v.set_total_allocated(next_totals.total_allocated);
+                v.set_total_claimed(next_totals.total_claimed);
+                Ok((authority_addr, mint_addr, bump, vault_ata_bump))
+            })?;
 
     // Validate canonical vault ATA (owner, mint, no delegate/close authority) and beneficiary token account.
     let vault_balance = require_vault_ata(vault_ata, &mint_addr, &vault_addr, vault_ata_bump)?;
@@ -469,7 +466,7 @@ fn ix_revoke_quota(
                 program_id,
             )
         })?
-        .edit(|mut v| -> ProgramResult {
+        .edit(|mut v| {
             let entry = v
                 .quotas()
                 .get(&beneficiary)?
@@ -519,7 +516,7 @@ fn ix_purge_expired(
                 program_id,
             )
         })?
-        .edit(|mut v| -> ProgramResult {
+        .edit(|mut v| {
             let mut totals = VaultTotals {
                 total_allocated: v.total_allocated(),
                 total_claimed: v.total_claimed(),
@@ -582,7 +579,7 @@ fn ix_set_paused(
         .authorize(|v| {
             verify_vault_and_rent_payer(&v, &authority_addr, &vault_addr, None, program_id)
         })?
-        .edit(|mut v| -> ProgramResult {
+        .edit(|mut v| {
             v.set_paused(paused);
             Ok(())
         })
@@ -613,35 +610,33 @@ fn ix_close_vault(
     require_program(system_program, &pinocchio_system::ID)?;
 
     // Verify authority, canonical PDAs, canonical vault ATA balance, and close safety before any CPI.
-    let (mint_addr, bump, rent_payer_bump) = pinocchio::account_readonly::<VaultConfig>(
-        vault, program_id,
-    )
-    .read(|v| -> Result<(Address, u8, u8), ProgramError> {
-        verify_vault_and_rent_payer(
-            &v,
-            &authority_addr,
-            &vault_addr,
-            Some(&rent_payer_addr),
-            program_id,
-        )?;
-        require_authority(v.authority(), &dest_addr)?;
-        let mint_addr = v.mint();
-        let bump = v.bump();
-        let rent_payer_bump = v.rent_payer_bump();
-        let vault_ata_bump = v.vault_ata_bump();
+    let (mint_addr, bump, rent_payer_bump) =
+        pinocchio::account_readonly::<VaultConfig>(vault, program_id).read(|v| {
+            verify_vault_and_rent_payer(
+                &v,
+                &authority_addr,
+                &vault_addr,
+                Some(&rent_payer_addr),
+                program_id,
+            )?;
+            require_authority(v.authority(), &dest_addr)?;
+            let mint_addr = v.mint();
+            let bump = v.bump();
+            let rent_payer_bump = v.rent_payer_bump();
+            let vault_ata_bump = v.vault_ata_bump();
 
-        let vault_token_balance =
-            require_vault_ata(vault_ata, &mint_addr, &vault_addr, vault_ata_bump)?;
-        let totals = VaultTotals {
-            total_allocated: v.total_allocated(),
-            total_claimed: v.total_claimed(),
-        };
-        let active_entries = v.quotas()?.len()?;
-        if !logic::can_close_vault(totals, active_entries, vault_token_balance) {
-            return Err(VaultError::VaultNotEmpty.into());
-        }
-        Ok((mint_addr, bump, rent_payer_bump))
-    })?;
+            let vault_token_balance =
+                require_vault_ata(vault_ata, &mint_addr, &vault_addr, vault_ata_bump)?;
+            let totals = VaultTotals {
+                total_allocated: v.total_allocated(),
+                total_claimed: v.total_claimed(),
+            };
+            let active_entries = v.quotas()?.len()?;
+            if !logic::can_close_vault(totals, active_entries, vault_token_balance) {
+                return Err(VaultError::VaultNotEmpty.into());
+            }
+            Ok((mint_addr, bump, rent_payer_bump))
+        })?;
 
     // Close the canonical vault ATA so its rent returns to `destination`.
     let bump_slice = [bump];

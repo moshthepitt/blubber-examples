@@ -30,8 +30,8 @@ export const AgentSessionSchema = b.struct({
   expires_at: b.fixedOption(b.i64()),
   status: SessionStatusSchema,
   label: b.str(),
-  allowed_programs: b.flatSet(b.address()),
-  mint_limits: b.flatMap(b.address(), SpendWindowSchema),
+  allowed_programs: b.set(b.address()),
+  mint_limits: b.map(b.address(), SpendWindowSchema),
 });
 export type AgentSession = Infer<typeof AgentSessionSchema>;
 export type AgentSessionInput = InferInput<typeof AgentSessionSchema>;
@@ -65,8 +65,8 @@ export const ProposalSchema = b.struct({
   destination: b.address(),
   status: ProposalStatusSchema,
   memo: b.str(),
-  approvals: b.flatSet(b.address()),
-  calldata: b.flatList(b.u8()),
+  approvals: b.set(b.address()),
+  calldata: b.list(b.u8()),
 });
 export type Proposal = Infer<typeof ProposalSchema>;
 export type ProposalInput = InferInput<typeof ProposalSchema>;
@@ -85,11 +85,11 @@ export const AgentWallet = b.account('AgentWallet', {
   paused: b.bool(),
   active_sessions: b.u32(),
   active_escalations: b.u32(),
-  guardians: b.flatSet(b.address()),
-  sessions: b.flatMap(b.address(), AgentSessionSchema),
-  escalations: b.flatMap(b.u64(), ProposalSchema),
+  guardians: b.set(b.address()),
+  sessions: b.map(b.address(), AgentSessionSchema),
+  escalations: b.map(b.u64(), ProposalSchema),
 }).assertContract({
-  discriminatorHex: '1bc7a3bea2d091fe',
+  discriminatorHex: '6478bb1a87cfa35c',
   minAccountLen: 99,
   fixedPrefixLen: 63,
 });

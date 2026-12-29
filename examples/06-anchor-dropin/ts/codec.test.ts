@@ -28,6 +28,7 @@ describe('06-anchor-dropin TypeScript schema & Codama adapter', () => {
     const decoded = TreasuryLedger.decode(bytes);
     const decodedViaCodama = codamaCodec.decode(bytes);
     const view = TreasuryLedger.view(bytes);
+    const verified = TreasuryLedger.viewVerified(bytes);
 
     assert.equal(decoded.authority, authority);
     assert.equal(decoded.fee_bps, 75);
@@ -38,6 +39,7 @@ describe('06-anchor-dropin TypeScript schema & Codama adapter', () => {
     ]);
     assert.equal(view.get('balances').get(alice), 1_000n);
     assert.equal(view.get('balances').get(bob), 2_500n);
+    assert.equal(verified.get('balances').get(alice), 1_000n);
     assert.deepEqual(decodedViaCodama, decoded);
   });
 
@@ -53,10 +55,12 @@ describe('06-anchor-dropin TypeScript schema & Codama adapter', () => {
     });
     const decoded = codamaCodec.decode(bytes);
     const view = BalanceLedger.view(bytes);
+    const verified = BalanceLedger.viewVerified(bytes);
 
     assert.equal(decoded.authority, authority);
     assert.equal(decoded.fee_bps, 50);
     assert.deepEqual(decoded.balances, [[holder, 9_999n]]);
     assert.equal(view.get('balances').get(holder), 9_999n);
+    assert.equal(verified.get('balances').get(holder), 9_999n);
   });
 });

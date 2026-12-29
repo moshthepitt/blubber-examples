@@ -5,7 +5,7 @@
 
 #![forbid(unsafe_code)]
 
-use blubber::collections::FlatMapRef;
+use blubber::collections::MapRef;
 use blubber::{Account, Address, ErrorKind, Schema};
 use blubber_example_clob::{
     logic, AsksBook, BidsBook, MarketHeader, MarketHeaderRef, OrderSlot, Seats,
@@ -215,7 +215,7 @@ pub fn decode_market_fixed_prefix(
 /// Decode the top-of-book entry from the tail of a `BidsBook` or `AsksBook` map.
 fn decode_top_of_book(
     side: logic::Side,
-    orders: FlatMapRef<'_, u128, OrderSlot>,
+    orders: MapRef<'_, u128, OrderSlot>,
 ) -> Result<Option<TopOfBook>, blubber::Error> {
     let mut last = None;
     for item in orders.iter()? {
@@ -446,7 +446,7 @@ mod tests {
         .unwrap();
         let bids_len = BidsBook::edit(&mut bids_buf, |mut bids| {
             bids.orders().insert(
-                logic::encode_bid_key(100, 1),
+                &logic::encode_bid_key(100, 1),
                 OrderSlot {
                     maker: alice,
                     base_lots: 5,
@@ -454,7 +454,7 @@ mod tests {
                 },
             )?;
             bids.orders().insert(
-                logic::encode_bid_key(105, 3),
+                &logic::encode_bid_key(105, 3),
                 OrderSlot {
                     maker: bob,
                     base_lots: 9,
@@ -463,7 +463,7 @@ mod tests {
             )?;
             // Earlier seq at same best price (105, seq 2) beats (105, seq 3).
             bids.orders().insert(
-                logic::encode_bid_key(105, 2),
+                &logic::encode_bid_key(105, 2),
                 OrderSlot {
                     maker: alice,
                     base_lots: 12,
@@ -498,7 +498,7 @@ mod tests {
         .unwrap();
         let asks_len = AsksBook::edit(&mut asks_buf, |mut asks| {
             asks.orders().insert(
-                logic::encode_ask_key(112, 1),
+                &logic::encode_ask_key(112, 1),
                 OrderSlot {
                     maker: bob,
                     base_lots: 8,
@@ -506,7 +506,7 @@ mod tests {
                 },
             )?;
             asks.orders().insert(
-                logic::encode_ask_key(108, 5),
+                &logic::encode_ask_key(108, 5),
                 OrderSlot {
                     maker: bob,
                     base_lots: 4,
@@ -515,7 +515,7 @@ mod tests {
             )?;
             // Earlier seq at same lowest price (108, seq 4) beats (108, seq 5).
             asks.orders().insert(
-                logic::encode_ask_key(108, 4),
+                &logic::encode_ask_key(108, 4),
                 OrderSlot {
                     maker: alice,
                     base_lots: 7,
@@ -556,8 +556,8 @@ mod tests {
             open_orders: 0,
         };
         let seats_len = Seats::edit(&mut seats_buf, |mut seats| {
-            seats.entries().insert(alice, zero)?;
-            seats.entries().insert(bob, zero)?;
+            seats.entries().insert(&alice, zero)?;
+            seats.entries().insert(&bob, zero)?;
             Ok(seats.used_len() as usize)
         })
         .unwrap();
@@ -807,8 +807,8 @@ mod tests {
             client_order_id: 1,
         };
         let bids_len = BidsBook::edit(&mut bids_buf, |mut bids| {
-            bids.orders().insert(k1, slot)?;
-            bids.orders().insert(k2, slot)?;
+            bids.orders().insert(&k1, slot)?;
+            bids.orders().insert(&k2, slot)?;
             Ok(bids.used_len() as usize)
         })
         .unwrap();
@@ -844,8 +844,8 @@ mod tests {
         let ak1 = logic::encode_ask_key(112, 1);
         let ak2 = logic::encode_ask_key(108, 2);
         let asks_len = AsksBook::edit(&mut asks_buf, |mut asks| {
-            asks.orders().insert(ak1, slot)?;
-            asks.orders().insert(ak2, slot)?;
+            asks.orders().insert(&ak1, slot)?;
+            asks.orders().insert(&ak2, slot)?;
             Ok(asks.used_len() as usize)
         })
         .unwrap();
@@ -886,8 +886,8 @@ mod tests {
             open_orders: 0,
         };
         let seats_len = Seats::edit(&mut seats_buf, |mut seats| {
-            seats.entries().insert(alice, bal)?;
-            seats.entries().insert(bob, bal)?;
+            seats.entries().insert(&alice, bal)?;
+            seats.entries().insert(&bob, bal)?;
             Ok(seats.used_len() as usize)
         })
         .unwrap();

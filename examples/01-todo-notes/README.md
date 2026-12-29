@@ -19,7 +19,7 @@ Each owner gets one `Board` PDA (`seeds = ["board", owner]`) with a 54-byte fixe
 +-----------------------------------------------------------------+
 | Variable tail                                                   |
 |   title: Str                        (UTF-8, max 128 B)          |
-|   tasks: FlatList<Task>                                         |
+|   tasks: List<Task>                                             |
 |     +-- 48 B fixed prefix per Task:                             |
 |           4 B  id: u32                                          |
 |           9 B  due_at: FixedOption<i64>   (fixed slot)          |

@@ -2,12 +2,12 @@
 //!
 //! Architecture: four static PDAs on Blubber:
 //! - [`MarketHeader`]: market config, vault addresses, sequence counter, totals, and label.
-//! - [`BidsBook`]: sole-variable-field `FlatMap<u128, OrderSlot>` with best bid at the tail.
-//! - [`AsksBook`]: sole-variable-field `FlatMap<u128, OrderSlot>` with best ask at the tail.
-//! - [`Seats`]: sole-variable-field `FlatMap<Address, SeatBalance>` with in-place
+//! - [`BidsBook`]: sole-variable-field `Map<u128, OrderSlot>` with best bid at the tail.
+//! - [`AsksBook`]: sole-variable-field `Map<u128, OrderSlot>` with best ask at the tail.
+//! - [`Seats`]: sole-variable-field `Map<Address, SeatBalance>` with in-place
 //!   `at_mut` and `get_disjoint_mut` settlement.
 
-use blubber::{Address, FlatMap, Str};
+use blubber::{Address, Map, Str};
 
 /// Fixed 48-byte resting order value (64-byte entry stride with its 16-byte `u128` key).
 #[blubber::record(fixed)]
@@ -69,7 +69,7 @@ pub struct MarketHeader {
 pub struct BidsBook {
     pub market: Address,
     pub bump: u8,
-    pub orders: FlatMap<u128, OrderSlot>,
+    pub orders: Map<u128, OrderSlot>,
 }
 
 /// Resting ask book PDA (`[b"asks", market]`).
@@ -80,7 +80,7 @@ pub struct BidsBook {
 pub struct AsksBook {
     pub market: Address,
     pub bump: u8,
-    pub orders: FlatMap<u128, OrderSlot>,
+    pub orders: Map<u128, OrderSlot>,
 }
 
 /// Trader balance sheet PDA (`[b"seats", market]`).
@@ -90,5 +90,5 @@ pub struct AsksBook {
 pub struct Seats {
     pub market: Address,
     pub bump: u8,
-    pub entries: FlatMap<Address, SeatBalance>,
+    pub entries: Map<Address, SeatBalance>,
 }

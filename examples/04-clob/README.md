@@ -6,9 +6,9 @@ A central limit order book built across 4 static PDAs (program-owned addresses) 
 
 Rent uses Solana's standard formula `((bytes + 128) * 6,960) / 1e9` SOL including two 165-byte SPL Token vaults ([Phoenix](https://github.com/Ellipsis-Labs/phoenix-v1) `6ae54af`, [Manifest](https://github.com/CKS-Systems/manifest) `5f4272e`):
 
-| Dimension | `04-clob` (Blubber `0.6.0`) | Phoenix v1 (`sokoban`) | Manifest (`hypertree`) |
+| Dimension | `04-clob` (Blubber `0.7.0`) | Phoenix v1 (`sokoban`) | Manifest (`hypertree`) |
 | --- | --- | --- | --- |
-| Core data structure | Three flat sorted `FlatMap` arrays across separate PDAs, best price at tail | Three fixed-size array red-black trees in one account | Three interleaved red-black trees + free list in one dynamic account |
+| Core data structure | Three flat sorted `Map` arrays across separate PDAs, best price at tail | Three fixed-size array red-black trees in one account | Three interleaved red-black trees + free list in one dynamic account |
 | Bytes per order / seat | **64 B** order · **72 B** seat | 64 B order · 144 B + 128 B PDA seat | 80 B order · 80 B seat |
 | Market creation rent | 0.046 SOL (4 PDAs + 2 vaults) | 0.596–12.000 SOL (12 fixed sizes) | **0.0073 SOL** (1 market + 2 vaults) |
 | Rent at 2,048 orders/side, 128 seats | **1.899 SOL** exact (1.935 w/ spare) | 1.965 SOL (2.193 w/ `Seat` PDAs) | 2.360 SOL (w/ 2 spare blocks) |
@@ -39,7 +39,7 @@ Every mutable map is the sole variable field of its own PDA (`BOOK_SPARE_BYTES =
                 +------------------+ +------------------+ +------------------+ +------------------+
                 | BidsBook PDA     | | AsksBook PDA     | | Seats PDA        | | SPL Token Vaults |
                 | ["bids", market] | | ["asks", market] | | ["seats",market] | | Standard ATAs    |
-                | FlatMap<u128,    | | FlatMap<u128,    | | FlatMap<Address, | | owner = market   |
+                | Map<u128,        | | Map<u128,        | | Map<Address,     | | owner = market   |
                 |  OrderSlot>      | |  OrderSlot>      | |  SeatBalance>    | | base + quote     |
                 | Best at tail     | | Best at tail     | | In-place edit    | | CreateIdempotent |
                 +------------------+ +------------------+ +------------------+ +------------------+
@@ -56,7 +56,7 @@ Blubber maps sort keys ascending, so encoding the best price and earliest sequen
 - **Dust, overflow & per-seat order guards:** Rejects asks where `quote_atoms + taker_fee` overflows `u64`, rejects tiny bids whose single-lot quote value is eaten by fees, caps every seat at `128` resting orders, and aborts on self-trades when requested.
 - **Pause never traps user funds:** `SetPaused(true)` halts new orders, deposits and swaps while leaving `CancelOrder`, cancel-only `BatchUpdate`, `Withdraw`, and `CloseSeat` open. Authority eviction only removes *empty* seats while paused and permanently latches `closing = true` so the authority can't bounce pause to harvest pooled rent.
 - **4 KiB minimum spare threshold on shrink:** `ReclaimRent` only trims a book or seats PDA once idle spare bytes reach `4,096 B`, preventing resize thrashing while returning freed rent to `recipient`.
-- **Zero-decode client & indexer reads:** `bidsBookKit.viewUnchecked(raw)` / `asksBookKit.viewUnchecked(raw)` run `O(log N)` key lookups straight on raw account bytes (or `.view(raw)` for full validation), `marketHeaderKit.fetchFixedPrefix` skips trailing labels, and [`indexer/src/lib.rs`](indexer/src/lib.rs) decodes accounts for Rust pipelines.
+- **Zero-decode client & indexer reads:** `bidsBookKit.view(raw)` / `asksBookKit.view(raw)` run `O(log N)` key lookups straight on raw account bytes (or `.viewVerified(raw)` for full validation), `marketHeaderKit.fetchFixedPrefix` skips trailing labels, and [`indexer/src/lib.rs`](indexer/src/lib.rs) decodes accounts for Rust pipelines.
 
 ## Instructions
 

@@ -1,4 +1,4 @@
-//! Integration tests for the Blubber 0.6.0 Anchor `&mut [u8]` drop-in example.
+//! Integration tests for the Blubber 0.7.0 Anchor `&mut [u8]` drop-in example.
 
 #![forbid(unsafe_code)]
 
@@ -51,7 +51,7 @@ fn rent_comparison_fixed_zero_copy_slab_vs_blubber() {
     assert_eq!(slab_rent, 72_439_680); // 0.07243968 SOL
 
     // `TreasuryLedger` (0 notes):
-    // 16 B header + 34 B fixed prefix + 4 B var dir + 4 B FlatMap hdr + 4 B empty ChunkedList hdr = 62 B base, + 40 B per entry.
+    // 16 B header + 34 B fixed prefix + 4 B var dir + 4 B Map hdr + 4 B empty List hdr = 62 B base, + 40 B per entry.
     for (count, expected_bytes) in [(0usize, 62usize), (5, 262), (20, 862), (50, 2_062)] {
         let entries: Vec<(Address, u64)> = (1..=count)
             .map(|i| (addr(i as u8), (i as u64) * 1_000))
@@ -107,7 +107,7 @@ fn anchor_mut_slice_init_and_disjoint_edit() {
         "invoice-42",
     )
     .unwrap();
-    // First item in empty ChunkedList<Str> adds 4 B chunk_count + 2 B chunk_hdr + 10 B payload = 16 B.
+    // First item in empty List<Str> adds 4 B chunk_count + 2 B chunk_hdr + 10 B payload = 16 B.
     assert_eq!(after_used, init_used + 16);
 
     // 16-byte account header checks: ver == 2, flags == 0, edit_gen == 1 after one edit.
@@ -237,7 +237,7 @@ fn same_pda_zero_copy_slab_to_compact_blubber_and_rent_refund() {
         migrate_zero_copy_slab(account.try_borrow_mut_data(), auth, 75, "migrated").unwrap();
     assert_eq!(receipt.old_len, 10_280);
     assert_eq!(receipt.migrated_entries, 20);
-    // 862 B (20 entries, empty notes) + 6 B (ChunkedList non-empty hdr) + 8 B ("migrated") = 876 B.
+    // 862 B (20 entries, empty notes) + 6 B (List non-empty hdr) + 8 B ("migrated") = 876 B.
     assert_eq!(receipt.new_len, 862 + 6 + "migrated".len());
     assert_eq!(receipt.new_len, 876);
     assert_eq!(
@@ -390,11 +390,11 @@ fn zero_writes_on_capacity_error() {
 #[test]
 fn exports_schema_json_for_blubber_codegen_codama() {
     let json = export_anchor_schema_json().unwrap();
-    assert!(json.contains("\"version\": 2"));
+    assert!(json.contains("\"version\": 3"));
     assert!(json.contains("\"TreasuryLedger\""));
     assert!(json.contains("\"BalanceLedger\""));
-    assert!(json.contains("\"flatMap\""));
-    assert!(json.contains("\"chunkedList\""));
+    assert!(json.contains("\"map\""));
+    assert!(json.contains("\"list\""));
     assert!(json.contains("\"balances\""));
     assert!(json.contains("\"notes\""));
 }

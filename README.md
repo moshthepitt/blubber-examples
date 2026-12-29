@@ -1,6 +1,6 @@
 # blubber-examples
 
-Five Solana programs built with [Pinocchio](https://github.com/anza-xyz/pinocchio) (`0.12`) and [`blubber`](https://crates.io/crates/blubber) (`0.6.0`), plus a drop-in library for existing Anchor codebases.
+Five Solana programs built with [Pinocchio](https://github.com/anza-xyz/pinocchio) (`0.12`) and [`blubber`](https://crates.io/crates/blubber) (`0.7.0`), plus a drop-in library for existing Anchor codebases.
 
 On Solana you usually end up picking between three awkward storage patterns: overpaying upfront rent for fixed-size `#[account(zero_copy)]` arrays, copying whole Borsh accounts onto the 32 KiB heap until they run out of memory, or spawning one PDA (program-owned address) per record and paying 128 bytes of account-header rent every time. These examples show how programs look when accounts hold growable maps, lists and strings directly in place on raw account bytes, grow on demand, and refund rent when they shrink.
 

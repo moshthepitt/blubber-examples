@@ -1,7 +1,7 @@
 //! Bonding-curve token launchpad built with Pinocchio and Blubber.
 //!
-//! Stores curve reserves, metadata (`Str`), tags (`ChunkedList<Str>`), fee splits
-//! (`FlatList<FeeShare>`), presale caps (`FlatMap<Address, u64>`), and graduation state
+//! Stores curve reserves, metadata (`Str`), tags (`List<Str>`), fee splits
+//! (`List<FeeShare>`), presale caps (`Map<Address, u64>`), and graduation state
 //! (`GraduationTarget`) in one account. Reserves sit in the fixed part of the
 //! account so swaps touch no heap and RPC clients can stream prices with `dataSlice`.
 
@@ -27,7 +27,7 @@ use blubber::pinocchio_sdk::{
     sysvars::{clock::Clock, rent::Rent, Sysvar},
     AccountView, Address, ProgramResult,
 };
-use blubber::{ChunkedList, ErrorKind, FixedOption, Str};
+use blubber::{ErrorKind, FixedOption, List, Str};
 use pinocchio_system::instructions::Transfer;
 
 use logic::CurveMathError;
@@ -201,7 +201,7 @@ fn ix_launch_curve(
 
     // Read launch defaults from GlobalConfig (verified canonical PDA).
     let (v_sol, v_tok, fee_bps) = pinocchio::account_readonly::<GlobalConfig>(global, program_id)
-        .read(|g| -> Result<(u64, u64, u16), ProgramError> {
+        .read(|g| {
         require_pda_address_with_bump(&global_addr, program_id, &[GLOBAL_SEED], g.bump())?;
         if g.paused()? {
             return Err(LaunchpadError::Paused.into());
@@ -302,7 +302,7 @@ fn ix_set_presale_cap(
     require_system_program(system_program)?;
 
     // Authorise creator and curve state before any resize or rent CPI.
-    let op = pinocchio::account::<Curve>(curve, program_id).authorize(|c| -> ProgramResult {
+    let op = pinocchio::account::<Curve>(curve, program_id).authorize(|c| {
         verify_curve_creator(&c, &creator_addr, &curve_addr, program_id)?;
         if c.complete()? {
             return Err(LaunchpadError::CurveComplete.into());
@@ -313,7 +313,7 @@ fn ix_set_presale_cap(
     // Setting `max_sol == 0` removes the buyer (and shrinks with a rent refund)
     // so the creator can revoke entries or re-open public trading.
     if max_sol == 0 {
-        let removed = op.edit(|mut c| c.presale_allowlist().remove(&buyer))?;
+        let removed = op.edit(|mut c| Ok(c.presale_allowlist().remove(&buyer)?))?;
         if removed {
             pinocchio::account::<Curve>(curve, program_id)
                 .skip_auth()
@@ -329,8 +329,8 @@ fn ix_set_presale_cap(
             system_program,
         },
     })?
-    .edit(|mut c| -> ProgramResult {
-        let _ = c.presale_allowlist().upsert(buyer, max_sol)?;
+    .edit(|mut c| {
+        let _ = c.presale_allowlist().upsert(&buyer, max_sol)?;
         Ok(())
     })?;
     pinocchio::account::<Curve>(curve, program_id)
@@ -359,21 +359,19 @@ fn ix_buy(
     require_all_distinct(&[curve, sol_vault, buyer, fee_vault])?;
     require_system_program(system_program)?;
 
-    let (expected_fee_vault, grad_threshold) = pinocchio::account_readonly::<GlobalConfig>(
-        global, program_id,
-    )
-    .read(|g| -> Result<(Address, u64), ProgramError> {
-        require_pda_address_with_bump(&global_addr, program_id, &[GLOBAL_SEED], g.bump())?;
-        if g.paused()? {
-            return Err(LaunchpadError::Paused.into());
-        }
-        Ok((g.fee_vault(), g.graduation_sol_threshold()))
-    })?;
+    let (expected_fee_vault, grad_threshold) =
+        pinocchio::account_readonly::<GlobalConfig>(global, program_id).read(|g| {
+            require_pda_address_with_bump(&global_addr, program_id, &[GLOBAL_SEED], g.bump())?;
+            if g.paused()? {
+                return Err(LaunchpadError::Paused.into());
+            }
+            Ok((g.fee_vault(), g.graduation_sol_threshold()))
+        })?;
     require_authority(expected_fee_vault, fee_vault.address())?;
 
     // Buy edits only fixed fields, so no resize or heap allocation happens.
     let (net_sol_in, fee_lamports) = pinocchio::account::<Curve>(curve, program_id)
-        .authorize(|c| -> ProgramResult {
+        .authorize(|c| {
             let mint = c.mint();
             require_pda_address_with_bump(
                 &curve_addr,
@@ -392,7 +390,7 @@ fn ix_buy(
             }
             Ok(())
         })?
-        .edit(|mut c| -> Result<(u64, u64), ProgramError> {
+        .edit(|mut c| {
             // If presale allowlist is active (non-empty), enforce and update buyer's
             // remaining cap in place with a single binary search.
             if !c.presale_allowlist().is_empty()? {
@@ -474,7 +472,7 @@ fn ix_update_metadata(
     require_distinct(curve, creator)?;
 
     let tag_bytes = match new_tag {
-        Some(t) => ChunkedList::<Str>::push_bytes(t.len() as u32)?,
+        Some(t) => List::<Str>::push_var_bytes(t.len() as u32)?,
         None => 0,
     };
     let extra = (new_uri.len() as u32)
@@ -483,7 +481,7 @@ fn ix_update_metadata(
 
     // Authorise creator and graduation state before any resize or rent CPI.
     pinocchio::account::<Curve>(curve, program_id)
-        .authorize(|c| -> ProgramResult {
+        .authorize(|c| {
             verify_curve_creator(&c, &creator_addr, &curve_addr, program_id)?;
             if c.graduation_ts()?.0.is_some()
                 || !matches!(c.graduation_target()?, GraduationTargetRef::Pending)
@@ -499,7 +497,7 @@ fn ix_update_metadata(
                 system_program,
             },
         })?
-        .edit(|mut c| -> ProgramResult {
+        .edit(|mut c| {
             c.uri().set(new_uri)?;
             if let Some(tag) = new_tag {
                 c.tags().push(tag)?;
@@ -546,7 +544,7 @@ fn ix_graduate(
 
     // Authorise creator and graduation readiness before any resize or rent CPI.
     pinocchio::account::<Curve>(curve, program_id)
-        .authorize(|c| -> ProgramResult {
+        .authorize(|c| {
             verify_curve_creator(&c, &creator_addr, &curve_addr, program_id)?;
             if !c.complete()? {
                 return Err(LaunchpadError::CurveNotReady.into());
@@ -565,7 +563,7 @@ fn ix_graduate(
                 system_program,
             },
         })?
-        .edit(|mut c| -> ProgramResult {
+        .edit(|mut c| {
             c.set_graduation_ts(FixedOption::some(now));
             // Clear presale allowlist upon graduation and set graduation target.
             c.presale_allowlist().clear()?;

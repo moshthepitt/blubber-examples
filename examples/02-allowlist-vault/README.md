@@ -18,7 +18,7 @@ Each `(authority, mint)` pair owns one `VaultConfig` PDA, one System-owned `rent
 |   16 B  total_allocated: u64, total_claimed: u64                  |
 +-------------------------------------------------------------------+
 | Variable tail                                                     |
-|   quotas: FlatMap<Address, QuotaEntry>   (57 B per user)          |
+|   quotas: Map<Address, QuotaEntry>       (57 B per user)          |
 |     +-- QuotaEntry (25 B fixed): max_amount, claimed, expires_at  |
 +-------------------------+-----------------------------------------+
                           |
@@ -38,7 +38,7 @@ Each `(authority, mint)` pair owns one `VaultConfig` PDA, one System-owned `rent
 - **Grief-proof vault setup:** `InitVault` uses `pinocchio::create` (handles 1-lamport pre-funded PDAs) and `CreateIdempotent` (safe even if pre-created) for `vault_ata`, then verifies the default ATA address, mint, owner, and that no delegate or close authority is set.
 - **Reentrancy-locked SPL Token claims:** `Claim` updates the user's quota and `total_claimed` in place (`Grow::None`) *before* calling SPL Token `Transfer` inside `cpi_locked`, which locks the 16-byte header during the external call and re-verifies it on return.
 - **Batched expired cleanup with live rent refunds:** `PurgeExpired` removes up to 32 expired entries per call (two 16-key sorted passes via `remove_sorted`), updates `total_allocated`, and returns freed rent to `rent_payer` via `RefundPolicy::IfRentExempt`.
-- **`O(log N)` client lookups without decoding the map:** Off-chain code can call `vaultKit.viewUnchecked(raw).data.get('quotas').get(beneficiary)` to binary-search raw account bytes directly instead of deserialising every user (or `vaultKit.view(raw)` for full validation).
+- **`O(log N)` client lookups without decoding the map:** Off-chain code can call `vaultKit.view(raw).data.get('quotas').get(beneficiary)` to binary-search raw account bytes directly instead of deserialising every user (or `vaultKit.viewVerified(raw)` for full validation).
 
 ## Instructions
 

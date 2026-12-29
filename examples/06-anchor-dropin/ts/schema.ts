@@ -5,17 +5,17 @@ import { kitAccount, kitRegistry, type AddressLike } from 'blubber-client/kit';
 
 /**
  * Compact growable ledger replacing a fixed-capacity `#[account(zero_copy)]` slab.
- * Stores balances in a compact sorted `FlatMap<Address, u64>` (`40 B` per active entry,
- * supporting `get_disjoint_mut`) and variable-length audit notes in a `ChunkedList<Str>`
+ * Stores balances in a compact sorted `Map<Address, u64>` (`40 B` per active entry,
+ * supporting `get_disjoint_mut`) and variable-length audit notes in a `List<Str>`
  * without paying upfront for unused slots.
  */
 export const TreasuryLedger = b.account('TreasuryLedger', {
   authority: b.address(),
   fee_bps: b.u16(),
-  balances: b.flatMap(b.address(), b.u64()),
-  notes: b.chunkedList(b.str(), 32),
+  balances: b.map(b.address(), b.u64()),
+  notes: b.list(b.str()),
 }).assertContract({
-  discriminatorHex: 'b9c71d7a3515104a',
+  discriminatorHex: '8eee17f57cdc361c',
   minAccountLen: 62,
   fixedPrefixLen: 34,
 });
@@ -24,16 +24,16 @@ export type TreasuryLedgerInput = InferInput<typeof TreasuryLedger>;
 export const createTreasuryLedgerKit = (programAddress: AddressLike) => kitAccount(TreasuryLedger, programAddress);
 
 /**
- * Single-collection ledger whose trailing `FlatMap<Address, u64>` matches Anchor's Borsh
+ * Single-collection ledger whose trailing `Map<Address, u64>` matches Anchor's Borsh
  * `BTreeMap<Pubkey, u64>` payload byte-for-byte, allowing in-place migration with no heap
  * allocation via [`blubber::transform::migrate_from_prefix`].
  */
 export const BalanceLedger = b.account('BalanceLedger', {
   authority: b.address(),
   fee_bps: b.u16(),
-  balances: b.flatMap(b.address(), b.u64()),
+  balances: b.map(b.address(), b.u64()),
 }).assertContract({
-  discriminatorHex: '7e59a16afc5fbb84',
+  discriminatorHex: '1fe14f143c47dd36',
   minAccountLen: 54,
   fixedPrefixLen: 34,
 });

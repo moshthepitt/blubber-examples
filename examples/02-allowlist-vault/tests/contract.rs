@@ -48,7 +48,7 @@ fn host_slice_store_quota_map_roundtrip() {
     .unwrap();
     VaultConfig::edit(&mut backing, |mut vault| {
         vault.quotas().insert(
-            alice,
+            &alice,
             QuotaEntry {
                 max_amount: 1_000,
                 claimed: 0,

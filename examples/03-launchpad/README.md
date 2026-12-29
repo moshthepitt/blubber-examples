@@ -26,8 +26,8 @@ One singleton `GlobalConfig` PDA stores protocol defaults, while each launched t
 +-------------------------------------------------------------------+
 | Variable tail (skipped by fixed-prefix `dataSlice` decoders)      |
 |   name (<= 64 B), symbol (<= 16 B), uri (<= 200 B)                |
-|   tags: ChunkedList<Str, 32>      fee_splits: FlatList<FeeShare>  |
-|   presale_allowlist: FlatMap<Address, u64> (cleared on graduate)  |
+|   tags: List<Str>                 fee_splits: List<FeeShare>      |
+|   presale_allowlist: Map<Address, u64> (cleared on graduate)      |
 |   graduation_target: Pending | Raydium { pool } | CustomDex {..}  |
 +---------------------------+---------------------------------------+
                             |

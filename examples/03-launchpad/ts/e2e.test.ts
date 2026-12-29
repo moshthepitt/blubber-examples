@@ -452,6 +452,7 @@ describe('03-launchpad live LiteSVM E2E', () => {
     const viewedCurve2 = curveKit.view(rawCurve2);
     assert.equal(viewedCurve2.data.get('complete'), true);
     assert.equal(viewedCurve2.data.get('symbol'), 'BDOG');
+    assert.equal(curveKit.viewVerified(rawCurve2).data.get('symbol'), 'BDOG');
 
     // 5. Multi-account AccountsRegistry scan returns GlobalConfig + both Curves.
     const allAccounts = await registryKit.fetchProgram(client);

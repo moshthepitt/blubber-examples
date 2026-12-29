@@ -1,14 +1,14 @@
 //! Account and 3-level nested schemas for the single-PDA AI-agent smart account.
 //!
 //! Demonstrates 3-level nesting in a single Blubber account:
-//! `AgentWallet` -> `sessions: FlatMap<Address, AgentSession>` -> `AgentSession` ->
-//! `mint_limits: FlatMap<Address, SpendWindow>` + `allowed_programs: FlatSet<Address>` + `label: Str`,
-//! alongside `guardians: FlatSet<Address>` and `escalations: FlatMap<u64, Proposal>`.
+//! `AgentWallet` -> `sessions: Map<Address, AgentSession>` -> `AgentSession` ->
+//! `mint_limits: Map<Address, SpendWindow>` + `allowed_programs: Set<Address>` + `label: Str`,
+//! alongside `guardians: Set<Address>` and `escalations: Map<u64, Proposal>`.
 //!
 //! `xtask` exports compiled `EXPORT` metadata via `blubber::export_schema_json`
 //! and passes that JSON to `blubber-codegen` to generate `ts/schema.ts`.
 
-use blubber::{Address, FixedOption, FlatList, FlatMap, FlatSet, Str};
+use blubber::{Address, FixedOption, List, Map, Set, Str};
 
 /// Per-mint rolling-window spend policy stored inside `AgentSession.mint_limits`.
 #[blubber::record(fixed)]
@@ -60,9 +60,9 @@ pub struct AgentSession {
     /// Human-readable agent label (for example `"dca-bot"`).
     pub label: Str,
     /// Sorted unique set of allowlisted target program IDs this session may invoke.
-    pub allowed_programs: FlatSet<Address>,
+    pub allowed_programs: Set<Address>,
     /// Per-mint rolling spend limits (`mint -> SpendWindow`).
-    pub mint_limits: FlatMap<Address, SpendWindow>,
+    pub mint_limits: Map<Address, SpendWindow>,
 }
 
 /// Guardian-approved escalation proposal stored inside `AgentWallet.escalations`.
@@ -85,9 +85,9 @@ pub struct Proposal {
     /// Human-readable audit memo explaining the escalation.
     pub memo: Str,
     /// Sorted unique set of guardian addresses that have approved this proposal.
-    pub approvals: FlatSet<Address>,
+    pub approvals: Set<Address>,
     /// Opaque off-chain / CPI audit calldata bytes.
-    pub calldata: FlatList<u8>,
+    pub calldata: List<u8>,
 }
 
 /// Single-PDA AI-agent smart account and guardian multisig
@@ -113,9 +113,9 @@ pub struct AgentWallet {
     /// Fixed-prefix count of stored escalations (readable via RPC `dataSlice`).
     pub active_escalations: u32,
     /// Sorted unique set of guardian signer addresses (0-byte values).
-    pub guardians: FlatSet<Address>,
+    pub guardians: Set<Address>,
     /// Delegated AI-agent sessions keyed by agent signing public key.
-    pub sessions: FlatMap<Address, AgentSession>,
+    pub sessions: Map<Address, AgentSession>,
     /// Escalation proposals keyed by monotonically increasing `proposal_id`.
-    pub escalations: FlatMap<u64, Proposal>,
+    pub escalations: Map<u64, Proposal>,
 }

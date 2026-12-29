@@ -1,4 +1,4 @@
-//! Anchor drop-in pattern for Blubber 0.6.0.
+//! Anchor drop-in pattern for Blubber 0.7.0.
 //!
 //! Blubber operates directly on `&[u8]` and `&mut [u8]`, so any Anchor handler can
 //! borrow `account_info.try_borrow_mut_data()?` and call these functions with zero
@@ -70,7 +70,7 @@ pub fn init_treasury(
 }
 
 /// Transfer `amount` between three distinct keys (`from`, `to`, `fee_vault`) using
-/// `FlatMapMut::get_disjoint_mut` and append an audit `memo` to `ChunkedList<Str>`,
+/// `MapMut::get_disjoint_mut` and append an audit `memo` to `List<Str>`,
 /// directly on `&mut [u8]`.
 ///
 /// Validates authority, keys, balances and arithmetic before mutating, and executes
@@ -181,9 +181,9 @@ pub fn migrate_borsh_in_place(
     if fee_bps > 10_000 {
         return Err(ErrorKind::InvalidBoundary.into());
     }
-    // Validate preserved `BTreeMap<Pubkey, u64>` bytes against `FlatMap<Address, u64>`
+    // Validate preserved `BTreeMap<Pubkey, u64>` bytes against `Map<Address, u64>`
     // before moving any byte so failed migrations leave all bytes unchanged.
-    <FlatMap<Address, u64> as Schema>::validate(legacy_tail)?;
+    <Map<Address, u64> as Schema>::validate(legacy_tail)?;
 
     let old_prefix_u32 =
         u32::try_from(LEGACY_BORSH_PREFIX_LEN).map_err(|_| ErrorKind::ArithmeticOverflow)?;
@@ -265,7 +265,7 @@ pub fn migrate_zero_copy_slab(
         entries.push((owner, amount));
     }
 
-    // Canonical ascending key order for `FlatMap<Address, u64>`; reject duplicates before writing.
+    // Canonical ascending key order for `Map<Address, u64>`; reject duplicates before writing.
     entries.sort_unstable_by_key(|(addr, _)| addr.to_bytes());
     if entries.windows(2).any(|w| w[0].0 == w[1].0) {
         return Err(ErrorKind::DuplicateKey.into());

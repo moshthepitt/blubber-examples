@@ -69,8 +69,8 @@ function readSplTokenBalance(data: Uint8Array): bigint {
   return new DataView(data.buffer, data.byteOffset, data.byteLength).getBigUint64(64, true);
 }
 
-describe('05-agent-wallet off-chain 3-level codec & flatSet/flatList contract', () => {
-  it('encodes and decodes 3-level AgentWallet with flatSet sets, mint_limits map, and flatList(u8) calldata', () => {
+describe('05-agent-wallet off-chain 3-level codec & set/list contract', () => {
+  it('encodes and decodes 3-level AgentWallet with set sets, mint_limits map, and list(u8) calldata', () => {
     const owner = address('11111111111111111111111111111111');
     const guardian = address('TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA');
     const agent = address('ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL');
@@ -283,6 +283,10 @@ describe('05-agent-wallet live LiteSVM E2E', () => {
     const sessView = viewed.data.get('sessions').get(agent.address);
     assert.equal(sessView?.get('label'), 'dca-agent-v1');
     assert.equal(sessView?.get('mint_limits').get(mint.address)?.get('window_spent'), 400n);
+    assert.equal(
+      walletKit.viewVerified(rawWallet).data.get('sessions').get(agent.address)?.get('mint_limits').get(mint.address)?.get('window_spent'),
+      400n,
+    );
 
     // Fixed-prefix RPC dataSlice helper + where: filter
     const prefixes = await walletKit.fetchFixedPrefix(client, [walletPda]);
@@ -315,7 +319,7 @@ describe('05-agent-wallet live LiteSVM E2E', () => {
     );
     await send(owner, setPausedInstruction({ programAddress: PROGRAM_ID, wallet: walletPda, authority: owner, paused: false }));
 
-    // 5. ProposeEscalation with binary calldata (`b.flatList(b.u8())`), 2 approvals, ExecuteEscalation!
+    // 5. ProposeEscalation with binary calldata (`b.list(b.u8())`), 2 approvals, ExecuteEscalation!
     const calldata = new Uint8Array([0xca, 0xfe, 0xba, 0xbe, 0x99]);
     await send(
       agent,

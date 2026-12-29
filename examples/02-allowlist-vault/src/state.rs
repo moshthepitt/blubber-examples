@@ -3,7 +3,7 @@
 //! `xtask` exports compiled `EXPORT` metadata via `blubber::export_schema_json`
 //! and passes that JSON to `blubber-codegen` to generate `ts/schema.ts`.
 
-use blubber::{Address, FixedOption, FlatMap};
+use blubber::{Address, FixedOption, Map};
 
 /// Per-beneficiary claim quota stored in `VaultConfig.quotas`.
 #[blubber::record(fixed)]
@@ -37,5 +37,5 @@ pub struct VaultConfig {
     /// Cumulative tokens claimed across all beneficiaries.
     pub total_claimed: u64,
     /// Sorted map of allowlisted beneficiaries to their quota entries.
-    pub quotas: FlatMap<Address, QuotaEntry>,
+    pub quotas: Map<Address, QuotaEntry>,
 }

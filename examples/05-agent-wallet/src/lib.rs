@@ -2,10 +2,10 @@
 //!
 //! Shows:
 //! - True 3-level recursive nesting inside one PDA:
-//!   `AgentWallet` -> `sessions: FlatMap<Address, AgentSession>` -> `AgentSession` ->
-//!   `mint_limits: FlatMap<Address, SpendWindow>` + `allowed_programs: FlatSet<Address>` + `label: Str`
-//! - Sorted unique `FlatSet<Address>` for `guardians`, `allowed_programs`, and `approvals`
-//! - Guardian-multisig escalation queue (`FlatMap<u64, Proposal>`) with `calldata: FlatList<u8>`
+//!   `AgentWallet` -> `sessions: Map<Address, AgentSession>` -> `AgentSession` ->
+//!   `mint_limits: Map<Address, SpendWindow>` + `allowed_programs: Set<Address>` + `label: Str`
+//! - Sorted unique `Set<Address>` for `guardians`, `allowed_programs`, and `approvals`
+//! - Guardian-multisig escalation queue (`Map<u64, Proposal>`) with `calldata: List<u8>`
 //!   and epoch-based stale proposal invalidation
 //! - In-place `SpendWindow` updates on `AgentSpend` with zero resize and zero heap allocation
 //! - Authorise-before-grow (`pinocchio::account().authorize().grow().edit()`) and `cpi_locked`
@@ -24,7 +24,7 @@ pub use state::{
     ProposalStatus, SessionStatus, SpendWindow,
 };
 
-use blubber::collections::FlatSetRef;
+use blubber::collections::SetRef;
 use blubber::guard::{
     check_spl_token_account, require_authority, require_canonical_pda, require_distinct,
     require_pda_address_with_bump, require_program, require_signer, require_system_program,
@@ -184,7 +184,7 @@ fn verify_wallet_pda(
 #[inline(always)]
 fn is_owner_or_guardian(
     owner: &Address,
-    guardians: FlatSetRef<'_, Address>,
+    guardians: SetRef<'_, Address>,
     signer: &Address,
 ) -> Result<bool, ProgramError> {
     if address_eq(owner, signer) {
@@ -364,14 +364,14 @@ fn ix_init_wallet(
         },
     )?;
 
-    // Populate sorted unique `FlatSet<Address>` guardians using the pre-reserved spare capacity.
+    // Populate sorted unique `Set<Address>` guardians using the pre-reserved spare capacity.
     pinocchio::account::<AgentWallet>(wallet, program_id)
         .skip_auth()
-        .edit(|mut w| -> ProgramResult {
+        .edit(|mut w| {
             let mut gc = IxCursor::new(guardians_raw);
             for _ in 0..usize::from(guardians_count) {
                 let addr = gc.take_address()?;
-                let _ = w.guardians().insert(addr)?;
+                let _ = w.guardians().insert(&addr)?;
             }
             Ok(())
         })
@@ -413,7 +413,7 @@ fn ix_register_session(
 
     // Authorise owner, verify PDA, and check pause state before growing.
     pinocchio::account::<AgentWallet>(wallet, program_id)
-        .authorize(|w| -> ProgramResult {
+        .authorize(|w| {
             require_authority(w.owner(), &owner_addr)?;
             verify_wallet_pda(
                 &wallet_addr,
@@ -434,9 +434,9 @@ fn ix_register_session(
                 system_program,
             },
         })?
-        .edit(|mut w| -> ProgramResult {
+        .edit(|mut w| {
             let _ = w.sessions().upsert(
-                agent,
+                &agent,
                 AgentSessionInit {
                     expires_at,
                     status,
@@ -450,7 +450,7 @@ fn ix_register_session(
                 let mut pc = IxCursor::new(programs_raw);
                 for _ in 0..usize::from(programs_count) {
                     let prog = pc.take_address()?;
-                    let _ = progs.insert(prog)?;
+                    let _ = progs.insert(&prog)?;
                 }
             }
             if limits_count > 0 {
@@ -463,7 +463,7 @@ fn ix_register_session(
                     let window_secs = lc.take_i64()?;
                     let win = logic::validate_spend_window(per_tx_cap, window_cap, window_secs)
                         .map_err(map_policy_err)?;
-                    let _ = limits.upsert(mint, from_window_state(win))?;
+                    let _ = limits.upsert(&mint, from_window_state(win))?;
                 }
             }
             let session_count = w.sessions().len()?;
@@ -491,7 +491,7 @@ fn ix_revoke_session(
     require_distinct(wallet, recipient)?;
 
     pinocchio::account::<AgentWallet>(wallet, program_id)
-        .authorize(|w| -> ProgramResult {
+        .authorize(|w| {
             let owner = w.owner();
             verify_wallet_pda(&wallet_addr, &owner, w.salt(), w.vault_bump(), program_id)?;
             // Owner or any guardian may immediately revoke a session; freed rent always returns to owner.
@@ -500,7 +500,7 @@ fn ix_revoke_session(
             }
             require_authority(owner, &recipient_addr)
         })?
-        .edit(|mut w| -> ProgramResult {
+        .edit(|mut w| {
             if !w.sessions().remove(&agent)? {
                 return Err(AgentError::SessionNotFound.into());
             }
@@ -547,7 +547,7 @@ fn ix_agent_spend(
                 program_id,
             )
         })?
-        .edit(|mut w| -> Result<(Address, u64, u8), ProgramError> {
+        .edit(|mut w| {
             let owner = w.owner();
             let salt = w.salt();
             let vault_bump = w.vault_bump();
@@ -636,7 +636,7 @@ fn ix_propose_escalation(
 
     // Authorise proposer, check pause, queue cap (`MAX_ESCALATIONS`), amount, and expiry before growing.
     pinocchio::account::<AgentWallet>(wallet, program_id)
-        .authorize(|w| -> ProgramResult {
+        .authorize(|w| {
             let owner = w.owner();
             verify_wallet_pda(&wallet_addr, &owner, w.salt(), w.vault_bump(), program_id)?;
             let paused = w.paused()?;
@@ -669,13 +669,13 @@ fn ix_propose_escalation(
                 system_program,
             },
         })?
-        .edit(|mut w| -> ProgramResult {
+        .edit(|mut w| {
             let proposal_id = w.next_proposal_id();
             let next_id = logic::next_proposal_id(proposal_id).map_err(map_policy_err)?;
             let epoch = w.guardian_epoch();
             w.set_next_proposal_id(next_id);
             w.escalations().insert(
-                proposal_id,
+                &proposal_id,
                 ProposalInit {
                     proposer: proposer_addr,
                     epoch,
@@ -716,7 +716,7 @@ fn ix_approve_escalation(
 
     // Authorise guardian and validate proposal state before growing.
     pinocchio::account::<AgentWallet>(wallet, program_id)
-        .authorize(|w| -> ProgramResult {
+        .authorize(|w| {
             verify_wallet_pda(
                 &wallet_addr,
                 &w.owner(),
@@ -751,9 +751,9 @@ fn ix_approve_escalation(
                 system_program,
             },
         })?
-        .edit(|mut w| -> ProgramResult {
+        .edit(|mut w| {
             let mut approvals = w.escalations().at_mut(&proposal_id)?.approvals()?;
-            let _ = approvals.insert(guardian_addr)?;
+            let _ = approvals.insert(&guardian_addr)?;
             Ok(())
         })
 }
@@ -790,54 +790,51 @@ fn ix_execute_escalation(
                     program_id,
                 )
             })?
-            .edit(
-                |mut w| -> Result<(Address, u64, u8, Address, u64), ProgramError> {
-                    let owner = w.owner();
-                    let salt = w.salt();
-                    let vault_bump = w.vault_bump();
-                    let paused = w.paused()?;
-                    let wallet_epoch = w.guardian_epoch();
-                    let threshold = w.threshold();
+            .edit(|mut w| {
+                let owner = w.owner();
+                let salt = w.salt();
+                let vault_bump = w.vault_bump();
+                let paused = w.paused()?;
+                let wallet_epoch = w.guardian_epoch();
+                let threshold = w.threshold();
 
-                    let is_authorized =
-                        is_owner_or_guardian(&owner, w.guardians().as_ref()?, &executor_addr)?;
+                let is_authorized =
+                    is_owner_or_guardian(&owner, w.guardians().as_ref()?, &executor_addr)?;
 
-                    let mut proposal =
-                        w.escalations().at_mut(&proposal_id).map_err(|e| match e {
-                            blubber::Error::Fault {
-                                kind: ErrorKind::MissingKey,
-                                ..
-                            } => ProgramError::from(AgentError::ProposalNotFound),
-                            other => other.into(),
-                        })?;
-                    let is_pending = matches!(proposal.rb().status()?, ProposalStatus::Pending);
-                    let proposal_epoch = proposal.rb().epoch();
-                    let expires_at = proposal.rb().expires_at();
-                    let approvals_len = proposal.rb().approvals()?.len()?;
-                    let mint = proposal.rb().mint();
-                    let destination = proposal.rb().destination();
-                    let amount = proposal.rb().amount();
+                let mut proposal = w.escalations().at_mut(&proposal_id).map_err(|e| match e {
+                    blubber::Error::Fault {
+                        kind: ErrorKind::MissingKey,
+                        ..
+                    } => ProgramError::from(AgentError::ProposalNotFound),
+                    other => other.into(),
+                })?;
+                let is_pending = matches!(proposal.rb().status()?, ProposalStatus::Pending);
+                let proposal_epoch = proposal.rb().epoch();
+                let expires_at = proposal.rb().expires_at();
+                let approvals_len = proposal.rb().approvals()?.len()?;
+                let mint = proposal.rb().mint();
+                let destination = proposal.rb().destination();
+                let amount = proposal.rb().amount();
 
-                    logic::check_can_execute(
-                        paused,
-                        is_authorized,
-                        is_pending,
-                        proposal_epoch,
-                        wallet_epoch,
-                        now,
-                        expires_at,
-                        approvals_len,
-                        threshold,
-                    )
-                    .map_err(map_policy_err)?;
-                    if !address_eq(&destination, &dest_token_addr) {
-                        return Err(AgentError::DestinationMismatch.into());
-                    }
+                logic::check_can_execute(
+                    paused,
+                    is_authorized,
+                    is_pending,
+                    proposal_epoch,
+                    wallet_epoch,
+                    now,
+                    expires_at,
+                    approvals_len,
+                    threshold,
+                )
+                .map_err(map_policy_err)?;
+                if !address_eq(&destination, &dest_token_addr) {
+                    return Err(AgentError::DestinationMismatch.into());
+                }
 
-                    proposal.set_status(ProposalStatus::Executed { executed_at: now });
-                    Ok((owner, salt, vault_bump, mint, amount))
-                },
-            )?;
+                proposal.set_status(ProposalStatus::Executed { executed_at: now });
+                Ok((owner, salt, vault_bump, mint, amount))
+            })?;
 
     execute_wallet_token_transfer(
         program_id,
@@ -876,20 +873,18 @@ fn ix_update_guardians(
     require_system_program(system_program)?;
 
     // Authorise owner, check epoch overflow, and capture current guardian count before growth.
-    let old_len = pinocchio::account_readonly::<AgentWallet>(wallet, program_id).read(
-        |w| -> Result<u32, ProgramError> {
-            require_authority(w.owner(), &owner_addr)?;
-            verify_wallet_pda(
-                &wallet_addr,
-                &owner_addr,
-                w.salt(),
-                w.vault_bump(),
-                program_id,
-            )?;
-            let _ = logic::next_guardian_epoch(w.guardian_epoch()).map_err(map_policy_err)?;
-            Ok(w.guardians()?.len()?)
-        },
-    )?;
+    let old_len = pinocchio::account_readonly::<AgentWallet>(wallet, program_id).read(|w| {
+        require_authority(w.owner(), &owner_addr)?;
+        verify_wallet_pda(
+            &wallet_addr,
+            &owner_addr,
+            w.salt(),
+            w.vault_bump(),
+            program_id,
+        )?;
+        let _ = logic::next_guardian_epoch(w.guardian_epoch()).map_err(map_policy_err)?;
+        Ok(w.guardians()?.len()?)
+    })?;
 
     let new_len = u32::from(guardians_count);
     let grow = if new_len <= old_len {
@@ -906,7 +901,7 @@ fn ix_update_guardians(
     pinocchio::account::<AgentWallet>(wallet, program_id)
         .skip_auth()
         .grow(grow)?
-        .edit(|mut w| -> ProgramResult {
+        .edit(|mut w| {
             let next_epoch =
                 logic::next_guardian_epoch(w.guardian_epoch()).map_err(map_policy_err)?;
             w.set_guardian_epoch(next_epoch);
@@ -915,7 +910,7 @@ fn ix_update_guardians(
             let mut gc = IxCursor::new(guardians_raw);
             for _ in 0..usize::from(guardians_count) {
                 let addr = gc.take_address()?;
-                let _ = w.guardians().insert(addr)?;
+                let _ = w.guardians().insert(&addr)?;
             }
             Ok(())
         })
@@ -940,7 +935,7 @@ fn ix_prune_proposals(
     let now = Clock::get()?.unix_timestamp;
 
     pinocchio::account::<AgentWallet>(wallet, program_id)
-        .authorize(|w| -> ProgramResult {
+        .authorize(|w| {
             let owner = w.owner();
             verify_wallet_pda(&wallet_addr, &owner, w.salt(), w.vault_bump(), program_id)?;
             if !is_owner_or_guardian(&owner, w.guardians()?, &auth_addr)? {
@@ -948,7 +943,7 @@ fn ix_prune_proposals(
             }
             require_authority(owner, &recipient_addr)
         })?
-        .edit(|mut w| -> ProgramResult {
+        .edit(|mut w| {
             let wallet_epoch = w.guardian_epoch();
             // Bounded scan drains expired, executed, rejected, and stale-epoch proposals in batches.
             const BATCH: usize = 16;
@@ -1014,7 +1009,7 @@ fn ix_set_paused(
     require_distinct(wallet, authority)?;
 
     pinocchio::account::<AgentWallet>(wallet, program_id)
-        .authorize(|w| -> ProgramResult {
+        .authorize(|w| {
             let owner = w.owner();
             verify_wallet_pda(&wallet_addr, &owner, w.salt(), w.vault_bump(), program_id)?;
             let is_owner = address_eq(&owner, &auth_addr);
@@ -1028,7 +1023,7 @@ fn ix_set_paused(
             }
             Ok(())
         })?
-        .edit(|mut w| -> ProgramResult {
+        .edit(|mut w| {
             w.set_paused(paused);
             Ok(())
         })
@@ -1052,7 +1047,7 @@ fn ix_close_wallet(
     require_distinct(wallet, destination)?;
 
     pinocchio::account::<AgentWallet>(wallet, program_id)
-        .authorize(|w| -> ProgramResult {
+        .authorize(|w| {
             let stored_owner = w.owner();
             require_authority(stored_owner, &owner_addr)?;
             require_authority(stored_owner, &dest_addr)?;
@@ -1091,7 +1086,7 @@ fn ix_reject_escalation(
     let now = Clock::get()?.unix_timestamp;
 
     pinocchio::account::<AgentWallet>(wallet, program_id)
-        .authorize(|w| -> ProgramResult {
+        .authorize(|w| {
             let owner = w.owner();
             verify_wallet_pda(&wallet_addr, &owner, w.salt(), w.vault_bump(), program_id)?;
             if !is_owner_or_guardian(&owner, w.guardians()?, &auth_addr)? {
@@ -1099,7 +1094,7 @@ fn ix_reject_escalation(
             }
             Ok(())
         })?
-        .edit(|mut w| -> ProgramResult {
+        .edit(|mut w| {
             let mut proposal = w.escalations().at_mut(&proposal_id).map_err(|e| match e {
                 blubber::Error::Fault {
                     kind: ErrorKind::MissingKey,

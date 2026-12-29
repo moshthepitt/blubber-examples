@@ -5,11 +5,11 @@
 //! `#![forbid(unsafe_code)]`:
 //! - [`MarketHeader`]: config, canonical SPL Token vaults, monotonic sequence,
 //!   conservation totals, and trailing market label (fixed-prefix `dataSlice` ready).
-//! - [`BidsBook`]: sole-variable-field `FlatMap<u128, OrderSlot>` with best bid at
+//! - [`BidsBook`]: sole-variable-field `Map<u128, OrderSlot>` with best bid at
 //!   the tail (`(price << 64) | (u64::MAX - seq)`).
-//! - [`AsksBook`]: sole-variable-field `FlatMap<u128, OrderSlot>` with best ask at
+//! - [`AsksBook`]: sole-variable-field `Map<u128, OrderSlot>` with best ask at
 //!   the tail (`((u64::MAX - price) << 64) | (u64::MAX - seq)`).
-//! - [`Seats`]: sole-variable-field `FlatMap<Address, SeatBalance>` settled in place
+//! - [`Seats`]: sole-variable-field `Map<Address, SeatBalance>` settled in place
 //!   with `at_mut` and `get_disjoint_mut`.
 //!
 //! Every pricing, fee, matching, and custody transition delegates to [`logic`],
@@ -27,7 +27,7 @@ pub use state::{
     SeatBalance, Seats, SeatsInit, SeatsMut, SeatsRef,
 };
 
-use blubber::collections::{FlatMapMut, FlatMapRef};
+use blubber::collections::{MapMut, MapRef};
 use blubber::guard::{
     check_spl_token_account, require_all_distinct, require_authority, require_canonical_pda,
     require_distinct, require_pda_with_bump, require_program, require_signer,
@@ -331,35 +331,33 @@ fn load_market_snapshot(
     // MarketHeader accounts are only created by `ix_create_market` after
     // `require_canonical_pda`, and Blubber authenticates program ownership,
     // discriminator, and non-closed state on every open.
-    pinocchio::account_readonly::<MarketHeader>(market, program_id).read(
-        |m| -> Result<MarketSnapshot, ProgramError> {
-            Ok(MarketSnapshot {
-                authority: m.authority(),
-                base_mint: m.base_mint(),
-                quote_mint: m.quote_mint(),
-                base_vault: m.base_vault(),
-                quote_vault: m.quote_vault(),
-                bump: m.bump(),
-                paused: m.paused()?,
-                closing: m.closing()?,
-                params: MarketParams {
-                    base_lot_size: m.base_lot_size(),
-                    quote_lot_size: m.quote_lot_size(),
-                    tick_size: m.tick_size(),
-                    taker_fee_bps: m.taker_fee_bps(),
-                },
-                next_seq: m.next_seq(),
-                totals: MarketTotals {
-                    total_base_locked: m.total_base_locked(),
-                    total_quote_locked: m.total_quote_locked(),
-                    collected_quote_fees: m.collected_quote_fees(),
-                },
-                active_bids: m.active_bids(),
-                active_asks: m.active_asks(),
-                active_seats: m.active_seats(),
-            })
-        },
-    )
+    pinocchio::account_readonly::<MarketHeader>(market, program_id).read(|m| {
+        Ok(MarketSnapshot {
+            authority: m.authority(),
+            base_mint: m.base_mint(),
+            quote_mint: m.quote_mint(),
+            base_vault: m.base_vault(),
+            quote_vault: m.quote_vault(),
+            bump: m.bump(),
+            paused: m.paused()?,
+            closing: m.closing()?,
+            params: MarketParams {
+                base_lot_size: m.base_lot_size(),
+                quote_lot_size: m.quote_lot_size(),
+                tick_size: m.tick_size(),
+                taker_fee_bps: m.taker_fee_bps(),
+            },
+            next_seq: m.next_seq(),
+            totals: MarketTotals {
+                total_base_locked: m.total_base_locked(),
+                total_quote_locked: m.total_quote_locked(),
+                collected_quote_fees: m.collected_quote_fees(),
+            },
+            active_bids: m.active_bids(),
+            active_asks: m.active_asks(),
+            active_seats: m.active_seats(),
+        })
+    })
 }
 
 #[inline(always)]
@@ -440,7 +438,7 @@ fn read_book<R>(
     market_addr: &Address,
     program_id: &Address,
     side: Side,
-    f: impl FnOnce(FlatMapRef<'_, u128, OrderSlot>) -> Result<R, ProgramError>,
+    f: impl FnOnce(MapRef<'_, u128, OrderSlot>) -> Result<R, ProgramError>,
 ) -> Result<R, ProgramError> {
     match side {
         Side::Bid => pinocchio::account_readonly::<BidsBook>(book, program_id).read(|b| {
@@ -461,7 +459,7 @@ fn edit_book<'o, R>(
     program_id: &Address,
     side: Side,
     grow: Grow<'o>,
-    f: impl FnOnce(FlatMapMut<'_, u128, OrderSlot>) -> Result<R, ProgramError>,
+    f: impl FnOnce(MapMut<'_, u128, OrderSlot>) -> Result<R, ProgramError>,
 ) -> Result<R, ProgramError> {
     match side {
         Side::Bid => pinocchio::account::<BidsBook>(book, program_id)
@@ -485,7 +483,7 @@ fn edit_single_seat<R>(
 ) -> Result<R, ProgramError> {
     pinocchio::account::<Seats>(seats, program_id)
         .authorize(|s| require_belongs_to_market(s.market(), market_addr))?
-        .edit(|mut s| -> Result<R, ProgramError> {
+        .edit(|mut s| {
             let mut seat_mut = s.entries().at_mut(trader).map_err(map_missing_seat)?;
             let cur = to_seat_state(seat_mut.get());
             let (next_seat, out) = f(cur)?;
@@ -878,7 +876,7 @@ fn ix_open_seat(
 
     // Authorise market binding and reject duplicate seat before any resize or rent CPI.
     pinocchio::account::<Seats>(seats, program_id)
-        .authorize(|s| -> ProgramResult {
+        .authorize(|s| {
             require_belongs_to_market(s.market(), &market_addr)?;
             if s.entries()?.contains_key(&trader_addr)? {
                 return Err(ClobError::SeatAlreadyExists.into());
@@ -892,10 +890,10 @@ fn ix_open_seat(
                 system_program,
             },
         })?
-        .edit(|mut s| -> ProgramResult {
+        .edit(|mut s| {
             s.entries()
                 .insert(
-                    trader_addr,
+                    &trader_addr,
                     SeatBalance {
                         base_free: 0,
                         base_locked: 0,
@@ -916,7 +914,7 @@ fn ix_open_seat(
     let next_seats = checked_add_u32(snap.active_seats, 1)?;
     pinocchio::account::<MarketHeader>(market, program_id)
         .skip_auth()
-        .edit(|mut m| -> ProgramResult {
+        .edit(|mut m| {
             m.set_active_seats(next_seats);
             Ok(())
         })
@@ -970,7 +968,7 @@ fn ix_deposit(
 
     pinocchio::account::<MarketHeader>(market, program_id)
         .skip_auth()
-        .edit(|mut m| -> ProgramResult {
+        .edit(|mut m| {
             m.set_total_base_locked(next_totals.total_base_locked);
             m.set_total_quote_locked(next_totals.total_quote_locked);
             Ok(())
@@ -978,7 +976,7 @@ fn ix_deposit(
 
     pinocchio::account::<MarketHeader>(market, program_id)
         .skip_auth()
-        .cpi_locked(|_, _lock| -> ProgramResult {
+        .cpi_locked(|_, _lock| {
             if base_amount > 0 {
                 SplTransfer::new(trader_base_ata, base_vault, trader, base_amount).invoke()?;
             }
@@ -1035,7 +1033,7 @@ fn ix_withdraw(
 
     pinocchio::account::<MarketHeader>(market, program_id)
         .skip_auth()
-        .edit(|mut m| -> ProgramResult {
+        .edit(|mut m| {
             m.set_total_base_locked(next_totals.total_base_locked);
             m.set_total_quote_locked(next_totals.total_quote_locked);
             Ok(())
@@ -1043,7 +1041,7 @@ fn ix_withdraw(
 
     pinocchio::account::<MarketHeader>(market, program_id)
         .skip_auth()
-        .cpi_locked(|market_view, _lock| -> ProgramResult {
+        .cpi_locked(|market_view, _lock| {
             if base_amount > 0 {
                 transfer_from_vault(base_vault, trader_base_ata, market_view, &snap, base_amount)?;
             }
@@ -1119,7 +1117,7 @@ fn match_opposite_book(
         program_id,
         opposite_side,
         Grow::None,
-        |mut orders| -> ProgramResult {
+        |mut orders| {
             let mut partial_update: Option<(u128, u64)> = None;
             {
                 let orders_ref = orders.as_ref()?;
@@ -1224,7 +1222,7 @@ fn settle_place_order_seats(
     let resting_side = taker_side.opposite();
     pinocchio::account::<Seats>(seats, program_id)
         .authorize(|s| require_belongs_to_market(s.market(), market_addr))?
-        .edit(|mut s| -> ProgramResult {
+        .edit(|mut s| {
             if !s.entries().contains_key(taker)? {
                 return Err(ClobError::SeatNotFound.into());
             }
@@ -1301,7 +1299,7 @@ fn post_resting_order(
         },
     };
     edit_book(book, market_addr, program_id, side, grow, |mut orders| {
-        orders.insert(key, slot).map_err(ProgramError::from)
+        orders.insert(&key, slot).map_err(ProgramError::from)
     })
 }
 
@@ -1371,7 +1369,7 @@ fn ix_place_order(
     // Fast path for no-op IOC orders: verify seat existence read-only without
     // opening writable `Seats` or `MarketHeader` edit leases.
     if summary.fill_count == 0 && post_lots == 0 {
-        pinocchio::account_readonly::<Seats>(seats, program_id).read(|s| -> ProgramResult {
+        pinocchio::account_readonly::<Seats>(seats, program_id).read(|s| {
             require_belongs_to_market(s.market(), &market_addr)?;
             if !s.entries()?.contains_key(&trader_addr)? {
                 return Err(ClobError::SeatNotFound.into());
@@ -1437,7 +1435,7 @@ fn ix_place_order(
     // Phase 4: Commit updated header counters & totals.
     pinocchio::account::<MarketHeader>(market, program_id)
         .skip_auth()
-        .edit(|mut m| -> ProgramResult {
+        .edit(|mut m| {
             m.set_next_seq(next_seq);
             m.set_collected_quote_fees(next_totals.collected_quote_fees);
             m.set_total_base_locked(next_totals.total_base_locked);
@@ -1510,7 +1508,7 @@ fn ix_cancel_order(
 
     pinocchio::account::<MarketHeader>(market, program_id)
         .skip_auth()
-        .edit(|mut m| -> ProgramResult {
+        .edit(|mut m| {
             match side {
                 Side::Bid => {
                     let next = checked_sub_u32(snap.active_bids, 1)?;
@@ -1730,7 +1728,7 @@ fn ix_batch_update(
     let post_u32 = u32::try_from(post_len).map_err(|_| overflow_err())?;
     pinocchio::account::<MarketHeader>(market, program_id)
         .skip_auth()
-        .edit(|mut m| -> ProgramResult {
+        .edit(|mut m| {
             m.set_next_seq(next_seq);
             match side {
                 Side::Bid => {
@@ -1763,7 +1761,7 @@ fn settle_wallet_swap_seats(
 
     pinocchio::account::<Seats>(seats, program_id)
         .authorize(|s| require_belongs_to_market(s.market(), market_addr))?
-        .edit(|mut s| -> ProgramResult {
+        .edit(|mut s| {
             for fill in &summary.fills[..summary.fill_count] {
                 let mut m_mut = s.entries().at_mut(&fill.maker).map_err(map_missing_seat)?;
                 let step = logic::plan_wallet_swap_fill(
@@ -1907,7 +1905,7 @@ fn ix_swap(
     let removed_u32 = u32::try_from(summary.full_fills).map_err(|_| overflow_err())?;
     pinocchio::account::<MarketHeader>(market, program_id)
         .skip_auth()
-        .edit(|mut m| -> ProgramResult {
+        .edit(|mut m| {
             m.set_collected_quote_fees(next_totals.collected_quote_fees);
             m.set_total_base_locked(next_totals.total_base_locked);
             m.set_total_quote_locked(next_totals.total_quote_locked);
@@ -1926,7 +1924,7 @@ fn ix_swap(
 
     pinocchio::account::<MarketHeader>(market, program_id)
         .skip_auth()
-        .cpi_locked(|market_view, _lock| -> ProgramResult {
+        .cpi_locked(|market_view, _lock| {
             match taker_side {
                 Side::Bid => {
                     if taker_in > 0 {
@@ -2065,7 +2063,7 @@ fn ix_close_seat(
 
     pinocchio::account::<Seats>(seats, program_id)
         .authorize(|s| require_belongs_to_market(s.market(), &market_addr))?
-        .edit(|mut s| -> ProgramResult {
+        .edit(|mut s| {
             let cur = s
                 .entries()
                 .get(&seat_owner)?
@@ -2079,7 +2077,7 @@ fn ix_close_seat(
 
     pinocchio::account::<MarketHeader>(market, program_id)
         .skip_auth()
-        .edit(|mut m| -> ProgramResult {
+        .edit(|mut m| {
             let next = checked_sub_u32(snap.active_seats, 1)?;
             m.set_active_seats(next);
             // Permanently latch wind-down mode on authority eviction so an authority
@@ -2136,7 +2134,7 @@ fn ix_withdraw_fees(
     let next_fees = snap.totals.collected_quote_fees - amount;
     pinocchio::account::<MarketHeader>(market, program_id)
         .skip_auth()
-        .edit(|mut m| -> ProgramResult {
+        .edit(|mut m| {
             m.set_collected_quote_fees(next_fees);
             Ok(())
         })?;
@@ -2169,7 +2167,7 @@ fn ix_set_paused(
 
     pinocchio::account::<MarketHeader>(market, program_id)
         .skip_auth()
-        .edit(|mut m| -> ProgramResult {
+        .edit(|mut m| {
             m.set_paused(paused);
             Ok(())
         })
@@ -2252,7 +2250,7 @@ fn ix_close_market(
         }
         Ok(())
     })?;
-    pinocchio::account_readonly::<Seats>(seats, program_id).read(|s| -> ProgramResult {
+    pinocchio::account_readonly::<Seats>(seats, program_id).read(|s| {
         require_belongs_to_market(s.market(), &market_addr)?;
         if !s.entries()?.is_empty()? {
             return Err(ClobError::MarketNotEmpty.into());

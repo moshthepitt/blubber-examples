@@ -140,7 +140,7 @@ fn host_slice_store_roundtrip_all_four_accounts_and_fixed_prefix() {
         client_order_id: 777,
     };
     let bids_len = BidsBook::edit(&mut bids_buf, |mut bids| {
-        bids.orders().insert(bid_key, bid_slot)?;
+        bids.orders().insert(&bid_key, bid_slot)?;
         Ok(bids.used_len() as usize)
     })
     .unwrap();
@@ -170,7 +170,7 @@ fn host_slice_store_roundtrip_all_four_accounts_and_fixed_prefix() {
         client_order_id: 888,
     };
     let asks_len = AsksBook::edit(&mut asks_buf, |mut asks| {
-        asks.orders().insert(ask_key, ask_slot)?;
+        asks.orders().insert(&ask_key, ask_slot)?;
         Ok(asks.used_len() as usize)
     })
     .unwrap();
@@ -208,8 +208,8 @@ fn host_slice_store_roundtrip_all_four_accounts_and_fixed_prefix() {
         open_orders: 1,
     };
     let seats_len = Seats::edit(&mut seats_buf, |mut seats| {
-        seats.entries().insert(alice, alice_bal)?;
-        seats.entries().insert(bob, bob_bal)?;
+        seats.entries().insert(&alice, alice_bal)?;
+        seats.entries().insert(&bob, bob_bal)?;
         Ok(seats.used_len() as usize)
     })
     .unwrap();

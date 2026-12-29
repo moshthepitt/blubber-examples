@@ -62,7 +62,7 @@ fn host_three_level_nested_slice_store_roundtrip() {
     // Level 1 -> Level 2 -> Level 3 nested mutations inside a single Blubber edit.
     AgentWallet::edit(&mut backing, |mut w| {
         w.sessions().insert(
-            agent,
+            &agent,
             AgentSessionInit {
                 expires_at: FixedOption::some(2_000_000_000),
                 status: SessionStatus::Active,
@@ -82,16 +82,16 @@ fn host_three_level_nested_slice_store_roundtrip() {
         )?;
         w.set_active_sessions(1);
 
-        // In-place fixed update at level 3 (`FlatMap<Address, SpendWindow>` inside `AgentSession`).
+        // In-place fixed update at level 3 (`Map<Address, SpendWindow>` inside `AgentSession`).
         let mut win = w.sessions().at_mut(&agent)?.mint_limits()?.at_mut(&mint)?;
         let mut val = win.get();
         val.window_start = 1_000;
         val.window_spent = 400;
         win.set(val);
 
-        // Escalation proposal with `FlatList<u8>` calldata.
+        // Escalation proposal with `List<u8>` calldata.
         w.escalations().insert(
-            1,
+            &1,
             ProposalInit {
                 proposer: agent,
                 epoch: 1,
@@ -388,7 +388,7 @@ fn borsh_32kib_heap_oom_comparison_vs_blubber() {
         for s in 0..n_sessions {
             let label = format!("autonomous-agent-session-{s:02}");
             w.sessions().insert(
-                Address::new_from_array(key_bytes(2, s)),
+                &Address::new_from_array(key_bytes(2, s)),
                 AgentSessionInit {
                     expires_at: FixedOption::some(1_800_000_000),
                     status: SessionStatus::Active,
@@ -401,7 +401,7 @@ fn borsh_32kib_heap_oom_comparison_vs_blubber() {
         for p in 0..n_proposals {
             let memo = format!("treasury-escalation-proposal-{p:02}");
             w.escalations().insert(
-                (p + 1) as u64,
+                &((p + 1) as u64),
                 ProposalInit {
                     proposer: Address::new_from_array(key_bytes(2, p % n_sessions)),
                     epoch: 1,

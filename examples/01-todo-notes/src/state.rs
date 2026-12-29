@@ -3,7 +3,7 @@
 //! `xtask` exports compiled `EXPORT` metadata via `blubber::export_schema_json`
 //! and passes that JSON to `blubber-codegen` to generate `ts/schema.ts`.
 
-use blubber::{Address, FixedOption, FlatList, Str};
+use blubber::{Address, FixedOption, List, Str};
 
 /// Fixed-size status enum (`#[blubber::record(fixed, padded)]`). Variants have unequal
 /// payload widths, so every encoded slot is zero-padded to the widest variant's width.
@@ -51,5 +51,5 @@ pub struct Board {
     /// Board title.
     pub title: Str,
     /// Growable list of tasks.
-    pub tasks: FlatList<Task>,
+    pub tasks: List<Task>,
 }

@@ -330,6 +330,8 @@ describe('02-allowlist-vault live LiteSVM E2E', () => {
     const viewedVault = vaultKit.view(rawVault);
     assert.equal(viewedVault.data.get('total_claimed'), 1_000n);
     assert.equal(viewedVault.data.get('quotas').get(alice.address)?.get('claimed'), 1_000n);
+    const verifiedVault = vaultKit.viewVerified(rawVault);
+    assert.equal(verifiedVault.data.get('quotas').get(alice.address)?.get('claimed'), 1_000n);
 
     const activeVaults = await vaultKit.fetchProgram(client, {
       where: { mint: mint.address, paused: false },
