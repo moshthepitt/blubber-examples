@@ -11,7 +11,7 @@
 
 ## Examples
 
-- `examples/01-todo-notes` - per-owner task board (`List<Task>`, `Str`, padded enum, authorise-before-grow, shrink refunds, safe close; peak SBF stack `1,600 B`).
+- `examples/01-todo-notes` - per-owner task board (`List<Task>`, `Str`, padded enum, authorise-before-grow, shrink refunds, safe close; peak SBF stack `1,728 B`).
 - `examples/02-allowlist-vault` - SPL Token claim vault (`Map<Address, QuotaEntry>` quotas, `Payer::Pda`, `CreateIdempotent`, `cpi_locked`; `8` Verus proofs; peak SBF stack `1,536 B`).
 - `examples/03-launchpad` - bonding-curve launchpad (126 B `dataSlice` prefix, `List<Str>`, `Map<Address, u64>`, isolated `sol_vault` PDA, `AccountsRegistry`, Rust indexer; peak SBF stack `896 B`).
 - `examples/04-clob` - crankless inline-settling order book (4 PDAs, best-price-at-tail `Map<u128, OrderSlot>`, `pop_last_n`, batch requotes, `Swap`, Rust indexer; `63` Verus proofs; peak SBF stack `2,816 B`).

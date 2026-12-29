@@ -28,7 +28,7 @@ Every Pinocchio example's `tests/mollusk.rs` runs an exploit suite asserting bot
 - **Closed accounts and fake programs** - touching zero-lamport closed accounts, fake System / SPL Token / ATA program IDs, decoy non-ATA vaults, wrong mints, and frozen token accounts.
 - **Order-book and custody attacks (`04-clob`)** - maker cancel hijacks, crossing maker-only orders, unfilled fill-or-kill orders, fee-eaten dust bids, ask quote+fee overflow, self-trade aborts, swap slippage violations, reclaiming rent below the 4 KiB minimum spare threshold, and closing non-empty seats or markets.
 - **Smart-account and multisig attacks (`05-agent-wallet`)** - per-tx and rolling-window breaches (including timestamp `0`), disallowed programs/mints, guardian unpause attempts, double votes, below-quorum execution, destination swaps, replayed or stale-epoch proposals, and queue-limit overflow.
-- **Malformed inputs and SBF limits** - trailing instruction bytes, rent shortfalls, and Solana stack frames over `3,840 B` (`scripts/sbf-stack-check.sh` on both `v0` and `v3`; measured v0.7 peaks: `01` `1,600 B`, `02` `1,536 B`, `03` `896 B`, `04` `2,816 B`, `05` `1,728 B`).
+- **Malformed inputs and SBF limits** - trailing instruction bytes, rent shortfalls, and Solana stack frames over `3,840 B` (`scripts/sbf-stack-check.sh` on both `v0` and `v3`; measured v0.7 peaks: `01` `1,728 B`, `02` `1,536 B`, `03` `896 B`, `04` `2,816 B`, `05` `1,728 B`).
 
 ## What Verus checks (and doesn't check)
 

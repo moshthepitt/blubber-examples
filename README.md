@@ -38,7 +38,7 @@ Safety is split between Blubber's per-operation header, owner and reentrancy che
 
 | Example | Peak SBF stack (`<= 3,840 B` gate) | Verus proofs (`--no-cheating`) |
 | --- | ---: | ---: |
-| `01-todo-notes` | 1,600 B | - |
+| `01-todo-notes` | 1,728 B | - |
 | `02-allowlist-vault` | 1,536 B | 8 |
 | `03-launchpad` | 896 B | - |
 | `04-clob` | 2,816 B | 63 |
