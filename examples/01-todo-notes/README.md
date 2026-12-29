@@ -1,6 +1,6 @@
 # 01-todo-notes
 
-Most Solana tutorials dodge strings and lists by truncating to `[u8; 64]` or spawning one PDA (program-owned address) per item. This 5-minute starter packs a board title and an unbounded list of variable-length tasks into one PDA per user. It edits task statuses in place with zero resizes or CPIs (cross-program calls), shrinks to refund rent when you prune completed tasks, and runs the full Rust -> Solana bytecode -> `@solana/kit` loop.
+A 5-minute starter program that packs a board title and an unbounded list of variable-length tasks into one PDA (program-owned address) per user instead of truncating to `[u8; 64]` or spawning one PDA per item. Task statuses edit in place with zero resizes or CPIs (cross-program calls), pruning completed tasks shrinks the account and refunds rent, and the workspace walks through the full Rust -> Solana bytecode -> `@solana/kit` loop.
 
 ## Account layout
 
@@ -10,7 +10,7 @@ Each owner gets one `Board` PDA (`seeds = ["board", owner]`) with a 54-byte fixe
 +-----------------------------------------------------------------+
 | Board PDA   seeds: ["board", owner]   min size: 62 B            |
 +-----------------------------------------------------------------+
-| Fixed prefix (54 B) — filterable via RPC `where:` & dataSlice   |
+| Fixed prefix (54 B) - filterable via RPC `where:` & dataSlice   |
 |   16 B  Blubber header                                          |
 |   32 B  owner: Address                                          |
 |    1 B  bump: u8                                                |
@@ -33,7 +33,7 @@ Each owner gets one `Board` PDA (`seeds = ["board", owner]`) with a 54-byte fixe
 ## What to steal
 
 - **Zero-resize status edits:** Marking `TaskStatus` (`Open`, `Blocked { reason_code, blocked_by }`, `Done { completed_at }`) as `#[blubber::record(fixed, padded)]` pads every variant to `35 B`. `UpdateTask` passes `Grow::None` whenever `body` and `tag` don't grow, switching statuses in place with zero resizes and zero System CPIs.
-- **Authorise before growing, then trim surplus:** `AddTask` checks `owner` and `!archived` inside `.authorize(...)` before any resize or rent transfer, requests conservative spare bytes (`logic::add_task_headroom`), pushes the task, and trims the account back to exact fit — refunding surplus rent safely via `RefundPolicy::IfRentExempt(payer)` even if `payer` holds 0 lamports.
+- **Authorise before growing, then trim surplus:** `AddTask` checks `owner` and `!archived` inside `.authorize(...)` before any resize or rent transfer, requests conservative spare bytes (`logic::add_task_headroom`), pushes the task, and trims the account back to exact fit, refunding surplus rent safely via `RefundPolicy::IfRentExempt(payer)` even if `payer` holds 0 lamports.
 - **Dust-proof creation & pinned close:** `CreateBoard` uses `pinocchio::create` so sending 1 lamport to a PDA beforehand can't brick setup. `CloseBoard` pins the refund destination to `board.owner`, blocks closing non-empty active boards, writes a permanent closed marker (`[0xFF; 8]`), and drains all rent back to the owner.
 - **Fast RPC filtering on fixed fields:** Because `owner` and `archived` live in the 54-byte fixed prefix, the generated TypeScript client (`ts/schema.ts`) can query `boardKit.fetchProgram(client, { where: { owner, archived: false } })` or stream just the 54-byte headers with `fetchProgramFixedPrefixes`.
 

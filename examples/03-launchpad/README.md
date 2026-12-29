@@ -1,6 +1,6 @@
 # 03-launchpad
 
-Bonding-curve indexers and price feeds shouldn't have to download token URIs, tags, fee splits, and presale maps on every swap just to read two reserve numbers. This launchpad packs every reserve counter and status flag into a 126-byte fixed prefix (fixed fields up front) so clients stream prices with RPC `dataSlice(0, 126)`. Buyer SOL stays isolated in a dedicated vault PDA (program-owned address) so metadata edits never touch reserves, graduation refunds presale map rent automatically, and `indexer/` ships a standalone Rust decoder for Carbon and Yellowstone Vixen.
+A bonding-curve launchpad that keeps every reserve counter and status flag in a 126-byte fixed prefix (fixed fields up front), so price feeds and indexers stream curves with RPC `dataSlice(0, 126)` without downloading token URIs, tags, fee splits, or presale maps. Buyer SOL stays in a dedicated vault PDA (program-owned address) so metadata edits never touch reserves, graduation wipes the presale map and refunds its rent, and `indexer/` ships a standalone Rust decoder for Carbon and Yellowstone Vixen.
 
 ## Account layout
 
@@ -17,7 +17,7 @@ One singleton `GlobalConfig` PDA stores protocol defaults, while each launched t
 +-------------------------------------------------------------------+
 | Curve PDA   seeds: ["curve", mint]   min size: 163 B              |
 +-------------------------------------------------------------------+
-| Fixed prefix (126 B) — streamable via RPC dataSlice(0, 126)       |
+| Fixed prefix (126 B) - streamable via RPC dataSlice(0, 126)       |
 |   16 B  Blubber header                                            |
 |   64 B  mint: Address, creator: Address                           |
 |    3 B  bump, sol_vault_bump, complete (RPC `where:` filterable)  |
@@ -61,8 +61,8 @@ One singleton `GlobalConfig` PDA stores protocol defaults, while each launched t
 
 ## Rust indexer & multi-account TypeScript client
 
-- **Rust indexer ([`indexer/src/lib.rs`](indexer/src/lib.rs))** — built for Carbon / Yellowstone Vixen with `blubber` (`alloc`, `derive`, no Pinocchio dep). Use `decode_launchpad_account_checked` and `decode_curve_fixed_prefix_checked` so wrong `owner`, `executable == true`, or truncated headers are rejected before trusting decoded data.
-- **TypeScript client (`ts/schema.ts`, `ts/client.ts`)** — pairs `Curve.decodeFixedPrefix` (for `dataSlice(0, 126)` streams) with `AccountsRegistry` (`createAccountsRegistryKit`) to scan and decode both `GlobalConfig` and `Curve` accounts in one program query.
+- **Rust indexer ([`indexer/src/lib.rs`](indexer/src/lib.rs))** - built for Carbon / Yellowstone Vixen with `blubber` (`alloc`, `derive`, no Pinocchio dep). Use `decode_launchpad_account_checked` and `decode_curve_fixed_prefix_checked` so wrong `owner`, `executable == true`, or truncated headers are rejected before trusting decoded data.
+- **TypeScript client (`ts/schema.ts`, `ts/client.ts`)** - pairs `Curve.decodeFixedPrefix` (for `dataSlice(0, 126)` streams) with `AccountsRegistry` (`createAccountsRegistryKit`) to scan and decode both `GlobalConfig` and `Curve` accounts in one program query.
 
 ## Run the checks
 

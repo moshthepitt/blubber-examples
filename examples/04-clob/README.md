@@ -1,6 +1,6 @@
 # 04-clob
 
-Most on-chain Solana order books reach for custom `unsafe` red-black trees, an SBF heap allocator, or an off-chain crank to settle maker fills. This central limit order book runs across 4 static PDAs (program-owned addresses) with limit, post-only, IOC (immediate-or-cancel), FOK (fill-or-kill), 16-op batch requotes, and wallet-to-wallet swaps. It settles maker fills inline with zero `unsafe`, no heap allocator, lower mature-book rent than both Phoenix and Manifest, and 63 Verus proofs directly on the compiled matching logic.
+A central limit order book built across 4 static PDAs (program-owned addresses) with limit, post-only, IOC (immediate-or-cancel), FOK (fill-or-kill), 16-op batch requotes, and wallet-to-wallet swaps. Instead of a custom `unsafe` red-black tree, an SBF heap allocator, or an off-chain crank, it settles maker fills inline on Blubber with zero `unsafe`, no heap allocator, lower mature-book rent than both Phoenix and Manifest, and 63 Verus proofs directly on the compiled matching logic.
 
 ## How it compares to Phoenix and Manifest
 

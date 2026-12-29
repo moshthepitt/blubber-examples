@@ -31,7 +31,7 @@ Same 20-session x 4-mint + 24-proposal state compared in `tests/contract.rs::bor
 
 ```text
 AgentWallet PDA   seeds: ["agent_wallet", owner, salt_le]   min size: 99 B
-├── Fixed prefix (79 B: 16 B header + 63 B fields — RPC dataSlice / where: filterable)
+├── Fixed prefix (79 B: 16 B header + 63 B fields - RPC dataSlice / where: filterable)
 │   └── owner, salt, vault_bump, threshold (1..=16), guardian_epoch,
 │       next_proposal_id (starts at 1), paused, active_sessions, active_escalations
 ├── guardians: FlatSet<Address>                 (sorted unique signers)
@@ -50,7 +50,7 @@ AgentWallet PDA   seeds: ["agent_wallet", owner, salt_le]   min size: 99 B
 ## Security & design highlights
 
 - **Guardian rotation invalidates stale proposals:** `UpdateGuardians` bumps `guardian_epoch`. Any proposal from an older epoch can no longer be approved or executed and becomes immediately prunable via `PruneProposals`.
-- **Emergency brake vs owner-only recovery:** Any guardian can immediately pause (`SetPaused(true)`), revoke a compromised agent (`RevokeSession`), or reject a hostile pending proposal (`RejectEscalation`, even while paused) — while only `owner` can register sessions, rotate guardians, unpause, or close the wallet.
+- **Emergency brake vs owner-only recovery:** Any guardian can immediately pause (`SetPaused(true)`), revoke a compromised agent (`RevokeSession`), or reject a hostile pending proposal (`RejectEscalation`, even while paused). Only `owner` can register sessions, rotate guardians, unpause, or close the wallet.
 - **Clock-skew-safe rolling spend windows:** `plan_agent_spend` uses `window_spent == 0` as the uninitialised marker (safe even at `unix_timestamp == 0`), widens elapsed time to `i128` to avoid overflow, and never resets an active window if the clock moves backwards.
 - **Pinned rent refunds & safe close:** `RevokeSession`, `PruneProposals`, and `CloseWallet` pin rent refunds to `wallet.owner` so guardians can't redirect lamports. Drain wallet-owned SPL Token ATAs (standard token accounts) before calling `CloseWallet`, which checks that `sessions` and `escalations` are empty and writes a permanent closed marker (`[0xFF; 8]`).
 - **Zero-decode 3-level client reads:** Off-chain code can stream the 79-byte status prefix with `walletKit.fetchFixedPrefix` or read a single nested spend window directly from raw account bytes with `walletKit.viewUnchecked(raw).data.get('sessions').get(agent)?.get('mint_limits').get(mint)` (or `walletKit.view(raw)` for full validation).

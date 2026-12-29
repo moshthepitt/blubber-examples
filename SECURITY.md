@@ -14,21 +14,21 @@ For Blubber's full byte-engine trust model and formal proof inventory, see [`doc
 
 Each handler uses `blubber::guard::*` for application rules Blubber can't infer on its own:
 
-- **Signers, roles & refund pins** — `require_signer` and `require_authority` verify who can mutate state, pause, revoke, or receive rent refunds (`01`, `02` and `05` pin refunds to the stored owner/authority; `05` separates guardian pause/revoke from owner-only unpause/rotation).
-- **PDA boundaries & token vaults** — creation handlers verify default PDA bumps with `require_canonical_pda`, create SPL Token vault ATAs (standard token accounts) with `CreateIdempotent` (safe even if pre-created), and reject any delegate or close authority on program vaults. `03-launchpad` isolates buyer SOL in a separate `sol_vault` PDA so account growth never touches user reserves.
-- **Account aliasing & CPI targets** — `require_distinct` / `require_all_distinct` stop the same account from being passed in two roles; `require_program` checks both address and executable flag before calling System, SPL Token or ATA programs.
-- **Exact payload parsing & custody rules** — `IxCursor` rejects short inputs, invalid booleans, bad UTF-8 and trailing bytes. Domain guards protect order-book custody (`04-clob` never lets the authority seize active user funds or trap withdrawals while paused), guardian epochs and queue limits (`05-agent-wallet`), and SPL Token transfers wrapped in `cpi_locked`.
+- **Signers, roles and refund pins** - `require_signer` and `require_authority` verify who can mutate state, pause, revoke, or receive rent refunds (`01`, `02` and `05` pin refunds to the stored owner/authority; `05` separates guardian pause/revoke from owner-only unpause/rotation).
+- **PDA boundaries and token vaults** - creation handlers verify default PDA bumps with `require_canonical_pda`, create SPL Token vault ATAs (standard token accounts) with `CreateIdempotent` (safe even if pre-created), and reject any delegate or close authority on program vaults. `03-launchpad` isolates buyer SOL in a separate `sol_vault` PDA so account growth never touches user reserves.
+- **Account aliasing and CPI targets** - `require_distinct` / `require_all_distinct` stop the same account from being passed in two roles; `require_program` checks both address and executable flag before calling System, SPL Token or ATA programs.
+- **Exact payload parsing and custody rules** - `IxCursor` rejects short inputs, invalid booleans, bad UTF-8 and trailing bytes. Domain guards protect order-book custody (`04-clob` never lets the authority seize active user funds or trap withdrawals while paused), guardian epochs and queue limits (`05-agent-wallet`), and SPL Token transfers wrapped in `cpi_locked`.
 
 ## Attack classes tested
 
 Every Pinocchio example's `tests/mollusk.rs` runs an exploit suite asserting both the exact `ProgramError` and that failed calls leave every account untouched:
 
-- **Auth & account substitution** — missing signers, wrong authorities, foreign-owned accounts, wrong account type tags, swapped accounts, duplicate-role aliasing, and rent-refund redirects.
-- **PDA & setup griefing** — non-default PDA bumps, re-init of live accounts, 1-lamport pre-funded PDAs (must succeed), and pre-created vault ATAs (must succeed).
-- **Closed accounts & fake programs** — touching zero-lamport closed accounts, fake System / SPL Token / ATA program IDs, decoy non-ATA vaults, wrong mints, and frozen token accounts.
-- **Order-book & custody attacks (`04-clob`)** — maker cancel hijacks, crossing maker-only orders, unfilled fill-or-kill orders, fee-eaten dust bids, ask quote+fee overflow, self-trade aborts, swap slippage violations, reclaiming rent below the 4 KiB minimum spare threshold, and closing non-empty seats or markets.
-- **Smart-account & multisig attacks (`05-agent-wallet`)** — per-tx and rolling-window breaches (including timestamp `0`), disallowed programs/mints, guardian unpause attempts, double votes, below-quorum execution, destination swaps, replayed or stale-epoch proposals, and queue-limit overflow.
-- **Malformed inputs & SBF limits** — trailing instruction bytes, rent shortfalls, and Solana stack frames over `3,840 B` (`scripts/sbf-stack-check.sh` on both `v0` and `v3`).
+- **Auth and account substitution** - missing signers, wrong authorities, foreign-owned accounts, wrong account type tags, swapped accounts, duplicate-role aliasing, and rent-refund redirects.
+- **PDA and setup griefing** - non-default PDA bumps, re-init of live accounts, 1-lamport pre-funded PDAs (must succeed), and pre-created vault ATAs (must succeed).
+- **Closed accounts and fake programs** - touching zero-lamport closed accounts, fake System / SPL Token / ATA program IDs, decoy non-ATA vaults, wrong mints, and frozen token accounts.
+- **Order-book and custody attacks (`04-clob`)** - maker cancel hijacks, crossing maker-only orders, unfilled fill-or-kill orders, fee-eaten dust bids, ask quote+fee overflow, self-trade aborts, swap slippage violations, reclaiming rent below the 4 KiB minimum spare threshold, and closing non-empty seats or markets.
+- **Smart-account and multisig attacks (`05-agent-wallet`)** - per-tx and rolling-window breaches (including timestamp `0`), disallowed programs/mints, guardian unpause attempts, double votes, below-quorum execution, destination swaps, replayed or stale-epoch proposals, and queue-limit overflow.
+- **Malformed inputs and SBF limits** - trailing instruction bytes, rent shortfalls, and Solana stack frames over `3,840 B` (`scripts/sbf-stack-check.sh` on both `v0` and `v3`).
 
 ## What Verus checks (and doesn't check)
 

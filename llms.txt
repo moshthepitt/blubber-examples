@@ -4,19 +4,19 @@
 
 ## Repo map
 
-- `README.md` — showcase overview and local verification commands.
-- `SECURITY.md` — Blubber vs handler security split, attack matrix and Verus scope.
-- `xtask/src/main.rs` — regenerates and checks all `ts/schema.ts` files plus `06-anchor-dropin/ts/codama-accounts.ts`.
-- `scripts/sbf-stack-check.sh` — builds SBF (`v0` / `v3`) and enforces `<= 3,840 B` max stack frame with zero LLVM 4 KiB warnings.
+- `README.md` - example overview and local verification commands.
+- `SECURITY.md` - Blubber vs handler security split, attack matrix and Verus scope.
+- `xtask/src/main.rs` - regenerates and checks all `ts/schema.ts` files plus `06-anchor-dropin/ts/codama-accounts.ts`.
+- `scripts/sbf-stack-check.sh` - builds SBF (`v0` / `v3`) and enforces `<= 3,840 B` max stack frame with zero LLVM 4 KiB warnings.
 
 ## Examples
 
-- `examples/01-todo-notes`: per-owner task board — `FlatList<Task>`, `Str`, padded enum, authorise-before-grow, shrink refunds, safe close.
-- `examples/02-allowlist-vault`: SPL Token claim vault — `FlatMap` quotas, `Payer::Pda`, `CreateIdempotent`, `cpi_locked`, 8 Verus proofs.
-- `examples/03-launchpad`: bonding-curve launchpad — 126 B `dataSlice` prefix, `ChunkedList<Str>`, isolated `sol_vault` PDA, `AccountsRegistry`, Rust indexer.
-- `examples/04-clob`: crankless inline-settling order book — 4 PDAs, best-price-at-tail `FlatMap`, `pop_last_n`, batch requotes, `Swap`, 63 Verus proofs, indexer.
-- `examples/05-agent-wallet`: single-PDA AI-agent wallet & multisig — 3-level nesting, `FlatSet`, rolling windows, guardian epochs, 25 Verus proofs.
-- `examples/06-anchor-dropin`: Anchor `&mut [u8]` drop-in library — `get_disjoint_mut`, same-PDA Borsh & zero-copy migrations, `@solana/kit` + Codama.
+- `examples/01-todo-notes` - per-owner task board (`FlatList<Task>`, `Str`, padded enum, authorise-before-grow, shrink refunds, safe close).
+- `examples/02-allowlist-vault` - SPL Token claim vault (`FlatMap` quotas, `Payer::Pda`, `CreateIdempotent`, `cpi_locked`, 8 Verus proofs).
+- `examples/03-launchpad` - bonding-curve launchpad (126 B `dataSlice` prefix, `ChunkedList<Str>`, isolated `sol_vault` PDA, `AccountsRegistry`, Rust indexer).
+- `examples/04-clob` - crankless inline-settling order book (4 PDAs, best-price-at-tail `FlatMap`, `pop_last_n`, batch requotes, `Swap`, 63 Verus proofs, indexer).
+- `examples/05-agent-wallet` - single-PDA AI-agent wallet and multisig (3-level nesting, `FlatSet`, rolling windows, guardian epochs, 25 Verus proofs).
+- `examples/06-anchor-dropin` - Anchor `&mut [u8]` drop-in library (`get_disjoint_mut`, same-PDA Borsh and zero-copy migrations, `@solana/kit` and Codama).
 
 ## Rules for agents
 
