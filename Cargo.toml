@@ -11,6 +11,12 @@ members = [
     "examples/04-clob/indexer",
     "examples/05-agent-wallet",
     "examples/06-anchor-dropin",
+    "examples/07-plugin-asset",
+    "examples/08-prediction-market",
+    "examples/09-margin-account",
+    "examples/10-sparse-clmm",
+    "examples/10-sparse-clmm/indexer",
+    "examples/11-ore-clone",
 ]
 
 [workspace.package]
@@ -20,6 +26,7 @@ license = "Apache-2.0"
 [workspace.dependencies]
 blubber = { version = "0.7.0", default-features = false, features = ["derive", "pinocchio"] }
 blubber-codegen = "0.7.0"
+borsh = { version = "1.9.0", features = ["derive"] }
 test-support = { path = "crates/test-support" }
 pinocchio-system = { version = "0.7", default-features = false }
 pinocchio-token = { version = "0.8", default-features = false }

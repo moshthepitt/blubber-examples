@@ -5,8 +5,8 @@
 ## Repo map
 
 - `README.md` - example overview, v0.7 stack/Verus summary and local verification commands.
-- `SECURITY.md` - Blubber vs handler security split, attack matrix and Verus scope (`96` verified total).
-- `xtask/src/main.rs` - regenerates and checks all `ts/schema.ts` files plus `06-anchor-dropin/ts/codama-accounts.ts`.
+- `SECURITY.md` - Blubber vs handler security split, attack matrix and Verus scope (`531` verified total).
+- `xtask/src/main.rs` - regenerates and checks all 11 `ts/schema.ts` files plus `06-anchor-dropin/ts/codama-accounts.ts` and `07-plugin-asset/ts/codama-accounts.ts`.
 - `scripts/sbf-stack-check.sh` - builds SBF (`v0` / `v3`) and enforces `<= 3,840 B` max stack frame with zero LLVM 4 KiB warnings.
 
 ## Examples
@@ -17,18 +17,23 @@
 - `examples/04-clob` - crankless inline-settling order book (4 PDAs, best-price-at-tail `Map<u128, OrderSlot>`, `pop_last_n`, batch requotes, `Swap`, Rust indexer; `63` Verus proofs; peak SBF stack `2,816 B`).
 - `examples/05-agent-wallet` - single-PDA AI-agent wallet and multisig (3-level nesting, `Map`, `Set`, `List<u8>`, rolling windows, guardian epochs; `25` Verus proofs; peak SBF stack `1,728 B`).
 - `examples/06-anchor-dropin` - Anchor `&mut [u8]` drop-in library (`Map<Address, u64>`, `List<Str>`, `get_disjoint_mut`, same-PDA Borsh and zero-copy migrations, `@solana/kit` and Codama).
+- `examples/07-plugin-asset` - single-PDA plugin asset and RPG character (`125 B` `dataSlice` prefix, `Map<Str, AttrValue>`, `Map<PluginId, AssetPlugin>`, `edit_pair` P2P item trades, Codama + `blubber-client/json`; `45` Verus proofs; peak SBF stack `1,728 B`).
+- `examples/08-prediction-market` - multi-outcome prediction market (`2` to `128` outcomes, multi-tx setup, `< 1 KiB` `dataSlice` odds, algebraic NegRisk `base_shares + deltas`, optimistic disputes; `81` Verus proofs; peak SBF stack `1,728 B`).
+- `examples/09-margin-account` - single-PDA cross-margin perp and borrow account (`107 B` empty, per-market SPL vaults, `edit_pair` perp trades, PnL settlement and liquidations, live `V1 -> V2` `migrate_from_prefix`; `90` Verus proofs; peak SBF stack `1,152 B`).
+- `examples/10-sparse-clmm` - single-PDA sparse dynamic bin CLMM (concentrated liquidity market maker; `36 B/bin` `Map<BinId, BinState>`, `222 B` `dataSlice` prefix, sparse-teleport swaps, exact-pull deposits, live position rent refunds, Rust `indexer/`; `132` Verus proofs; peak SBF stack `1,792 B`).
+- `examples/11-ore-clone` - faithful ORE v4 mining game (5x5 grid, `142 B` unified miner PDA, `42 B/round` archive, `Payer::Pda` auto-reload deploys, SHA-256 commit-reveal with void/refund fallback, 10% refining tax, 90/10 Buyback and Bury; `87` Verus proofs; peak SBF stack `1,984 B`).
 
 ## Rules for agents
 
 1. Import `AccountView`, `Address`, `ProgramError`, `ProgramResult` from `blubber::pinocchio_sdk`; use `blubber::entrypoint!` and `blubber::guard::*` directly (never add a separate `pinocchio` dep or local guard crate).
 2. Keep `#![forbid(unsafe_code)]` in every crate.
-3. Put all `#[blubber::account]` / `#[blubber::record]` types in `src/state.rs` using unified `List<T>`, `Map<K, V>`, and `Set<K>`; after edits run `cargo run -p xtask -- codegen` and `codegen --check`.
+3. Put all `#[blubber::account]` / `#[blubber::record]` types in `src/state.rs` using unified `List<T>`, `Map<K, V>`, and `Set<K>`, and pure `#![no_std]` maths in `src/logic.rs` (`08`, `09`, and `11` split handlers under `src/instructions/`); after schema edits run `cargo run -p xtask -- codegen` and `codegen --check`.
 4. Always end payload parsing with `cursor.finish()?` and propagate fallible Blubber getters/iterators with `?`.
 5. Use `pinocchio::account::<A>(state, id).authorize(...).grow(...).edit(...)` so auth runs before any resize or rent transfer. Pinocchio closures return `Result<R, ProgramError>` directly (no manual `-> ProgramResult` closure annotations needed), and `Map`/`Set` take keys uniformly by reference (`&key`).
-6. Wrap SPL Token CPIs in `cpi_locked` and call `.trim(RefundPolicy::IfRentExempt(recipient))` after shrinking edits.
+6. Use `cpi_locked` around SPL Token CPIs (cross-program calls) on `Pod` or small accounts (`O(1)`, ~100 CU: `02`, `04`, `05`, `09` `MarketRegistry`, `11` `Protocol`); on large variable UTF-8 or sorted-map accounts (`08` `Market`, `10` `Pool`), use strict CEI (checks-effects-interactions: commit all state edits before the CPI) with a pinned classic `pinocchio_token::ID` to avoid `O(N)` re-scans. Never call `.trim(RefundPolicy::IfRentExempt(recipient))` before a CPI that touches `recipient` without the trimmed PDA (trips Solana's `UnbalancedInstruction` check) - commit `.edit(...)` first, run the CPI, then call `.skip_auth().trim(...)` afterward.
 7. In TypeScript clients, use lazy `view` / `viewAccount` by default and `viewVerified` / `viewAccountVerified` when full-account validation is required.
 8. Mark non-trivial handlers `#[inline(never)]` and verify `scripts/sbf-stack-check.sh` on both `v0` and `v3`.
-9. After editing `src/logic.rs` in `02`, `04` or `05`, re-run `verus --crate-type=lib --no-cheating` on that file (`96` total verified: `02`: `8`, `04`: `63`, `05`: `25`).
+9. After editing `src/logic.rs` in `02`, `04`, `05`, `07`, `08`, `09`, `10` or `11`, re-run `verus --crate-type=lib --no-cheating` on that file (`531` total verified: `02`: `8`, `04`: `63`, `05`: `25`, `07`: `45`, `08`: `81`, `09`: `90`, `10`: `132`, `11`: `87`).
 
 ## Verify commands
 
@@ -47,4 +52,9 @@ REQUIRE_SBF=1 npm test
 verus --crate-type=lib --no-cheating examples/02-allowlist-vault/src/logic.rs
 verus --crate-type=lib --no-cheating examples/04-clob/src/logic.rs
 verus --crate-type=lib --no-cheating examples/05-agent-wallet/src/logic.rs
+verus --crate-type=lib --no-cheating examples/07-plugin-asset/src/logic.rs
+verus --crate-type=lib --no-cheating examples/08-prediction-market/src/logic.rs
+verus --crate-type=lib --no-cheating examples/09-margin-account/src/logic.rs
+verus --crate-type=lib --no-cheating examples/10-sparse-clmm/src/logic.rs
+verus --crate-type=lib --no-cheating examples/11-ore-clone/src/logic.rs
 ```

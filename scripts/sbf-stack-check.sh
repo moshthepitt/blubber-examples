@@ -4,6 +4,10 @@ set -euo pipefail
 
 ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
 ARCH="${1:-v3}"
+if [[ $# -gt 0 ]]; then
+  shift
+fi
+FILTERS=("$@")
 OUT="${SBF_OUT_DIR:-$ROOT/target/sbf-out}"
 TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
 LOG_DIR="$ROOT/.tmp/sbf-logs"
@@ -12,7 +16,7 @@ TARGET="sbpfv3-solana-solana"
 if [[ "$ARCH" == "v0" ]]; then
   TARGET="sbpf-solana-solana"
 elif [[ "$ARCH" != "v3" ]]; then
-  echo "Usage: scripts/sbf-stack-check.sh [v3|v0]" >&2
+  echo "Usage: scripts/sbf-stack-check.sh [v3|v0] [pkg_or_manifest ...]" >&2
   exit 2
 fi
 
@@ -45,9 +49,45 @@ PROGRAMS=(
   "examples/03-launchpad/Cargo.toml:blubber-example-launchpad"
   "examples/04-clob/Cargo.toml:blubber-example-clob"
   "examples/05-agent-wallet/Cargo.toml:blubber-example-agent-wallet"
+  "examples/07-plugin-asset/Cargo.toml:blubber-example-plugin-asset"
+  "examples/08-prediction-market/Cargo.toml:blubber-example-prediction-market"
+  "examples/09-margin-account/Cargo.toml:blubber-example-margin-account"
+  "examples/10-sparse-clmm/Cargo.toml:blubber-example-sparse-clmm"
+  "examples/11-ore-clone/Cargo.toml:blubber-example-ore-clone"
 )
 
-for entry in "${PROGRAMS[@]}"; do
+SELECTED=()
+if [[ ${#FILTERS[@]} -eq 0 ]]; then
+  SELECTED=("${PROGRAMS[@]}")
+else
+  for filter in "${FILTERS[@]}"; do
+    matched=0
+    for entry in "${PROGRAMS[@]}"; do
+      manifest="${entry%%:*}"
+      pkg="${entry##*:}"
+      if [[ "$filter" == "$pkg" || "$filter" == "$manifest" || "$filter" == "$entry" ]]; then
+        SELECTED+=("$entry")
+        matched=1
+        break
+      fi
+    done
+    if [[ $matched -eq 0 && -f "$ROOT/$filter" ]]; then
+      pkg=$(sed -n 's/^name = "\([^"]*\)"$/\1/p' "$ROOT/$filter" | head -n 1)
+      if [[ -z "$pkg" ]]; then
+        echo "FAIL: could not infer package name from $filter" >&2
+        exit 2
+      fi
+      SELECTED+=("${filter}:${pkg}")
+      matched=1
+    fi
+    if [[ $matched -eq 0 ]]; then
+      echo "FAIL: unknown package or manifest filter '$filter'" >&2
+      exit 2
+    fi
+  done
+fi
+
+for entry in "${SELECTED[@]}"; do
   manifest="${entry%%:*}"
   pkg="${entry##*:}"
   log="$LOG_DIR/${pkg}-${ARCH}.log"

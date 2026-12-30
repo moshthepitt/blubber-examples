@@ -14,6 +14,11 @@ blubber-example-launchpad = { path = "../examples/03-launchpad" }
 blubber-example-clob = { path = "../examples/04-clob" }
 blubber-example-agent-wallet = { path = "../examples/05-agent-wallet" }
 blubber-example-anchor-dropin = { path = "../examples/06-anchor-dropin" }
+blubber-example-plugin-asset = { path = "../examples/07-plugin-asset" }
+blubber-example-prediction-market = { path = "../examples/08-prediction-market" }
+blubber-example-margin-account = { path = "../examples/09-margin-account" }
+blubber-example-sparse-clmm = { path = "../examples/10-sparse-clmm" }
+blubber-example-ore-clone = { path = "../examples/11-ore-clone" }
 
 [lints]
 workspace = true

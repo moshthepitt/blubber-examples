@@ -495,6 +495,112 @@ dependencies = [
 ]
 
 [[package]]
+name = "blubber-example-margin-account"
+version = "0.1.0"
+dependencies = [
+ "blubber",
+ "blubber-codegen",
+ "borsh",
+ "mollusk-svm",
+ "mollusk-svm-programs-token",
+ "pinocchio-associated-token-account",
+ "pinocchio-system",
+ "pinocchio-token",
+ "proptest",
+ "solana-account",
+ "solana-instruction 4.0.0",
+ "solana-pubkey 4.4.0",
+ "solana-sdk-ids",
+ "test-support",
+ "vstd",
+]
+
+[[package]]
+name = "blubber-example-ore-clone"
+version = "0.1.0"
+dependencies = [
+ "blubber",
+ "blubber-codegen",
+ "mollusk-svm",
+ "mollusk-svm-programs-token",
+ "pinocchio-associated-token-account",
+ "pinocchio-system",
+ "pinocchio-token",
+ "proptest",
+ "solana-account",
+ "solana-instruction 4.0.0",
+ "solana-pubkey 4.4.0",
+ "solana-sdk-ids",
+ "test-support",
+ "vstd",
+]
+
+[[package]]
+name = "blubber-example-plugin-asset"
+version = "0.1.0"
+dependencies = [
+ "blubber",
+ "blubber-codegen",
+ "borsh",
+ "mollusk-svm",
+ "proptest",
+ "solana-account",
+ "solana-instruction 4.0.0",
+ "solana-pubkey 4.4.0",
+ "solana-sdk-ids",
+ "test-support",
+ "vstd",
+]
+
+[[package]]
+name = "blubber-example-prediction-market"
+version = "0.1.0"
+dependencies = [
+ "blubber",
+ "blubber-codegen",
+ "borsh",
+ "mollusk-svm",
+ "mollusk-svm-programs-token",
+ "pinocchio-associated-token-account",
+ "pinocchio-system",
+ "pinocchio-token",
+ "proptest",
+ "solana-account",
+ "solana-instruction 4.0.0",
+ "solana-pubkey 4.4.0",
+ "solana-sdk-ids",
+ "test-support",
+ "vstd",
+]
+
+[[package]]
+name = "blubber-example-sparse-clmm"
+version = "0.1.0"
+dependencies = [
+ "blubber",
+ "blubber-codegen",
+ "mollusk-svm",
+ "mollusk-svm-programs-token",
+ "pinocchio-system",
+ "pinocchio-token",
+ "proptest",
+ "solana-account",
+ "solana-instruction 4.0.0",
+ "solana-pubkey 4.4.0",
+ "solana-sdk-ids",
+ "test-support",
+ "vstd",
+]
+
+[[package]]
+name = "blubber-example-sparse-clmm-indexer"
+version = "0.1.0"
+dependencies = [
+ "blubber",
+ "blubber-example-sparse-clmm",
+]
+
+[[package]]
 name = "blubber-example-todo-notes"
 version = "0.1.0"
 dependencies = [
@@ -3547,6 +3653,7 @@ name = "test-support"
 version = "0.1.0"
 dependencies = [
  "blubber",
+ "blubber-codegen",
  "mollusk-svm",
  "mollusk-svm-programs-token",
  "solana-account",
@@ -3945,6 +4052,11 @@ dependencies = [
  "blubber-example-anchor-dropin",
  "blubber-example-clob",
  "blubber-example-launchpad",
+ "blubber-example-margin-account",
+ "blubber-example-ore-clone",
+ "blubber-example-plugin-asset",
+ "blubber-example-prediction-market",
+ "blubber-example-sparse-clmm",
  "blubber-example-todo-notes",
 ]
 

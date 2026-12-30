@@ -24,9 +24,9 @@ jobs:
       - name: Check minimum Rust on program libraries
         run: |
           rustup toolchain install 1.89.0 --profile minimal
-          cargo +1.89.0 check --locked --lib -p blubber-example-todo-notes -p blubber-example-allowlist-vault -p blubber-example-launchpad -p blubber-example-clob -p blubber-example-agent-wallet -p blubber-example-anchor-dropin -p blubber-example-launchpad-indexer -p blubber-example-clob-indexer
+          cargo +1.89.0 check --locked --lib -p blubber-example-todo-notes -p blubber-example-allowlist-vault -p blubber-example-launchpad -p blubber-example-clob -p blubber-example-agent-wallet -p blubber-example-anchor-dropin -p blubber-example-plugin-asset -p blubber-example-prediction-market -p blubber-example-margin-account -p blubber-example-sparse-clmm -p blubber-example-ore-clone -p blubber-example-launchpad-indexer -p blubber-example-clob-indexer -p blubber-example-sparse-clmm-indexer
 
-  sbf-and-mollusk:
+  sbf-v0-stack:
     runs-on: ubuntu-latest
     env:
       AGAVE_VERSION: v4.0.0
@@ -66,6 +66,43 @@ jobs:
         env:
           SBF_OUT_DIR: ${{ github.workspace }}/target/sbf-out-v0
         run: bash scripts/sbf-stack-check.sh v0
+
+  sbf-v3-and-mollusk:
+    runs-on: ubuntu-latest
+    env:
+      AGAVE_VERSION: v4.0.0
+      PLATFORM_TOOLS_VERSION: v1.53
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: 1.100.0
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.local/share/blubber-agave-cache
+            ~/.cache/solana/${{ env.PLATFORM_TOOLS_VERSION }}
+          key: sbf-archive-${{ runner.os }}-${{ runner.arch }}-${{ env.AGAVE_VERSION }}-${{ env.PLATFORM_TOOLS_VERSION }}
+      - name: Install pinned SBF tools
+        run: |
+          cache="$HOME/.local/share/blubber-agave-cache"
+          archive="$cache/solana-release-${AGAVE_VERSION}.tar.bz2"
+          if [[ ! -f "$archive" ]]; then
+            mkdir -p "$cache"
+            release="https://github.com/anza-xyz/agave/releases/download/$AGAVE_VERSION"
+            curl --fail --location --silent --show-error \
+              "$release/solana-release-x86_64-unknown-linux-gnu.tar.bz2" -o "$archive"
+          fi
+          echo "c839ba629d10edd5f99af68807dc25948fce62cd5176b56ad13e23f7562ef4f2  $archive" | sha256sum -c
+          agave="$RUNNER_TEMP/blubber-agave"
+          rm -rf "$agave"
+          mkdir -p "$agave"
+          tar -xjf "$archive" -C "$agave"
+          echo "$agave/solana-release/bin" >> "$GITHUB_PATH"
+          "$agave/solana-release/bin/cargo-build-sbf" --tools-version "$PLATFORM_TOOLS_VERSION" --install-only
       - name: Build all examples (SBF v3 + stack-frame gate)
         run: bash scripts/sbf-stack-check.sh v3
       - name: Run Mollusk SBF & exploit suites
@@ -80,7 +117,7 @@ jobs:
           if-no-files-found: error
 
   ts-litesvm-e2e:
-    needs: sbf-and-mollusk
+    needs: sbf-v3-and-mollusk
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -149,5 +186,30 @@ jobs:
       - name: Verify 05-agent-wallet/src/logic.rs directly with Verus
         run: |
           out=$(verus --crate-type=lib --no-cheating examples/05-agent-wallet/src/logic.rs)
+          printf '%s\n' "$out"
+          grep -Eq 'verification results:: [1-9][0-9]* verified, 0 errors' <<<"$out"
+      - name: Verify 07-plugin-asset/src/logic.rs directly with Verus
+        run: |
+          out=$(verus --crate-type=lib --no-cheating examples/07-plugin-asset/src/logic.rs)
+          printf '%s\n' "$out"
+          grep -Eq 'verification results:: [1-9][0-9]* verified, 0 errors' <<<"$out"
+      - name: Verify 08-prediction-market/src/logic.rs directly with Verus
+        run: |
+          out=$(verus --crate-type=lib --no-cheating examples/08-prediction-market/src/logic.rs)
+          printf '%s\n' "$out"
+          grep -Eq 'verification results:: [1-9][0-9]* verified, 0 errors' <<<"$out"
+      - name: Verify 09-margin-account/src/logic.rs directly with Verus
+        run: |
+          out=$(verus --crate-type=lib --no-cheating examples/09-margin-account/src/logic.rs)
+          printf '%s\n' "$out"
+          grep -Eq 'verification results:: [1-9][0-9]* verified, 0 errors' <<<"$out"
+      - name: Verify 10-sparse-clmm/src/logic.rs directly with Verus
+        run: |
+          out=$(verus --crate-type=lib --no-cheating examples/10-sparse-clmm/src/logic.rs)
+          printf '%s\n' "$out"
+          grep -Eq 'verification results:: [1-9][0-9]* verified, 0 errors' <<<"$out"
+      - name: Verify 11-ore-clone/src/logic.rs directly with Verus
+        run: |
+          out=$(verus --crate-type=lib --no-cheating examples/11-ore-clone/src/logic.rs)
           printf '%s\n' "$out"
           grep -Eq 'verification results:: [1-9][0-9]* verified, 0 errors' <<<"$out"

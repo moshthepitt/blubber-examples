@@ -66,6 +66,48 @@ fn examples() -> Vec<ExampleCodegen> {
                 blubber_example_anchor_dropin::BalanceLedger::EXPORT,
             ],
         },
+        ExampleCodegen {
+            ts_rel: "examples/07-plugin-asset/ts/schema.ts",
+            codama_rel: Some((
+                "examples/07-plugin-asset/ts/codama-accounts.ts",
+                "./schema.ts",
+            )),
+            accounts: vec![blubber_example_plugin_asset::Asset::EXPORT],
+        },
+        ExampleCodegen {
+            ts_rel: "examples/08-prediction-market/ts/schema.ts",
+            codama_rel: None,
+            accounts: vec![
+                blubber_example_prediction_market::Market::EXPORT,
+                blubber_example_prediction_market::UserPortfolio::EXPORT,
+            ],
+        },
+        ExampleCodegen {
+            ts_rel: "examples/09-margin-account/ts/schema.ts",
+            codama_rel: None,
+            accounts: vec![
+                blubber_example_margin_account::MarketRegistry::EXPORT,
+                blubber_example_margin_account::MarginAccountV1::EXPORT,
+                blubber_example_margin_account::MarginAccountV2::EXPORT,
+            ],
+        },
+        ExampleCodegen {
+            ts_rel: "examples/10-sparse-clmm/ts/schema.ts",
+            codama_rel: None,
+            accounts: vec![
+                blubber_example_sparse_clmm::Pool::EXPORT,
+                blubber_example_sparse_clmm::Position::EXPORT,
+            ],
+        },
+        ExampleCodegen {
+            ts_rel: "examples/11-ore-clone/ts/schema.ts",
+            codama_rel: None,
+            accounts: vec![
+                blubber_example_ore_clone::Protocol::EXPORT,
+                blubber_example_ore_clone::RoundArchive::EXPORT,
+                blubber_example_ore_clone::MinerAccount::EXPORT,
+            ],
+        },
     ]
 }
 
