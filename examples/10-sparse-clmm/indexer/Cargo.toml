@@ -1,0 +1,13 @@
+[package]
+name = "blubber-example-sparse-clmm-indexer"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+blubber = { version = "0.7.0", default-features = false, features = ["alloc", "derive"] }
+blubber-example-sparse-clmm = { path = ".." }
+
+[lints]
+workspace = true
