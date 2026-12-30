@@ -10,7 +10,8 @@ default = []
 spl-token = ["dep:mollusk-svm-programs-token"]
 
 [dependencies]
-blubber.workspace = true
+blubber = { workspace = true, features = ["alloc"] }
+blubber-codegen.workspace = true
 mollusk-svm.workspace = true
 mollusk-svm-programs-token = { workspace = true, optional = true }
 # Agave 4.5.0 bumped `solana-message` to 6.0 while `mollusk-svm 0.18.1` expects 5.x.
