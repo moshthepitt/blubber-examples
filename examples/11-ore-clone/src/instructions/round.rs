@@ -82,17 +82,16 @@ fn reset_update_archive_and_mint(
 pub(crate) fn ix_reset(
     program_id: &Address,
     accounts: &mut [AccountView],
-    mut cur: IxCursor<'_>,
+    params: ResetParamsRef<'_>,
 ) -> ProgramResult {
     let [protocol, archive, ore_vault, ore_mint, caller, payer, system_program, token_program] =
         accounts
     else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
-    let use_fallback = cur.take::<bool>()?;
-    let reveal_seed = cur.take::<[u8; 32]>()?;
-    let next_commit = cur.take::<[u8; 32]>()?;
-    cur.finish()?;
+    let use_fallback = params.use_fallback()?;
+    let reveal_seed = params.reveal_seed();
+    let next_commit = params.next_commit();
 
     if use_fallback && reveal_seed != [0u8; 32] {
         return Err(ProgramError::InvalidInstructionData);
@@ -263,13 +262,11 @@ pub(crate) fn ix_reset(
 pub(crate) fn ix_checkpoint(
     program_id: &Address,
     accounts: &mut [AccountView],
-    mut cur: IxCursor<'_>,
+    max_bets: u8,
 ) -> ProgramResult {
     let [protocol, archive, miner, authority] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
-    let max_bets = cur.take::<u8>()?;
-    cur.finish()?;
     if max_bets == 0 || max_bets > MAX_CHECKPOINT_BATCH {
         return Err(ProgramError::InvalidInstructionData);
     }

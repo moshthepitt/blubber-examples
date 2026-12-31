@@ -18,9 +18,15 @@
 #![cfg_attr(target_os = "solana", no_std)]
 #![forbid(unsafe_code)]
 
+pub mod ix;
 pub mod logic;
 pub mod state;
 
+pub use ix::{
+    BatchUpdateParams, BatchUpdateParamsInit, BatchUpdateParamsRef, ClobIx, ClobIxInit, ClobIxRef,
+    CreateMarketParams, CreateMarketParamsInit, CreateMarketParamsRef, OrderSide, OrderType,
+    PostOrder, ReclaimTarget, SelfTradeBehavior,
+};
 pub use state::{
     AsksBook, AsksBookInit, AsksBookMut, AsksBookRef, BidsBook, BidsBookInit, BidsBookMut,
     BidsBookRef, MarketHeader, MarketHeaderInit, MarketHeaderMut, MarketHeaderRef, OrderSlot,
@@ -29,8 +35,8 @@ pub use state::{
 
 use blubber::collections::{MapMut, MapRef};
 use blubber::guard::{
-    require_authority, require_canonical_pda, require_distinct, require_pda, require_program,
-    require_signer, require_writable, IxCursor,
+    decode_ix, require_authority, require_canonical_pda, require_distinct, require_pda,
+    require_program, require_signer, require_writable,
 };
 use blubber::pinocchio::{self, Handle, Payer};
 use blubber::pinocchio_sdk::{
@@ -102,20 +108,6 @@ impl From<ClobError> for ProgramError {
     fn from(err: ClobError) -> Self {
         ProgramError::Custom(err as u32)
     }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum OrderType {
-    Limit = 0,
-    PostOnly = 1,
-    ImmediateOrCancel = 2,
-    FillOrKill = 3,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SelfTradeBehavior {
-    CancelMaker = 0,
-    Abort = 1,
 }
 
 #[derive(Clone, Copy)]
@@ -223,32 +215,6 @@ fn map_missing_seat(err: blubber::Error) -> ProgramError {
     }
 }
 
-fn parse_side(byte: u8) -> Result<Side, ProgramError> {
-    match byte {
-        0 => Ok(Side::Bid),
-        1 => Ok(Side::Ask),
-        _ => Err(ProgramError::InvalidInstructionData),
-    }
-}
-
-fn parse_order_type(byte: u8) -> Result<OrderType, ProgramError> {
-    match byte {
-        0 => Ok(OrderType::Limit),
-        1 => Ok(OrderType::PostOnly),
-        2 => Ok(OrderType::ImmediateOrCancel),
-        3 => Ok(OrderType::FillOrKill),
-        _ => Err(ProgramError::InvalidInstructionData),
-    }
-}
-
-fn parse_stp(byte: u8) -> Result<SelfTradeBehavior, ProgramError> {
-    match byte {
-        0 => Ok(SelfTradeBehavior::CancelMaker),
-        1 => Ok(SelfTradeBehavior::Abort),
-        _ => Err(ProgramError::InvalidInstructionData),
-    }
-}
-
 #[inline(always)]
 fn to_seat_state(s: SeatBalance) -> SeatState {
     SeatState {
@@ -272,8 +238,7 @@ fn from_seat_state(s: SeatState) -> SeatBalance {
 }
 
 #[inline(always)]
-fn take_str_max<'a>(cur: &mut IxCursor<'a>, max_bytes: usize) -> Result<&'a str, ProgramError> {
-    let s = cur.take_str_u16()?;
+fn check_str_max(s: &str, max_bytes: usize) -> Result<&str, ProgramError> {
     if s.len() > max_bytes {
         return Err(ProgramError::InvalidInstructionData);
     }
@@ -605,22 +570,62 @@ pub fn process_instruction(
     accounts: &mut [AccountView],
     data: &[u8],
 ) -> ProgramResult {
-    let mut cur = IxCursor::new(data);
-    match cur.take::<u8>()? {
-        0 => ix_create_market(program_id, accounts, cur),
-        1 => ix_open_seat(program_id, accounts, cur),
-        2 => ix_deposit_or_withdraw(program_id, accounts, cur, false),
-        3 => ix_deposit_or_withdraw(program_id, accounts, cur, true),
-        4 => ix_place_order(program_id, accounts, cur),
-        5 => ix_cancel_order(program_id, accounts, cur),
-        6 => ix_batch_update(program_id, accounts, cur),
-        7 => ix_swap(program_id, accounts, cur),
-        8 => ix_reclaim_rent(program_id, accounts, cur),
-        9 => ix_close_seat(program_id, accounts, cur),
-        10 => ix_withdraw_fees(program_id, accounts, cur),
-        11 => ix_set_paused(program_id, accounts, cur),
-        12 => ix_close_market(program_id, accounts, cur),
-        _ => Err(ProgramError::InvalidInstructionData),
+    match decode_ix::<ClobIx>(data)? {
+        ClobIxRef::CreateMarket(p) => ix_create_market(program_id, accounts, p),
+        ClobIxRef::OpenSeat => ix_open_seat(program_id, accounts),
+        ClobIxRef::Deposit {
+            base_amount,
+            quote_amount,
+        } => ix_deposit_or_withdraw(program_id, accounts, base_amount, quote_amount, false),
+        ClobIxRef::Withdraw {
+            base_amount,
+            quote_amount,
+        } => ix_deposit_or_withdraw(program_id, accounts, base_amount, quote_amount, true),
+        ClobIxRef::PlaceOrder {
+            side,
+            order_type,
+            price_ticks,
+            base_lots,
+            client_order_id,
+            max_fills,
+            stp,
+        } => ix_place_order(
+            program_id,
+            accounts,
+            side.into(),
+            order_type,
+            price_ticks,
+            base_lots,
+            client_order_id,
+            max_fills,
+            stp,
+        ),
+        ClobIxRef::CancelOrder { side, order_key } => {
+            ix_cancel_order(program_id, accounts, side.into(), order_key)
+        }
+        ClobIxRef::BatchUpdate(p) => ix_batch_update(program_id, accounts, p),
+        ClobIxRef::Swap {
+            side,
+            limit_price_ticks,
+            base_lots,
+            max_in_atoms,
+            min_out_atoms,
+            max_fills,
+        } => ix_swap(
+            program_id,
+            accounts,
+            side.into(),
+            limit_price_ticks,
+            base_lots,
+            max_in_atoms,
+            min_out_atoms,
+            max_fills,
+        ),
+        ClobIxRef::ReclaimRent { target } => ix_reclaim_rent(program_id, accounts, target),
+        ClobIxRef::CloseSeat { seat_owner } => ix_close_seat(program_id, accounts, seat_owner),
+        ClobIxRef::WithdrawFees { amount } => ix_withdraw_fees(program_id, accounts, amount),
+        ClobIxRef::SetPaused { paused } => ix_set_paused(program_id, accounts, paused),
+        ClobIxRef::CloseMarket => ix_close_market(program_id, accounts),
     }
 }
 
@@ -628,19 +633,18 @@ pub fn process_instruction(
 fn ix_create_market(
     program_id: &Address,
     accounts: &mut [AccountView],
-    mut cur: IxCursor<'_>,
+    params: CreateMarketParamsRef<'_>,
 ) -> ProgramResult {
     let [market, bids, asks, seats, base_mint, quote_mint, base_vault, quote_vault, authority, payer, system_program, token_program, ata_program] =
         accounts
     else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
-    let base_lot_size = cur.take::<u64>()?;
-    let quote_lot_size = cur.take::<u64>()?;
-    let tick_size = cur.take::<u64>()?;
-    let taker_fee_bps = cur.take::<u16>()?;
-    let label = take_str_max(&mut cur, MAX_LABEL_BYTES)?;
-    cur.finish()?;
+    let base_lot_size = params.base_lot_size();
+    let quote_lot_size = params.quote_lot_size();
+    let tick_size = params.tick_size();
+    let taker_fee_bps = params.taker_fee_bps();
+    let label = check_str_max(params.label()?, MAX_LABEL_BYTES)?;
 
     if base_lot_size == 0 || quote_lot_size == 0 || tick_size == 0 {
         return Err(ClobError::ZeroAmount.into());
@@ -956,15 +960,10 @@ fn create_market_pdas<'a>(
 }
 
 #[inline(never)]
-fn ix_open_seat(
-    program_id: &Address,
-    accounts: &mut [AccountView],
-    cur: IxCursor<'_>,
-) -> ProgramResult {
+fn ix_open_seat(program_id: &Address, accounts: &mut [AccountView]) -> ProgramResult {
     let [market, seats, trader, system_program] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
-    cur.finish()?;
     let trader_addr = *require_signer(trader)?;
     require_program(system_program, &pinocchio_system::ID)?;
     require_distinct(&[market.address(), seats.address()])?;
@@ -1030,7 +1029,8 @@ fn ix_open_seat(
 fn ix_deposit_or_withdraw(
     program_id: &Address,
     accounts: &mut [AccountView],
-    mut cur: IxCursor<'_>,
+    base_amount: u64,
+    quote_amount: u64,
     is_withdraw: bool,
 ) -> ProgramResult {
     let [market, seats, trader, trader_base_ata, trader_quote_ata, base_vault, quote_vault, token_program] =
@@ -1038,9 +1038,6 @@ fn ix_deposit_or_withdraw(
     else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
-    let base_amount = cur.take::<u64>()?;
-    let quote_amount = cur.take::<u64>()?;
-    cur.finish()?;
     if base_amount == 0 && quote_amount == 0 {
         return Err(ClobError::ZeroAmount.into());
     }
@@ -1372,23 +1369,22 @@ fn post_resting_order(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 #[inline(never)]
 fn ix_place_order(
     program_id: &Address,
     accounts: &mut [AccountView],
-    mut cur: IxCursor<'_>,
+    side: Side,
+    order_type: OrderType,
+    price_ticks: u64,
+    base_lots: u64,
+    client_order_id: u64,
+    max_fills_u8: u8,
+    stp: SelfTradeBehavior,
 ) -> ProgramResult {
     let [market, bids, asks, seats, trader, system_program] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
-    let side = parse_side(cur.take::<u8>()?)?;
-    let order_type = parse_order_type(cur.take::<u8>()?)?;
-    let price_ticks = cur.take::<u64>()?;
-    let base_lots = cur.take::<u64>()?;
-    let client_order_id = cur.take::<u64>()?;
-    let max_fills_u8 = cur.take::<u8>()?;
-    let stp = parse_stp(cur.take::<u8>()?)?;
-    cur.finish()?;
 
     if base_lots == 0 {
         return Err(ClobError::ZeroAmount.into());
@@ -1546,14 +1542,12 @@ fn remove_single_order_from_book(
 fn ix_cancel_order(
     program_id: &Address,
     accounts: &mut [AccountView],
-    mut cur: IxCursor<'_>,
+    side: Side,
+    order_key: u128,
 ) -> ProgramResult {
     let [market, book, seats, trader] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
-    let side = parse_side(cur.take::<u8>()?)?;
-    let order_key = cur.take::<u128>()?;
-    cur.finish()?;
 
     let trader_addr = *require_signer(trader)?;
     require_distinct(&[market.address(), book.address(), seats.address()])?;
@@ -1718,25 +1712,27 @@ fn batch_cancel_and_extend_book(
 fn ix_batch_update(
     program_id: &Address,
     accounts: &mut [AccountView],
-    mut cur: IxCursor<'_>,
+    params: BatchUpdateParamsRef<'_>,
 ) -> ProgramResult {
     let [market, own_book, opposite_book, seats, trader, system_program] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
-    let side = parse_side(cur.take::<u8>()?)?;
-    let cancel_len = usize::from(cur.take::<u8>()?);
+    let side: Side = params.side()?.into();
+    let cancels = params.cancel_keys()?;
+    let cancel_len = cancels.len()? as usize;
     if cancel_len > MAX_BATCH_OPS {
         return Err(ClobError::InvalidBatch.into());
     }
     let mut cancel_keys = [0u128; MAX_BATCH_OPS];
-    for i in 0..cancel_len {
-        let k = cur.take::<u128>()?;
+    for (i, item) in cancels.iter()?.enumerate() {
+        let k = item?;
         if i > 0 && k <= cancel_keys[i - 1] {
             return Err(ClobError::InvalidBatch.into());
         }
         cancel_keys[i] = k;
     }
-    let post_len = usize::from(cur.take::<u8>()?);
+    let posts = params.post_orders()?;
+    let post_len = posts.len()? as usize;
     if post_len > MAX_BATCH_OPS || (cancel_len == 0 && post_len == 0) {
         return Err(ClobError::InvalidBatch.into());
     }
@@ -1775,10 +1771,12 @@ fn ix_batch_update(
     let mut post_prices = [0u64; MAX_BATCH_OPS];
     let mut post_lots_arr = [0u64; MAX_BATCH_OPS];
 
-    for i in 0..post_len {
-        let price_ticks = cur.take::<u64>()?;
-        let base_lots = cur.take::<u64>()?;
-        let client_order_id = cur.take::<u64>()?;
+    for (i, item) in posts.iter()?.enumerate() {
+        let PostOrder {
+            price_ticks,
+            base_lots,
+            client_order_id,
+        } = item?;
         if base_lots == 0 {
             return Err(ClobError::ZeroAmount.into());
         }
@@ -1804,7 +1802,6 @@ fn ix_batch_update(
         post_prices[i] = price_ticks;
         post_lots_arr[i] = base_lots;
     }
-    cur.finish()?;
 
     // Sort new_entries strictly ascending by key (insertion sort over <= 16 entries on stack).
     for i in 1..post_len {
@@ -2036,24 +2033,23 @@ fn finish_swap<B: blubber::Account>(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 #[inline(never)]
 fn ix_swap(
     program_id: &Address,
     accounts: &mut [AccountView],
-    mut cur: IxCursor<'_>,
+    taker_side: Side,
+    limit_price_ticks: u64,
+    base_lots: u64,
+    max_in_atoms: u64,
+    min_out_atoms: u64,
+    max_fills_u8: u8,
 ) -> ProgramResult {
     let [market, opposite_book, seats, taker, taker_base_ata, taker_quote_ata, base_vault, quote_vault, token_program] =
         accounts
     else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
-    let taker_side = parse_side(cur.take::<u8>()?)?;
-    let limit_price_ticks = cur.take::<u64>()?;
-    let base_lots = cur.take::<u64>()?;
-    let max_in_atoms = cur.take::<u64>()?;
-    let min_out_atoms = cur.take::<u64>()?;
-    let max_fills_u8 = cur.take::<u8>()?;
-    cur.finish()?;
 
     if base_lots == 0 {
         return Err(ClobError::ZeroAmount.into());
@@ -2168,13 +2164,11 @@ fn check_reclaim_eligibility(
 fn ix_reclaim_rent(
     program_id: &Address,
     accounts: &mut [AccountView],
-    mut cur: IxCursor<'_>,
+    target_kind: ReclaimTarget,
 ) -> ProgramResult {
     let [market, target, authority, recipient] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
-    let target_kind = cur.take::<u8>()?;
-    cur.finish()?;
 
     let authority_addr = *require_signer(authority)?;
     require_distinct(&[market.address(), target.address(), recipient.address()])?;
@@ -2198,10 +2192,9 @@ fn ix_reclaim_rent(
         }};
     }
     match target_kind {
-        0 => reclaim_target!(BidsBook),
-        1 => reclaim_target!(AsksBook),
-        2 => reclaim_target!(Seats),
-        _ => return Err(ProgramError::InvalidInstructionData),
+        ReclaimTarget::Bids => reclaim_target!(BidsBook),
+        ReclaimTarget::Asks => reclaim_target!(AsksBook),
+        ReclaimTarget::Seats => reclaim_target!(Seats),
     }
     Ok(())
 }
@@ -2210,13 +2203,11 @@ fn ix_reclaim_rent(
 fn ix_close_seat(
     program_id: &Address,
     accounts: &mut [AccountView],
-    mut cur: IxCursor<'_>,
+    seat_owner: Address,
 ) -> ProgramResult {
     let [market, seats, signer] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
-    let seat_owner = cur.take::<Address>()?;
-    cur.finish()?;
     let signer_addr = *require_signer(signer)?;
     require_distinct(&[market.address(), seats.address()])?;
 
@@ -2266,13 +2257,11 @@ fn ix_close_seat(
 fn ix_withdraw_fees(
     program_id: &Address,
     accounts: &mut [AccountView],
-    mut cur: IxCursor<'_>,
+    amount: u64,
 ) -> ProgramResult {
     let [market, authority, quote_vault, fee_destination_ata, token_program] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
-    let amount = cur.take::<u64>()?;
-    cur.finish()?;
     if amount == 0 {
         return Err(ClobError::ZeroAmount.into());
     }
@@ -2322,13 +2311,11 @@ fn ix_withdraw_fees(
 fn ix_set_paused(
     program_id: &Address,
     accounts: &mut [AccountView],
-    mut cur: IxCursor<'_>,
+    paused: bool,
 ) -> ProgramResult {
     let [market, authority] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
-    let paused = cur.take::<bool>()?;
-    cur.finish()?;
 
     let authority_addr = *require_signer(authority)?;
     let mut market_h = pinocchio::open::<MarketHeader>(market, program_id, |m| {
@@ -2383,17 +2370,12 @@ fn sweep_and_close_vaults_locked(
 }
 
 #[inline(never)]
-fn ix_close_market(
-    program_id: &Address,
-    accounts: &mut [AccountView],
-    cur: IxCursor<'_>,
-) -> ProgramResult {
+fn ix_close_market(program_id: &Address, accounts: &mut [AccountView]) -> ProgramResult {
     let [market, bids, asks, seats, base_vault, quote_vault, authority_base_ata, authority_quote_ata, authority, recipient, token_program] =
         accounts
     else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
-    cur.finish()?;
 
     let authority_addr = *require_signer(authority)?;
     require_program(token_program, &pinocchio_token::ID)?;

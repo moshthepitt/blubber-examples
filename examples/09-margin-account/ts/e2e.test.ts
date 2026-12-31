@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { address, generateKeyPairSigner } from '@solana/kit';
+import { BlubberError } from 'blubber-client';
 import {
   createSvmHarness,
   customErrorRegex,
@@ -104,7 +105,7 @@ describe('09-margin-account off-chain codec & AccountsRegistry', () => {
       owner,
       subaccount_id: 0,
       bump: 253,
-      margin_mode: { __kind: 'Isolated', value: { market: SOL_MARKET_ID } },
+      margin_mode: { __kind: 'Isolated', market: SOL_MARKET_ID },
       max_margin_ratio_bps: 2_000,
       reduce_only: true,
       liquidation_count: 1,
@@ -144,7 +145,7 @@ describe('09-margin-account off-chain codec & AccountsRegistry', () => {
           marketId: -1,
           amount: 1n,
         }),
-      RangeError,
+      (err: unknown) => err instanceof BlubberError && err.kind === 'ArithmeticOverflow',
     );
     assert.throws(
       () =>
@@ -158,7 +159,7 @@ describe('09-margin-account off-chain codec & AccountsRegistry', () => {
           marketId: 0,
           amount: -5n,
         }),
-      RangeError,
+      (err: unknown) => err instanceof BlubberError && err.kind === 'ArithmeticOverflow',
     );
     assert.throws(
       () =>
@@ -182,7 +183,7 @@ describe('09-margin-account off-chain codec & AccountsRegistry', () => {
           margin: signer.address,
           owner: signer,
           subaccountId: 0,
-          marginMode: { __kind: 'Isolated', value: { market: 0 } },
+          marginMode: { __kind: 'Isolated', market: 0 },
           maxMarginRatioBps: 0,
           label: 'ok',
         }),
@@ -233,7 +234,7 @@ describe('09-margin-account off-chain codec & AccountsRegistry', () => {
           marketId: SOL_MARKET_ID,
           minPayout: -1n,
         }),
-      RangeError,
+      (err: unknown) => err instanceof BlubberError && err.kind === 'ArithmeticOverflow',
     );
   });
 });

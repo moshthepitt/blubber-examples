@@ -76,12 +76,10 @@ describe('08-prediction-market off-chain codec, quoters & < 1 KiB dataSlice', ()
       outcome_labels: labels,
       resolution: {
         __kind: 'Proposed',
-        value: {
-          outcome: 7,
-          proposer: auth,
-          proposed_ts: 20_100n,
-          evidence_uri: 'https://ipfs.io/ipfs/QmProof',
-        },
+        outcome: 7,
+        proposer: auth,
+        proposed_ts: 20_100n,
+        evidence_uri: 'https://ipfs.io/ipfs/QmProof',
       },
     });
 

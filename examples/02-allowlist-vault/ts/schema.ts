@@ -11,6 +11,28 @@ export const QuotaEntrySchema = b.fixedStruct({
 export type QuotaEntry = Infer<typeof QuotaEntrySchema>;
 export type QuotaEntryInput = InferInput<typeof QuotaEntrySchema>;
 
+export const VaultIxSchema = b.enum([
+  b.unit('InitVault', 0),
+  b.variant('UpsertQuota', 1, {
+    beneficiary: b.address(),
+    max_amount: b.u64(),
+    expires_at: b.fixedOption(b.i64()),
+  }),
+  b.variant('Claim', 2, {
+    amount: b.u64(),
+  }),
+  b.variant('RevokeQuota', 3, {
+    beneficiary: b.address(),
+  }),
+  b.unit('PurgeExpired', 4),
+  b.variant('SetPaused', 5, {
+    paused: b.bool(),
+  }),
+  b.unit('CloseVault', 6),
+]);
+export type VaultIx = Infer<typeof VaultIxSchema>;
+export type VaultIxInput = InferInput<typeof VaultIxSchema>;
+
 /** Allowlist and claim vault PDA (`seeds = [b"vault", authority, mint]`). */
 export const VaultConfig = b.account('VaultConfig', {
   authority: b.address(),

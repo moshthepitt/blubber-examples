@@ -1,4 +1,4 @@
-//! Faithful ORE v4 (`ore-api 3.9+`) protocol clone built with Pinocchio and Blubber (`0.8.0`).
+//! Faithful ORE v4 (`ore-api 3.9+`) protocol clone built with Pinocchio and Blubber (`0.8.1`).
 //!
 //! Architecture (`#![no_std]`, `#![forbid(unsafe_code)]`, zero heap):
 //! - [`Protocol`] (`[b"protocol"]`, constant `890 B`): global config, SHA-256 commit-reveal,
@@ -14,10 +14,16 @@
 
 pub mod entropy;
 mod instructions;
+pub mod ix;
 pub mod logic;
 pub mod state;
 use instructions::*;
 
+pub use ix::{
+    AutomationParams, AutomationParamsInit, AutomationParamsRef, ClaimOreMode, DeployMode,
+    DeployModeInit, DeployModeRef, InitializeParams, InitializeParamsInit, InitializeParamsRef,
+    OreIx, OreIxInit, OreIxRef, ResetParams, ResetParamsInit, ResetParamsRef, StakeAction,
+};
 pub use state::{
     AutomationConfig, AutomationStrategy, BetKey, MinerAccount, MinerAccountInit, MinerAccountMut,
     MinerAccountRef, Protocol, ProtocolInit, ProtocolMut, ProtocolRef, RoundArchive,
@@ -26,8 +32,8 @@ pub use state::{
 };
 
 pub(crate) use blubber::guard::{
-    require_authority, require_canonical_pda, require_distinct, require_pda, require_program,
-    require_signer, IxCursor,
+    decode_ix, require_authority, require_canonical_pda, require_distinct, require_pda,
+    require_program, require_signer,
 };
 pub(crate) use blubber::pinocchio::{self, Handle, Payer};
 pub(crate) use blubber::pinocchio_sdk::{
@@ -81,7 +87,6 @@ pub enum OreError {
     InsufficientBalance = 0xC00C,
     MinerNotEmpty = 0xC00D,
     ExceedsVaultedSol = 0xC00E,
-    InvalidStakeAction = 0xC00F,
     NoSettledBets = 0xC010,
     InvalidMint = 0xC011,
 }
@@ -119,20 +124,32 @@ pub fn process_instruction(
     accounts: &mut [AccountView],
     data: &[u8],
 ) -> ProgramResult {
-    let mut cur = IxCursor::new(data);
-    match cur.take::<u8>()? {
-        0 => ix_initialize(program_id, accounts, cur),
-        1 => ix_create_miner(program_id, accounts, cur),
-        2 => ix_deploy(program_id, accounts, cur),
-        3 => ix_configure_automation(program_id, accounts, cur),
-        4 => ix_reset(program_id, accounts, cur),
-        5 => ix_checkpoint(program_id, accounts, cur),
-        6 => ix_claim_sol(program_id, accounts, cur),
-        7 => ix_claim_ore(program_id, accounts, cur),
-        8 => ix_manage_stake(program_id, accounts, cur),
-        9 => ix_bury(program_id, accounts, cur),
-        10 => ix_close_miner(program_id, accounts, cur),
-        _ => Err(ProgramError::InvalidInstructionData),
+    match decode_ix::<OreIx>(data)? {
+        OreIxRef::Initialize(params) => ix_initialize(program_id, accounts, params),
+        OreIxRef::CreateMiner => ix_create_miner(program_id, accounts),
+        OreIxRef::Deploy(mode) => ix_deploy(program_id, accounts, mode),
+        OreIxRef::ConfigureAutomation { config } => {
+            ix_configure_automation(program_id, accounts, config)
+        }
+        OreIxRef::Reset(params) => ix_reset(program_id, accounts, params),
+        OreIxRef::Checkpoint { max_bets } => ix_checkpoint(program_id, accounts, max_bets),
+        OreIxRef::ClaimSol { amount } => ix_claim_sol(program_id, accounts, amount),
+        OreIxRef::ClaimOre { mode } => ix_claim_ore(program_id, accounts, mode),
+        OreIxRef::ManageStake { action, amount } => {
+            ix_manage_stake(program_id, accounts, action, amount)
+        }
+        OreIxRef::Bury {
+            sol_spent,
+            ore_bought,
+            sweep_admin_fees,
+        } => ix_bury(
+            program_id,
+            accounts,
+            sol_spent,
+            ore_bought,
+            sweep_admin_fees,
+        ),
+        OreIxRef::CloseMiner => ix_close_miner(program_id, accounts),
     }
 }
 

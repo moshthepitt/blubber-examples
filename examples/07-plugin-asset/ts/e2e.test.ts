@@ -13,6 +13,7 @@ import {
   PLUGIN_ID_ROYALTIES,
   closeAssetInstruction,
   createAssetInstruction,
+  createAssetIxKit,
   editRoyaltiesInstruction,
   editSetFrozenInstruction,
   editWriteAppDataInstruction,
@@ -23,11 +24,12 @@ import {
   transferOwnerInstruction,
   updateMetadataInstruction,
 } from './client.ts';
-import { getAssetDataCodec } from './codama-accounts.ts';
+import { getAssetDataCodec, getAssetIxCodec } from './codama-accounts.ts';
 import { Asset, createAssetKit, type AssetInput } from './schema.ts';
 
 const PROGRAM_ID = address('P1ugAsset1111111111111111111111111111111111');
 const assetKit = createAssetKit(PROGRAM_ID);
+const assetIxKit = createAssetIxKit(PROGRAM_ID);
 const { soPath, skipReason } = resolveSbfSo('blubber_example_plugin_asset.so', import.meta.dirname);
 
 describe('07-plugin-asset off-chain codec, JSON & Codama adapter', () => {
@@ -62,21 +64,26 @@ describe('07-plugin-asset off-chain codec, JSON & Codama adapter', () => {
           PLUGIN_ID_FREEZE_DELEGATE,
           {
             __kind: 'FreezeDelegate' as const,
-            value: { delegate: auth, frozen: true, permanent: true },
+            delegate: auth,
+            frozen: true,
+            permanent: true,
           },
         ],
         [
           PLUGIN_ID_ROYALTIES,
           {
             __kind: 'Royalties' as const,
-            value: { basis_points: 500, creators: [{ address: auth, share: 100 }] },
+            basis_points: 500,
+            creators: [{ address: auth, share: 100 }],
           },
         ],
         [
           PLUGIN_ID_APP_DATA_MIN,
           {
             __kind: 'AppData' as const,
-            value: { authority: owner, schema_id: 7, payload: [1, 2, 3, 4] },
+            authority: owner,
+            schema_id: 7,
+            payload: new Uint8Array([1, 2, 3, 4]),
           },
         ],
       ],
@@ -89,6 +96,23 @@ describe('07-plugin-asset off-chain codec, JSON & Codama adapter', () => {
     assert.equal(decoded.frozen, true);
     assert.equal(decoded.royalty_bps, 500);
     assert.equal(decoded.tags.length, 2);
+
+    // Codama instruction codec + `kitInstruction` decode roundtrip.
+    const ixCodec = getAssetIxCodec();
+    const ixBytes = ixCodec.encode({
+      __kind: 'TransferOwner',
+      new_owner: owner,
+    });
+    assert.deepEqual(ixCodec.decode(ixBytes), {
+      __kind: 'TransferOwner',
+      new_owner: owner,
+    });
+    const decodedIx = assetIxKit.decode({
+      programAddress: PROGRAM_ID,
+      accounts: [],
+      data: ixBytes,
+    });
+    assert.deepEqual(decodedIx, { __kind: 'TransferOwner', new_owner: owner });
 
     // Lossless JSON roundtrip (`bigint` fields encoded as strings, restored exactly).
     const jsonObj = toJsonValue(Asset, decoded);

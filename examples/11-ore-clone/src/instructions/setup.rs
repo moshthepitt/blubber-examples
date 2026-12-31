@@ -8,7 +8,7 @@ use crate::*;
 pub(crate) fn ix_initialize(
     program_id: &Address,
     accounts: &mut [AccountView],
-    mut cur: IxCursor<'_>,
+    params: InitializeParamsRef<'_>,
 ) -> ProgramResult {
     let [protocol, archive, sol_vault, ore_vault, ore_mint, admin, payer, system_program, token_program, ata_program] =
         accounts
@@ -16,14 +16,13 @@ pub(crate) fn ix_initialize(
         return Err(ProgramError::NotEnoughAccountKeys);
     };
 
-    let fee_recipient = cur.take::<Address>()?;
-    let entropy_authority = cur.take::<Address>()?;
-    let round_duration_slots = cur.take::<u64>()?;
-    let entropy_grace_slots = cur.take::<u64>()?;
-    let archive_retention = cur.take::<u32>()?;
-    let solo_mask = cur.take::<u32>()?;
-    let entropy_commit = cur.take::<[u8; 32]>()?;
-    cur.finish()?;
+    let fee_recipient = params.fee_recipient();
+    let entropy_authority = params.entropy_authority();
+    let round_duration_slots = params.round_duration_slots();
+    let entropy_grace_slots = params.entropy_grace_slots();
+    let archive_retention = params.archive_retention();
+    let solo_mask = params.solo_mask();
+    let entropy_commit = params.entropy_commit();
 
     if round_duration_slots == 0
         || entropy_grace_slots == 0
@@ -183,15 +182,10 @@ pub(crate) fn ix_initialize(
 // ---------------------------------------------------------------------------
 
 #[inline(never)]
-pub(crate) fn ix_create_miner(
-    program_id: &Address,
-    accounts: &mut [AccountView],
-    cur: IxCursor<'_>,
-) -> ProgramResult {
+pub(crate) fn ix_create_miner(program_id: &Address, accounts: &mut [AccountView]) -> ProgramResult {
     let [miner, authority, payer, system_program] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
-    cur.finish()?;
 
     let authority_addr = *require_signer(authority)?;
     let _ = require_signer(payer)?;
@@ -235,15 +229,10 @@ pub(crate) fn ix_create_miner(
 // ---------------------------------------------------------------------------
 
 #[inline(never)]
-pub(crate) fn ix_close_miner(
-    program_id: &Address,
-    accounts: &mut [AccountView],
-    cur: IxCursor<'_>,
-) -> ProgramResult {
+pub(crate) fn ix_close_miner(program_id: &Address, accounts: &mut [AccountView]) -> ProgramResult {
     let [miner, authority, destination] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
-    cur.finish()?;
 
     let authority_addr = *require_signer(authority)?;
     require_distinct(&[miner.address(), authority.address()])?;

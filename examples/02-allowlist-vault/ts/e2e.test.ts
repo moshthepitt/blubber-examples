@@ -18,6 +18,7 @@ import {
   type TransactionSigner,
 } from '@solana/kit';
 import { litesvmConnection } from '@solana/kit-plugin-litesvm';
+import { BlubberError } from 'blubber-client';
 import {
   claimInstruction,
   closeVaultInstruction,
@@ -198,7 +199,7 @@ describe('02-allowlist-vault live LiteSVM E2E', () => {
           maxAmount: -1n,
           expiresAt: null,
         }),
-      RangeError,
+      (err: unknown) => err instanceof BlubberError && err.kind === 'ArithmeticOverflow',
     );
     assert.throws(
       () =>
@@ -211,7 +212,7 @@ describe('02-allowlist-vault live LiteSVM E2E', () => {
           maxAmount: 100n,
           expiresAt: 1n << 63n,
         }),
-      RangeError,
+      (err: unknown) => err instanceof BlubberError && err.kind === 'ArithmeticOverflow',
     );
 
     // Insert 4 more beneficiaries with expiry=1_500 so entry #5 crosses the 256-byte reserve

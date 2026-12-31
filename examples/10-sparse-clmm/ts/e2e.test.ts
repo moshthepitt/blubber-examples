@@ -316,7 +316,7 @@ describe('10-sparse-clmm live LiteSVM E2E', () => {
         customErrorRegex(0xa001),
       );
 
-      // 6. RemoveLiquidity (3) while PAUSED — deletes all 3 emptied bins; Pool shrinks with Keep (anti-MEV recycling) while Position refunds rent live!
+      // 6. RemoveLiquidity (3) while PAUSED - deletes all 3 emptied bins; Pool shrinks via Handle::trim(None) (anti-MEV recycling) while Position refunds rent live!
       const posDecoded = Position.decode(harness.getAccountData(positionPda));
       assert.equal(posDecoded.shares.length, 3);
       const poolLamportsBefore = BigInt(harness.svm.getAccount(poolPda).lamports);
@@ -355,7 +355,7 @@ describe('10-sparse-clmm live LiteSVM E2E', () => {
         'Position must refund rent lamports live on bin deletion',
       );
 
-      // 7. ClosePosition (4) while PAUSED — drains 100% of rent & writes tombstone.
+      // 7. ClosePosition (4) while PAUSED - drains 100% of rent & writes tombstone.
       await harness.send(
         lp,
         closePositionInstruction({
@@ -387,7 +387,7 @@ describe('10-sparse-clmm live LiteSVM E2E', () => {
       );
       assert.ok(harness.readTokenBalance(feeX) > 0n);
 
-      // 9. ClosePool (8) — closes both vaults and tombstones Pool.
+      // 9. ClosePool (8) - closes both vaults and tombstones Pool.
       await harness.send(
         authority,
         closePoolInstruction({

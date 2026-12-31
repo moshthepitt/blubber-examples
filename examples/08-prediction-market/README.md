@@ -8,14 +8,14 @@ This example runs `2` to `128` categorical outcomes in **one `Market` PDA (progr
 
 Measured in [`tests/contract.rs`](tests/contract.rs) using Solana's rent formula `((bytes + 128) * 6,960) / 1e9` SOL against standard SPL Mint (`82 B`) and SPL Token Account (`165 B`) baselines:
 
-| Dimension | `08-prediction-market` (Blubber `0.8.0`) | `N`-mint + `N`-ATA incumbent |
+| Dimension | `08-prediction-market` (Blubber `0.8.1`) | `N`-mint + `N`-ATA incumbent |
 | --- | --- | --- |
 | Market setup (`N = 100` outcomes) | **1 Market PDA + 1 vault** (`2,431 B`, **0.01870 SOL**) | 100 mints + 100 pool ATAs (`25,121 B`, `0.35480 SOL`, **19.0x more**) |
 | 1,000 `NO` / NegRisk traders (`N = 100`) | **1,000 portfolio PDAs** (`128 KiB`, **1.78176 SOL**) | 99,000 trader ATAs (`16.3 MB`, `201.88872 SOL`, **113.3x more**) |
 | 1 trader across 20 markets | **1 PDA** (`1,477 B`, **0.01117 SOL**) | 40 ATAs (`6,600 B`, `0.08157 SOL`, **7.3x more**) |
 | Buying `NO` on outcome `i` | **O(1)** algebraic (`base_shares += x`, `deltas[i] -= x`) | Mint `N - 1` tokens or route through separate NegRisk adapter |
 | Live odds RPC fetch (`N = 100`) | **`dataSlice(0, 1001)`** (`< 1 KiB`, skips question/labels) | Fetch 100 pool ATAs (`16.5 KiB` across 100 accounts) |
-| Dispute evidence edit | **0 B shifted** (`5,820 CU` at `N = 100`) | Separate dispute PDA or full account rewrite |
+| Dispute evidence edit | **0 B shifted** (`5,920 CU` at `N = 100`) | Separate dispute PDA or full account rewrite |
 | `unsafe` / heap / formal proofs | **0 `unsafe`**, **0 B heap**, **81 Verus** (`src/logic.rs`) | Varies, SPL Token mints, Audits |
 
 - **Where `08-prediction-market` wins:** `94.7%` cheaper setup, `99.1%` cheaper `NO` traders, zero separate NegRisk adapter program, `< 1 KiB` live odds feeds at `N = 100`, multi-tx setup that fits cleanly inside Solana's `1,232 B` transaction limit, and zero chance of stale-share replay if a `(authority, market_id)` PDA is ever closed and recreated.
@@ -27,15 +27,15 @@ Measured live in `tests/mollusk.rs::sbf_v3_cu_benchmark_table` across `N = 2`, `
 
 | Instruction | `N = 2` | `N = 10` | `N = 50` | `N = 100` |
 | --- | ---: | ---: | ---: | ---: |
-| `Trade::BuyYes` | `14,418 CU` | `22,470 CU` | `53,730 CU` | `93,180 CU` |
-| `Trade::BuyNo` | `24,828 CU` | `26,103 CU` | `57,203 CU` | `96,453 CU` |
-| `Trade::SellYes` | `17,160 CU` | `24,759 CU` | `55,862 CU` | `95,115 CU` |
-| `ReleaseCollateral` | `11,875 CU` | `12,935 CU` | `11,438 CU` | `9,941 CU` |
-| `UpdateEvidence` (`0 B` shift) | `5,825 CU` | `5,825 CU` | `5,828 CU` | `5,820 CU` |
-| `ResolveMarket` | `8,875 CU` | `10,375 CU` | `8,878 CU` | `7,370 CU` |
-| `Redeem` | `10,884 CU` | `12,416 CU` | `10,919 CU` | `9,422 CU` |
+| `Trade::BuyYes` | `15,571 CU` | `22,575 CU` | `48,595 CU` | `81,495 CU` |
+| `Trade::BuyNo` | `24,727 CU` | `26,309 CU` | `52,249 CU` | `85,049 CU` |
+| `Trade::SellYes` | `17,017 CU` | `23,591 CU` | `49,534 CU` | `82,337 CU` |
+| `ReleaseCollateral` | `12,636 CU` | `13,648 CU` | `12,151 CU` | `10,654 CU` |
+| `UpdateEvidence` (`0 B` shift) | `5,925 CU` | `5,925 CU` | `5,928 CU` | `5,920 CU` |
+| `ResolveMarket` | `9,329 CU` | `10,829 CU` | `9,332 CU` | `7,824 CU` |
+| `Redeem` | `12,104 CU` | `13,636 CU` | `12,139 CU` | `10,642 CU` |
 
-Peak SBF stack frame (`v0` & `v3`): `1,600 B` (`<= 3,840 B` gate). Verus (`--no-cheating` on [`src/logic.rs`](src/logic.rs)): `81` verified, `0` errors.
+Peak SBF stack frame (`v0` & `v3`): `2,048 B` (`<= 3,840 B` gate). Verus (`--no-cheating` on [`src/logic.rs`](src/logic.rs)): `81` verified, `0` errors.
 
 ## Account layout
 
@@ -79,7 +79,7 @@ Each market uses one `Market` PDA (`seeds = ["market", authority, market_id_le]`
 
 ## Why it's built this way
 
-- **Sub-1 KiB live odds & `0 B` evidence edits:** Putting `reserves: List<u64>` first makes `dataSlice(0, 197 + 4 + 8*N)` just `1,001 B` at `N = 100`, so price feeds skip `question`, `outcome_labels`, and dispute text completely. Putting `resolution` last means `UpdateEvidence` edits `evidence_uri` in place while shifting `0 B` of sibling fields (`5,820 CU` even at `N = 100`).
+- **Sub-1 KiB live odds & `0 B` evidence edits:** Putting `reserves: List<u64>` first makes `dataSlice(0, 197 + 4 + 8*N)` just `1,001 B` at `N = 100`, so price feeds skip `question`, `outcome_labels`, and dispute text completely. Putting `resolution` last means `UpdateEvidence` edits `evidence_uri` in place while shifting `0 B` of sibling fields (`5,920 CU` even at `N = 100`).
 - **Algebraic NegRisk in `O(1)`:** A trader's balance on outcome `k` is `base_shares + deltas.get(k).unwrap_or(0)`. Buying `NO` on outcome `i` adds `no_shares` to `base_shares` and subtracts `no_shares` from `deltas[i]` (one map entry instead of `N - 1` ATAs). `ReleaseCollateral` merges complete sets back into collateral by decrementing `base_shares` alone, while canonical normalization keeps `deltas.len() < outcome_count` and strips zero entries.
 - **Streaming `O(N)` FPMM (fixed-product market maker) with zero stack arrays:** `BuyYes`, `SellYes`, and `BuyNo` stream over `reserves` in pure `u128` without allocating `[u64; 128]` stack arrays. `SellYes` and `BuyNo` share `fpmm_drain_step` with an early overflow guard, and [`ts/client.ts`](ts/client.ts) ships exact off-chain quoting (`quoteBuyYes`, `quoteSellYes`, `quoteBuyNo`).
 - **Multi-tx setup inside `1,232 B`:** Passing `initial_liquidity == 0` to `CreateMarket` leaves the market unseeded so `AddOutcomes` appends batches of 25 unique labels across transactions until the final batch seeds liquidity and opens trading.

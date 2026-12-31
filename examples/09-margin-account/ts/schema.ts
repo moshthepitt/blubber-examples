@@ -38,18 +38,87 @@ export const PerpPosSchema = b.fixedStruct({
 export type PerpPos = Infer<typeof PerpPosSchema>;
 export type PerpPosInput = InferInput<typeof PerpPosSchema>;
 
-export const MarginModeIsolatedSchema = b.fixedStruct({
-  market: MarketIdSchema,
-});
-export type MarginModeIsolated = Infer<typeof MarginModeIsolatedSchema>;
-export type MarginModeIsolatedInput = InferInput<typeof MarginModeIsolatedSchema>;
-
 export const MarginModeSchema = b.fixedEnum([
   b.unit('Cross', 0),
-  b.tuple('Isolated', 1, MarginModeIsolatedSchema),
+  b.variant('Isolated', 1, {
+    market: MarketIdSchema,
+  }),
 ], { padded: true });
 export type MarginMode = Infer<typeof MarginModeSchema>;
 export type MarginModeInput = InferInput<typeof MarginModeSchema>;
+
+export const UpsertMarketParamsSchema = b.fixedStruct({
+  market_id: MarketIdSchema,
+  mint: b.address(),
+  price_e6: b.u64(),
+  cum_funding_e6: b.i64(),
+  init_asset_weight_bps: b.u16(),
+  maint_asset_weight_bps: b.u16(),
+  init_liab_weight_bps: b.u16(),
+  maint_liab_weight_bps: b.u16(),
+  liq_bonus_bps: b.u16(),
+  flags: b.u8(),
+});
+export type UpsertMarketParams = Infer<typeof UpsertMarketParamsSchema>;
+export type UpsertMarketParamsInput = InferInput<typeof UpsertMarketParamsSchema>;
+
+export const LiqActionSchema = b.fixedEnum([
+  b.variant('Spot', 0, {
+    debt: MarketIdSchema,
+    coll: MarketIdSchema,
+    max_repay: b.u64(),
+  }),
+  b.variant('Perp', 1, {
+    market: MarketIdSchema,
+    max_base: b.u64(),
+  }),
+], { padded: true });
+export type LiqAction = Infer<typeof LiqActionSchema>;
+export type LiqActionInput = InferInput<typeof LiqActionSchema>;
+
+export const MarginIxSchema = b.enum([
+  b.unit('InitRegistry', 0),
+  b.tuple('UpsertMarket', 1, UpsertMarketParamsSchema),
+  b.variant('InitMarginV1', 2, {
+    subaccount_id: b.u16(),
+    initial_deposit: b.u64(),
+    label: b.str(),
+  }),
+  b.unit('UpgradeV1ToV2', 3),
+  b.variant('InitMargin', 4, {
+    subaccount_id: b.u16(),
+    margin_mode: MarginModeSchema,
+    max_margin_ratio_bps: b.u16(),
+    label: b.str(),
+  }),
+  b.variant('Deposit', 5, {
+    market_id: MarketIdSchema,
+    amount: b.u64(),
+  }),
+  b.variant('Withdraw', 6, {
+    market_id: MarketIdSchema,
+    amount: b.u64(),
+  }),
+  b.variant('TradePerp', 7, {
+    market_id: MarketIdSchema,
+    base_qty: b.u64(),
+    trade_price_e6: b.u64(),
+  }),
+  b.variant('SettlePnl', 8, {
+    market_id: MarketIdSchema,
+    amount_arg: b.u64(),
+  }),
+  b.tuple('Liquidate', 9, LiqActionSchema),
+  b.variant('UpdateConfig', 10, {
+    margin_mode: MarginModeSchema,
+    max_margin_ratio_bps: b.u16(),
+    reduce_only: b.bool(),
+    label: b.str(),
+  }),
+  b.unit('CloseMargin', 11),
+]);
+export type MarginIx = Infer<typeof MarginIxSchema>;
+export type MarginIxInput = InferInput<typeof MarginIxSchema>;
 
 /** Protocol-wide market registry and SPL vault authority PDA (`seeds = [b"registry", admin]`). */
 export const MarketRegistry = b.account('MarketRegistry', {

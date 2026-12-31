@@ -9,6 +9,17 @@ import {
   type Instruction,
   type TransactionSigner,
 } from '@solana/kit';
+import { kitInstruction } from 'blubber-client/kit';
+import {
+  ClobIxSchema,
+  type ClobIxInput,
+  type OrderSideInput,
+  type OrderTypeInput,
+  type ReclaimTargetInput,
+  type SelfTradeBehaviorInput,
+} from './schema.ts';
+
+export { ClobIxSchema };
 
 export type SignedInstruction = Instruction<Address, readonly (AccountMeta | AccountSignerMeta)[]>;
 
@@ -48,30 +59,30 @@ export const ClobError = {
 export type ClobError = (typeof ClobError)[keyof typeof ClobError];
 
 export const Side = {
-  Bid: 0,
-  Ask: 1,
-} as const;
+  Bid: { __kind: 'Bid' },
+  Ask: { __kind: 'Ask' },
+} as const satisfies Record<string, OrderSideInput>;
 export type Side = (typeof Side)[keyof typeof Side];
 
 export const OrderType = {
-  Limit: 0,
-  PostOnly: 1,
-  ImmediateOrCancel: 2,
-  FillOrKill: 3,
-} as const;
+  Limit: { __kind: 'Limit' },
+  PostOnly: { __kind: 'PostOnly' },
+  ImmediateOrCancel: { __kind: 'ImmediateOrCancel' },
+  FillOrKill: { __kind: 'FillOrKill' },
+} as const satisfies Record<string, OrderTypeInput>;
 export type OrderType = (typeof OrderType)[keyof typeof OrderType];
 
 export const SelfTradeBehavior = {
-  CancelMaker: 0,
-  Abort: 1,
-} as const;
+  CancelMaker: { __kind: 'CancelMaker' },
+  Abort: { __kind: 'Abort' },
+} as const satisfies Record<string, SelfTradeBehaviorInput>;
 export type SelfTradeBehavior = (typeof SelfTradeBehavior)[keyof typeof SelfTradeBehavior];
 
 export const ReclaimTarget = {
-  Bids: 0,
-  Asks: 1,
-  Seats: 2,
-} as const;
+  Bids: { __kind: 'Bids' },
+  Asks: { __kind: 'Asks' },
+  Seats: { __kind: 'Seats' },
+} as const satisfies Record<string, ReclaimTargetInput>;
 export type ReclaimTarget = (typeof ReclaimTarget)[keyof typeof ReclaimTarget];
 
 export interface DecodedOrderKey {
@@ -89,13 +100,6 @@ const enc = new TextEncoder();
 const addrEnc = getAddressEncoder();
 const U64_MAX = 0xffff_ffff_ffff_ffffn;
 const U128_MAX = (1n << 128n) - 1n;
-
-function assertU8(v: number, name: string): number {
-  if (!Number.isInteger(v) || v < 0 || v > 0xff) {
-    throw new RangeError(`${name} out of u8 range: ${v}`);
-  }
-  return v;
-}
 
 function assertU16(v: number, name: string): number {
   if (!Number.isInteger(v) || v < 0 || v > 0xffff) {
@@ -125,8 +129,8 @@ function assertU128(v: bigint, name: string): bigint {
 }
 
 function assertMaxFills(v: number | undefined): number {
-  const maxFills = assertU8(v ?? MAX_FILLS_PER_IX, 'maxFills');
-  if (maxFills > MAX_FILLS_PER_IX) {
+  const maxFills = v ?? MAX_FILLS_PER_IX;
+  if (!Number.isInteger(maxFills) || maxFills < 0 || maxFills > MAX_FILLS_PER_IX) {
     throw new RangeError(
       `maxFills exceeds on-chain MAX_FILLS_PER_IX (${MAX_FILLS_PER_IX}): ${maxFills}`,
     );
@@ -134,9 +138,12 @@ function assertMaxFills(v: number | undefined): number {
   return maxFills;
 }
 
-function setBigUint128Le(dv: DataView, byteOffset: number, value: bigint): void {
-  dv.setBigUint64(byteOffset, value & U64_MAX, true);
-  dv.setBigUint64(byteOffset + 8, value >> 64n, true);
+function buildIx(
+  programAddress: Address,
+  accounts: readonly (AccountMeta | AccountSignerMeta)[],
+  value: ClobIxInput,
+): SignedInstruction {
+  return kitInstruction(ClobIxSchema, programAddress).build(accounts, value);
 }
 
 /**
@@ -261,7 +268,7 @@ export async function findAta(wallet: Address, mint: Address): Promise<Address> 
   return ata;
 }
 
-/** Opcode 0: `CreateMarket`. */
+/** Ix 0: `CreateMarket`. */
 export function createMarketInstruction(params: {
   programAddress: Address;
   market: Address;
@@ -281,23 +288,12 @@ export function createMarketInstruction(params: {
   label: string;
 }): SignedInstruction {
   const payer = params.payer ?? params.authority;
-  const labelBytes = enc.encode(params.label);
-  if (labelBytes.length > MAX_LABEL_BYTES) {
-    throw new RangeError(`label exceeds ${MAX_LABEL_BYTES} UTF-8 bytes (${labelBytes.length})`);
+  if (enc.encode(params.label).length > MAX_LABEL_BYTES) {
+    throw new RangeError(`label exceeds ${MAX_LABEL_BYTES} UTF-8 bytes`);
   }
-  const data = new Uint8Array(1 + 8 + 8 + 8 + 2 + 2 + labelBytes.length);
-  const dv = new DataView(data.buffer);
-  data[0] = 0;
-  dv.setBigUint64(1, assertU64(params.baseLotSize, 'baseLotSize'), true);
-  dv.setBigUint64(9, assertU64(params.quoteLotSize, 'quoteLotSize'), true);
-  dv.setBigUint64(17, assertU64(params.tickSize, 'tickSize'), true);
-  dv.setUint16(25, assertU16(params.takerFeeBps, 'takerFeeBps'), true);
-  dv.setUint16(27, labelBytes.length, true);
-  data.set(labelBytes, 29);
-
-  return {
-    programAddress: params.programAddress,
-    accounts: [
+  return buildIx(
+    params.programAddress,
+    [
       { address: params.market, role: AccountRole.WRITABLE },
       { address: params.bids, role: AccountRole.WRITABLE },
       { address: params.asks, role: AccountRole.WRITABLE },
@@ -312,27 +308,36 @@ export function createMarketInstruction(params: {
       { address: TOKEN_PROGRAM_ADDRESS, role: AccountRole.READONLY },
       { address: ATA_PROGRAM_ADDRESS, role: AccountRole.READONLY },
     ],
-    data,
-  };
+    {
+      __kind: 'CreateMarket',
+      value: {
+        base_lot_size: params.baseLotSize,
+        quote_lot_size: params.quoteLotSize,
+        tick_size: params.tickSize,
+        taker_fee_bps: params.takerFeeBps,
+        label: params.label,
+      },
+    },
+  );
 }
 
-/** Opcode 1: `OpenSeat`. */
+/** Ix 1: `OpenSeat`. */
 export function openSeatInstruction(params: {
   programAddress: Address;
   market: Address;
   seats: Address;
   trader: TransactionSigner;
 }): SignedInstruction {
-  return {
-    programAddress: params.programAddress,
-    accounts: [
+  return buildIx(
+    params.programAddress,
+    [
       { address: params.market, role: AccountRole.WRITABLE },
       { address: params.seats, role: AccountRole.WRITABLE },
       { address: params.trader.address, role: AccountRole.WRITABLE_SIGNER, signer: params.trader },
       { address: SYSTEM_PROGRAM_ADDRESS, role: AccountRole.READONLY },
     ],
-    data: new Uint8Array([1]),
-  };
+    { __kind: 'OpenSeat' },
+  );
 }
 
 export interface VaultTransferParams {
@@ -348,16 +353,10 @@ export interface VaultTransferParams {
   quoteAmount: bigint;
 }
 
-function vaultTransferInstruction(opcode: 2 | 3, params: VaultTransferParams): SignedInstruction {
-  const data = new Uint8Array(1 + 8 + 8);
-  const dv = new DataView(data.buffer);
-  data[0] = opcode;
-  dv.setBigUint64(1, assertU64(params.baseAmount, 'baseAmount'), true);
-  dv.setBigUint64(9, assertU64(params.quoteAmount, 'quoteAmount'), true);
-
-  return {
-    programAddress: params.programAddress,
-    accounts: [
+function vaultTransferInstruction(kind: 'Deposit' | 'Withdraw', params: VaultTransferParams): SignedInstruction {
+  return buildIx(
+    params.programAddress,
+    [
       { address: params.market, role: AccountRole.WRITABLE },
       { address: params.seats, role: AccountRole.WRITABLE },
       { address: params.trader.address, role: AccountRole.READONLY_SIGNER, signer: params.trader },
@@ -367,27 +366,21 @@ function vaultTransferInstruction(opcode: 2 | 3, params: VaultTransferParams): S
       { address: params.quoteVault, role: AccountRole.WRITABLE },
       { address: TOKEN_PROGRAM_ADDRESS, role: AccountRole.READONLY },
     ],
-    data,
-  };
+    { __kind: kind, base_amount: params.baseAmount, quote_amount: params.quoteAmount },
+  );
 }
 
-/** Opcode 2: `Deposit`. */
+/** Ix 2: `Deposit`. */
 export function depositInstruction(params: VaultTransferParams): SignedInstruction {
-  return vaultTransferInstruction(2, params);
+  return vaultTransferInstruction('Deposit', params);
 }
 
-/** Opcode 3: `Withdraw`. */
+/** Ix 3: `Withdraw`. */
 export function withdrawInstruction(params: VaultTransferParams): SignedInstruction {
-  return vaultTransferInstruction(3, params);
+  return vaultTransferInstruction('Withdraw', params);
 }
 
-/**
- * Opcode 4: `PlaceOrder` (`Limit` / `PostOnly` / `ImmediateOrCancel` / `FillOrKill`).
- *
- * `maxFills` defaults to `MAX_FILLS_PER_IX` (`16`). The on-chain program clamps
- * fills per instruction to `MAX_FILLS_PER_IX` (`16`); values above `16` are
- * rejected here so callers do not silently expect more fills in one instruction.
- */
+/** Ix 4: `PlaceOrder` (`Limit` / `PostOnly` / `ImmediateOrCancel` / `FillOrKill`). */
 export function placeOrderInstruction(params: {
   programAddress: Address;
   market: Address;
@@ -403,22 +396,9 @@ export function placeOrderInstruction(params: {
   maxFills?: number;
   selfTradeBehavior?: SelfTradeBehavior;
 }): SignedInstruction {
-  const maxFills = assertMaxFills(params.maxFills);
-  const stp = assertU8(params.selfTradeBehavior ?? SelfTradeBehavior.CancelMaker, 'selfTradeBehavior');
-  const data = new Uint8Array(1 + 1 + 1 + 8 + 8 + 8 + 1 + 1);
-  const dv = new DataView(data.buffer);
-  data[0] = 4;
-  data[1] = assertU8(params.side, 'side');
-  data[2] = assertU8(params.orderType, 'orderType');
-  dv.setBigUint64(3, assertU64(params.priceTicks, 'priceTicks'), true);
-  dv.setBigUint64(11, assertU64(params.baseLots, 'baseLots'), true);
-  dv.setBigUint64(19, assertU64(params.clientOrderId, 'clientOrderId'), true);
-  data[27] = maxFills;
-  data[28] = stp;
-
-  return {
-    programAddress: params.programAddress,
-    accounts: [
+  return buildIx(
+    params.programAddress,
+    [
       { address: params.market, role: AccountRole.WRITABLE },
       { address: params.bids, role: AccountRole.WRITABLE },
       { address: params.asks, role: AccountRole.WRITABLE },
@@ -426,11 +406,20 @@ export function placeOrderInstruction(params: {
       { address: params.trader.address, role: AccountRole.WRITABLE_SIGNER, signer: params.trader },
       { address: SYSTEM_PROGRAM_ADDRESS, role: AccountRole.READONLY },
     ],
-    data,
-  };
+    {
+      __kind: 'PlaceOrder',
+      side: params.side,
+      order_type: params.orderType,
+      price_ticks: params.priceTicks,
+      base_lots: params.baseLots,
+      client_order_id: params.clientOrderId,
+      max_fills: assertMaxFills(params.maxFills),
+      stp: params.selfTradeBehavior ?? SelfTradeBehavior.CancelMaker,
+    },
+  );
 }
 
-/** Opcode 5: `CancelOrder`. Pass `bids` when `side === Side.Bid`, `asks` when `side === Side.Ask`. */
+/** Ix 5: `CancelOrder`. Pass `bids` when `side === Side.Bid`, `asks` when `side === Side.Ask`. */
 export function cancelOrderInstruction(params: {
   programAddress: Address;
   market: Address;
@@ -440,28 +429,19 @@ export function cancelOrderInstruction(params: {
   side: Side;
   orderKey: bigint;
 }): SignedInstruction {
-  const data = new Uint8Array(1 + 1 + 16);
-  const dv = new DataView(data.buffer);
-  data[0] = 5;
-  data[1] = assertU8(params.side, 'side');
-  setBigUint128Le(dv, 2, assertU128(params.orderKey, 'orderKey'));
-
-  return {
-    programAddress: params.programAddress,
-    accounts: [
+  return buildIx(
+    params.programAddress,
+    [
       { address: params.market, role: AccountRole.WRITABLE },
       { address: params.book, role: AccountRole.WRITABLE },
       { address: params.seats, role: AccountRole.WRITABLE },
       { address: params.trader.address, role: AccountRole.READONLY_SIGNER, signer: params.trader },
     ],
-    data,
-  };
+    { __kind: 'CancelOrder', side: params.side, order_key: params.orderKey },
+  );
 }
 
-/**
- * Opcode 6: `BatchUpdate` (atomic PostOnly market-maker requote).
- * `cancelKeys` must be strictly ascending `u128` order keys on `ownBook`.
- */
+/** Ix 6: `BatchUpdate` (atomic PostOnly market-maker requote). */
 export function batchUpdateInstruction(params: {
   programAddress: Address;
   market: Address;
@@ -473,38 +453,15 @@ export function batchUpdateInstruction(params: {
   cancelKeys: readonly bigint[];
   postOrders: readonly BatchPostOrderInput[];
 }): SignedInstruction {
-  const cancelLen = assertU8(params.cancelKeys.length, 'cancelKeys.length');
-  const postLen = assertU8(params.postOrders.length, 'postOrders.length');
-  if (cancelLen > MAX_BATCH_OPS) {
-    throw new RangeError(`cancelKeys exceeds MAX_BATCH_OPS (${MAX_BATCH_OPS}): ${cancelLen}`);
+  if (params.cancelKeys.length > MAX_BATCH_OPS) {
+    throw new RangeError(`cancelKeys exceeds MAX_BATCH_OPS (${MAX_BATCH_OPS}): ${params.cancelKeys.length}`);
   }
-  if (postLen > MAX_BATCH_OPS) {
-    throw new RangeError(`postOrders exceeds MAX_BATCH_OPS (${MAX_BATCH_OPS}): ${postLen}`);
+  if (params.postOrders.length > MAX_BATCH_OPS) {
+    throw new RangeError(`postOrders exceeds MAX_BATCH_OPS (${MAX_BATCH_OPS}): ${params.postOrders.length}`);
   }
-  const data = new Uint8Array(1 + 1 + 1 + cancelLen * 16 + 1 + postLen * 24);
-  const dv = new DataView(data.buffer);
-  let offset = 0;
-  data[offset++] = 6;
-  data[offset++] = assertU8(params.side, 'side');
-  data[offset++] = cancelLen;
-  for (let i = 0; i < cancelLen; i++) {
-    setBigUint128Le(dv, offset, assertU128(params.cancelKeys[i]!, `cancelKeys[${i}]`));
-    offset += 16;
-  }
-  data[offset++] = postLen;
-  for (let i = 0; i < postLen; i++) {
-    const order = params.postOrders[i]!;
-    dv.setBigUint64(offset, assertU64(order.priceTicks, `postOrders[${i}].priceTicks`), true);
-    offset += 8;
-    dv.setBigUint64(offset, assertU64(order.baseLots, `postOrders[${i}].baseLots`), true);
-    offset += 8;
-    dv.setBigUint64(offset, assertU64(order.clientOrderId, `postOrders[${i}].clientOrderId`), true);
-    offset += 8;
-  }
-
-  return {
-    programAddress: params.programAddress,
-    accounts: [
+  return buildIx(
+    params.programAddress,
+    [
       { address: params.market, role: AccountRole.WRITABLE },
       { address: params.ownBook, role: AccountRole.WRITABLE },
       { address: params.oppositeBook, role: AccountRole.READONLY },
@@ -512,18 +469,22 @@ export function batchUpdateInstruction(params: {
       { address: params.trader.address, role: AccountRole.WRITABLE_SIGNER, signer: params.trader },
       { address: SYSTEM_PROGRAM_ADDRESS, role: AccountRole.READONLY },
     ],
-    data,
-  };
+    {
+      __kind: 'BatchUpdate',
+      value: {
+        side: params.side,
+        cancel_keys: params.cancelKeys,
+        post_orders: params.postOrders.map((o) => ({
+          price_ticks: o.priceTicks,
+          base_lots: o.baseLots,
+          client_order_id: o.clientOrderId,
+        })),
+      },
+    },
+  );
 }
 
-/**
- * Opcode 7: `Swap` (crankless wallet-to-wallet IOC swap with no taker seat).
- * Pass `asks` as `oppositeBook` when `side === Side.Bid`, or `bids` when `side === Side.Ask`.
- *
- * `maxFills` defaults to `MAX_FILLS_PER_IX` (`16`). The on-chain program clamps
- * fills per instruction to `MAX_FILLS_PER_IX` (`16`); values above `16` are
- * rejected here so callers do not silently expect more fills in one instruction.
- */
+/** Ix 7: `Swap` (crankless wallet-to-wallet IOC swap with no taker seat). */
 export function swapInstruction(params: {
   programAddress: Address;
   market: Address;
@@ -541,20 +502,9 @@ export function swapInstruction(params: {
   minOutAtoms: bigint;
   maxFills?: number;
 }): SignedInstruction {
-  const maxFills = assertMaxFills(params.maxFills);
-  const data = new Uint8Array(1 + 1 + 8 + 8 + 8 + 8 + 1);
-  const dv = new DataView(data.buffer);
-  data[0] = 7;
-  data[1] = assertU8(params.side, 'side');
-  dv.setBigUint64(2, assertU64(params.limitPriceTicks, 'limitPriceTicks'), true);
-  dv.setBigUint64(10, assertU64(params.baseLots, 'baseLots'), true);
-  dv.setBigUint64(18, assertU64(params.maxInAtoms, 'maxInAtoms'), true);
-  dv.setBigUint64(26, assertU64(params.minOutAtoms, 'minOutAtoms'), true);
-  data[34] = maxFills;
-
-  return {
-    programAddress: params.programAddress,
-    accounts: [
+  return buildIx(
+    params.programAddress,
+    [
       { address: params.market, role: AccountRole.WRITABLE },
       { address: params.oppositeBook, role: AccountRole.WRITABLE },
       { address: params.seats, role: AccountRole.WRITABLE },
@@ -565,11 +515,19 @@ export function swapInstruction(params: {
       { address: params.quoteVault, role: AccountRole.WRITABLE },
       { address: TOKEN_PROGRAM_ADDRESS, role: AccountRole.READONLY },
     ],
-    data,
-  };
+    {
+      __kind: 'Swap',
+      side: params.side,
+      limit_price_ticks: params.limitPriceTicks,
+      base_lots: params.baseLots,
+      max_in_atoms: params.maxInAtoms,
+      min_out_atoms: params.minOutAtoms,
+      max_fills: assertMaxFills(params.maxFills),
+    },
+  );
 }
 
-/** Opcode 8: `ReclaimRent` (`pinocchio::trim` on `BidsBook`, `AsksBook`, or `Seats` once spare reaches the 4 KiB minimum spare threshold). */
+/** Ix 8: `ReclaimRent`. */
 export function reclaimRentInstruction(params: {
   programAddress: Address;
   market: Address;
@@ -578,24 +536,19 @@ export function reclaimRentInstruction(params: {
   recipient: Address;
   targetKind: ReclaimTarget;
 }): SignedInstruction {
-  return {
-    programAddress: params.programAddress,
-    accounts: [
+  return buildIx(
+    params.programAddress,
+    [
       { address: params.market, role: AccountRole.READONLY },
       { address: params.target, role: AccountRole.WRITABLE },
       { address: params.authority.address, role: AccountRole.READONLY_SIGNER, signer: params.authority },
       { address: params.recipient, role: AccountRole.WRITABLE },
     ],
-    data: new Uint8Array([8, assertU8(params.targetKind, 'targetKind')]),
-  };
+    { __kind: 'ReclaimRent', target: params.targetKind },
+  );
 }
 
-/**
- * Opcode 9: `CloseSeat`.
- * Seat owners can close their own empty seat at any time (`seatOwner` defaults to `signer.address`).
- * The market authority can pass another empty `seatOwner` while the market is paused to evict
- * abandoned seats before `CloseMarket`.
- */
+/** Ix 9: `CloseSeat`. */
 export function closeSeatInstruction(params: {
   programAddress: Address;
   market: Address;
@@ -603,23 +556,18 @@ export function closeSeatInstruction(params: {
   signer: TransactionSigner;
   seatOwner?: Address;
 }): SignedInstruction {
-  const seatOwner = params.seatOwner ?? params.signer.address;
-  const data = new Uint8Array(1 + 32);
-  data[0] = 9;
-  data.set(addrEnc.encode(seatOwner), 1);
-
-  return {
-    programAddress: params.programAddress,
-    accounts: [
+  return buildIx(
+    params.programAddress,
+    [
       { address: params.market, role: AccountRole.WRITABLE },
       { address: params.seats, role: AccountRole.WRITABLE },
       { address: params.signer.address, role: AccountRole.READONLY_SIGNER, signer: params.signer },
     ],
-    data,
-  };
+    { __kind: 'CloseSeat', seat_owner: params.seatOwner ?? params.signer.address },
+  );
 }
 
-/** Opcode 10: `WithdrawFees`. `feeDestinationAta` must be an SPL quote token account owned by `authority`. */
+/** Ix 10: `WithdrawFees`. */
 export function withdrawFeesInstruction(params: {
   programAddress: Address;
   market: Address;
@@ -628,41 +576,37 @@ export function withdrawFeesInstruction(params: {
   feeDestinationAta: Address;
   amount: bigint;
 }): SignedInstruction {
-  const data = new Uint8Array(1 + 8);
-  data[0] = 10;
-  new DataView(data.buffer).setBigUint64(1, assertU64(params.amount, 'amount'), true);
-
-  return {
-    programAddress: params.programAddress,
-    accounts: [
+  return buildIx(
+    params.programAddress,
+    [
       { address: params.market, role: AccountRole.WRITABLE },
       { address: params.authority.address, role: AccountRole.READONLY_SIGNER, signer: params.authority },
       { address: params.quoteVault, role: AccountRole.WRITABLE },
       { address: params.feeDestinationAta, role: AccountRole.WRITABLE },
       { address: TOKEN_PROGRAM_ADDRESS, role: AccountRole.READONLY },
     ],
-    data,
-  };
+    { __kind: 'WithdrawFees', amount: params.amount },
+  );
 }
 
-/** Opcode 11: `SetPaused`. */
+/** Ix 11: `SetPaused`. */
 export function setPausedInstruction(params: {
   programAddress: Address;
   market: Address;
   authority: TransactionSigner;
   paused: boolean;
 }): SignedInstruction {
-  return {
-    programAddress: params.programAddress,
-    accounts: [
+  return buildIx(
+    params.programAddress,
+    [
       { address: params.market, role: AccountRole.WRITABLE },
       { address: params.authority.address, role: AccountRole.READONLY_SIGNER, signer: params.authority },
     ],
-    data: new Uint8Array([11, params.paused ? 1 : 0]),
-  };
+    { __kind: 'SetPaused', paused: params.paused },
+  );
 }
 
-/** Opcode 12: `CloseMarket`. Sweeps any unsolicited vault dust, closes both SPL vaults, and closes all 4 PDAs. */
+/** Ix 12: `CloseMarket`. */
 export function closeMarketInstruction(params: {
   programAddress: Address;
   market: Address;
@@ -676,9 +620,9 @@ export function closeMarketInstruction(params: {
   authority: TransactionSigner;
   recipient: Address;
 }): SignedInstruction {
-  return {
-    programAddress: params.programAddress,
-    accounts: [
+  return buildIx(
+    params.programAddress,
+    [
       { address: params.market, role: AccountRole.WRITABLE },
       { address: params.bids, role: AccountRole.WRITABLE },
       { address: params.asks, role: AccountRole.WRITABLE },
@@ -691,6 +635,6 @@ export function closeMarketInstruction(params: {
       { address: params.recipient, role: AccountRole.WRITABLE },
       { address: TOKEN_PROGRAM_ADDRESS, role: AccountRole.READONLY },
     ],
-    data: new Uint8Array([12]),
-  };
+    { __kind: 'CloseMarket' },
+  );
 }

@@ -1,10 +1,10 @@
 # blubber-examples
 
-> Solana program examples built with Pinocchio (`0.12`), `blubber` (`0.8.0`), `blubber-codegen` (`0.8.0`) and `blubber-client` (`0.8.0`) on `@solana/kit`.
+> Solana program examples built with Pinocchio (`0.12`), `blubber` (`0.8.1`), `blubber-codegen` (`0.8.1`) and `blubber-client` (`0.8.1`) on `@solana/kit`.
 
 ## Repo map
 
-- `README.md` - example overview, 0.8 API stack/Verus summary and local verification commands.
+- `README.md` - example overview, 0.8.1 stack/Verus summary and local verification commands.
 - `SECURITY.md` - Blubber vs handler security split, attack matrix, `test-support::Harness` 22-vector `.so` audit, and Verus scope.
 - `xtask/src/main.rs` - `codegen [--check]` (regenerates all `ts/schema.ts` + Codama adapters), `check-handlers` (static security audit banning auth bypasses, unlocked CPIs, and deleted legacy APIs), and `check-docs` (doc-drift guard banning retired APIs, stale Blubber versions, leaked internal IDs, and stack-table drift).
 - `scripts/sbf-stack-check.sh` - builds SBF (`v0` / `v3`) and enforces `<= 3,840 B` max stack frame with zero LLVM 4 KiB warnings.
@@ -29,11 +29,11 @@
 
 1. Import `AccountView`, `Address`, `ProgramError`, `ProgramResult` from `blubber::pinocchio_sdk`; use `blubber::entrypoint!` and `blubber::guard::*` directly (never add a separate `pinocchio` dep or local guard crate).
 2. Keep `#![forbid(unsafe_code)]` in every crate; zero `.copy_within(` outside `blubber-core`.
-3. Put all `#[blubber::account([verus])]` / `#[blubber::record([fixed, ][verus])]` / `#[blubber::newtype([verus])]` types in `src/state.rs` and pure `#![no_std]` maths / stateless `&mut [u8]` kernels in `src/logic.rs`; after schema edits run `cargo run -p xtask -- codegen` and `codegen --check`.
-4. Always end payload parsing with `cursor.finish()?`, use generic `cursor.take::<T>()?`, and propagate fallible Blubber getters/iterators with `?`.
+3. Put all `#[blubber::account([verus])]` / `#[blubber::record([fixed, ][verus])]` / `#[blubber::newtype([verus])]` account schemas in `src/state.rs`, typed instruction enums in `src/ix.rs`, and pure `#![no_std]` maths / stateless `&mut [u8]` kernels in `src/logic.rs`; after schema edits run `cargo run -p xtask -- codegen` and `codegen --check`.
+4. Decode instruction data through `blubber::guard::decode_ix::<Ix>(data)?`, encode Rust test instructions with `Ix::encode_vec(...)`, build TypeScript instructions with `kitInstruction(<Ix>Schema, programAddress).build(...)`, and propagate fallible Blubber getters/iterators with `?`.
 5. Open every mutable account ONCE via `pinocchio::open::<A>(state, id, |view| { /* mandatory auth */ Ok(()) })` to obtain a persistent `Handle<'a, A>` (`40 B`), with mandatory authorization on every open.
 6. Use `h.edit(|m| ...)` for fixed-capacity edits, `h.edit_grow(payer, |m| ...)` for elastic variable-sized mutations (eliminating manual headroom bugs), and `h.trim(Some(recipient))` / `h.trim(None)` after CPIs.
-7. Wrap EVERY cross-program call while holding any `Handle` inside `pinocchio::cpi_locked` (1..=4 handles, fail-closed `O(1)` 2-phase unlock). Never call `h.trim(Some(recipient))` before a CPI touching `recipient` without the trimmed PDA.
+7. Wrap EVERY cross-program call while holding any `Handle` inside `pinocchio::cpi_locked` (1..=4 handles, fail-closed `O(1)` unlock). Never call `h.trim(Some(recipient))` before a CPI touching `recipient` without the trimmed PDA.
 8. Validate SPL Token and Token-2022 accounts directly with Anza's `pinocchio_token` / `pinocchio_token_2022` (`Account::from_account_view`, enforcing `AccountState::Initialized`, `mint`, `owner`, `!has_delegate() && !has_close_authority()` on vaults, and strict fail-closed TLV allowlists for Token-2022).
 9. Run `cargo run -p xtask -- check-handlers` after editing any handler, and verify `scripts/sbf-stack-check.sh` on both `v0` and `v3` (`<= 3,840 B`).
 10. After editing `src/logic.rs` / `src/engine.rs` in verified examples, re-run Verus (`--no-cheating`), and `cargo verus verify -p <crate> -- --no-cheating --rlimit 60` for `10-sparse-clmm` and `12-percolator`.

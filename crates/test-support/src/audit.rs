@@ -36,6 +36,10 @@ pub enum Hint<'a> {
     SkipVaultAudit(usize),
     /// Account slot `idx` is explicitly a protocol vault token account (forces full vault probes even if authority is an empty System PDA).
     Vault(usize),
+    /// Instruction ends with a parent-delimited UTF-8 `Str` tail whose minimum fixed/directory prefix
+    /// length is `min_len`: skips truncation probes at lengths `>= min_len` (which remain valid shorter
+    /// UTF-8 strings) while keeping `trunc[0]`, `trunc[1]`, `trunc[min_len - 1]`, `trailing_byte(0x99)`, and `bad_opcode(0xFE)`.
+    ParentDelimitedTail(usize),
 }
 
 /// Stateful compiled-`.so` test harness built directly on `mollusk_svm::MolluskContext` with
@@ -572,14 +576,37 @@ impl Harness {
     }
 
     /// Probes (16..18): instruction wire fuzzing (empty, truncations, trailing byte, bogus opcode/sighash).
-    fn probe_wire_fuzz(&self, ix: &Instruction, pre: &[(Pubkey, Account)]) {
+    fn probe_wire_fuzz(&self, ix: &Instruction, pre: &[(Pubkey, Account)], hints: &[Hint<'_>]) {
         if ix.data.is_empty() {
             return;
         }
+        let tail_min = hints.iter().find_map(|h| match *h {
+            Hint::ParentDelimitedTail(m) => Some(m),
+            _ => None,
+        });
+        if let Some(min_len) = tail_min {
+            assert!(
+                min_len >= 1 && min_len <= ix.data.len(),
+                "Hint::ParentDelimitedTail({min_len}) out of bounds for {}-byte instruction",
+                ix.data.len()
+            );
+        }
         let mut truncs = vec![0usize];
         if ix.data.len() > 1 {
-            truncs.push(1);
-            truncs.push(ix.data.len() - 1);
+            match tail_min {
+                Some(min_len) => {
+                    if 1 < min_len {
+                        truncs.push(1);
+                    }
+                    if min_len > 1 && min_len - 1 < ix.data.len() && min_len - 1 != 1 {
+                        truncs.push(min_len - 1);
+                    }
+                }
+                None => {
+                    truncs.push(1);
+                    truncs.push(ix.data.len() - 1);
+                }
+            }
         }
         for t in truncs {
             let mut m_ix = ix.clone();
@@ -852,7 +879,7 @@ impl Harness {
         self.probe_aliasing(ix, &pre, hints);
 
         // (16..18) Instruction wire fuzzing.
-        self.probe_wire_fuzz(ix, &pre);
+        self.probe_wire_fuzz(ix, &pre, hints);
 
         // (19) Explicit non-canonical PDA bump hints.
         for hint in hints {

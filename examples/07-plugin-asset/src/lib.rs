@@ -3,24 +3,33 @@
 #![cfg_attr(target_os = "solana", no_std)]
 #![forbid(unsafe_code)]
 
+pub mod ix;
 pub mod logic;
 pub mod state;
 
+pub use ix::{
+    AssetIx, AssetIxInit, AssetIxRef, CreateAssetParams, CreateAssetParamsInit,
+    CreateAssetParamsRef, EditPluginOp, EditPluginOpInit, EditPluginOpRef, SetAttributeParams,
+    SetAttributeParamsInit, SetAttributeParamsRef, SetPluginParams, SetPluginParamsInit,
+    SetPluginParamsRef, TagOp, TagOpInit, TagOpRef, UpdateMetadataParams, UpdateMetadataParamsInit,
+    UpdateMetadataParamsRef,
+};
 pub use state::{
     Asset, AssetInit, AssetMut, AssetPlugin, AssetPluginAppDataMut, AssetPluginFreezeDelegateMut,
     AssetPluginInit, AssetPluginMut, AssetPluginRef, AssetPluginRoyaltiesMut, AssetRef, AttrValue,
     AttrValueInit, AttrValueMut, AttrValueRef, Creator, ItemStack, PluginId,
 };
 
+use blubber::collections::ListRef;
 use blubber::guard::{
-    require_authority, require_canonical_pda, require_distinct, require_pda, require_signer,
-    IxCursor,
+    decode_ix, require_authority, require_canonical_pda, require_distinct, require_pda,
+    require_signer,
 };
 use blubber::pinocchio::{self, Payer};
 use blubber::pinocchio_sdk::{
     address::address_eq, error::ProgramError, AccountView, Address, ProgramResult,
 };
-use blubber::{Fixed, FixedOption};
+use blubber::FixedOption;
 
 use logic::{
     CreatorEntry, FreezeState, ItemStackLogic, LogicError, MAX_APP_DATA_BYTES, MAX_ATTR_KEY_BYTES,
@@ -94,11 +103,11 @@ fn map_logic_err(err: LogicError) -> ProgramError {
 }
 
 /// Entrypoint handling eight instructions:
-/// - `0`: `CreateAsset { asset_id, owner, collection, name, uri, spare_bytes }`
-/// - `1`: `UpdateMetadata { name, uri, tag_op }`
-/// - `2`: `SetAttribute { key, value, expected_edit_gen }`
-/// - `3`: `SetPlugin { plugin_id, action }`
-/// - `4`: `EditPlugin { sub_op: 0=SetFrozen | 1=EditRoyalties | 2=WriteAppData, ... }`
+/// - `0`: `CreateAsset(CreateAssetParams)`
+/// - `1`: `UpdateMetadata(UpdateMetadataParams)`
+/// - `2`: `SetAttribute(SetAttributeParams)`
+/// - `3`: `SetPlugin(SetPluginParams)`
+/// - `4`: `EditPlugin(EditPluginOp)` (`SetFrozen | EditRoyalties | WriteAppData`)
 /// - `5`: `TransferItem { key, qty, expected_src_gen, expected_dst_gen }`
 /// - `6`: `TransferOwner { new_owner }`
 /// - `7`: `CloseAsset`
@@ -107,17 +116,27 @@ pub fn process_instruction(
     accounts: &mut [AccountView],
     data: &[u8],
 ) -> ProgramResult {
-    let mut cursor = IxCursor::new(data);
-    match cursor.take::<u8>()? {
-        0 => create_asset(program_id, accounts, cursor),
-        1 => update_metadata(program_id, accounts, cursor),
-        2 => set_attribute(program_id, accounts, cursor),
-        3 => set_plugin(program_id, accounts, cursor),
-        4 => edit_plugin(program_id, accounts, cursor),
-        5 => transfer_item(program_id, accounts, cursor),
-        6 => transfer_owner(program_id, accounts, cursor),
-        7 => close_asset(program_id, accounts, cursor),
-        _ => Err(ProgramError::InvalidInstructionData),
+    match decode_ix::<AssetIx>(data)? {
+        AssetIxRef::CreateAsset(p) => create_asset(program_id, accounts, p),
+        AssetIxRef::UpdateMetadata(p) => update_metadata(program_id, accounts, p),
+        AssetIxRef::SetAttribute(p) => set_attribute(program_id, accounts, p),
+        AssetIxRef::SetPlugin(p) => set_plugin(program_id, accounts, p),
+        AssetIxRef::EditPlugin(op) => edit_plugin(program_id, accounts, op),
+        AssetIxRef::TransferItem {
+            key,
+            qty,
+            expected_src_gen,
+            expected_dst_gen,
+        } => transfer_item(
+            program_id,
+            accounts,
+            key,
+            qty,
+            expected_src_gen,
+            expected_dst_gen,
+        ),
+        AssetIxRef::TransferOwner { new_owner } => transfer_owner(program_id, accounts, new_owner),
+        AssetIxRef::CloseAsset => close_asset(program_id, accounts),
     }
 }
 
@@ -142,25 +161,11 @@ fn funded_accounts(accounts: &mut [AccountView]) -> Result<FundedAccounts<'_>, P
 }
 
 #[inline(always)]
-fn take_str_bounds<'a>(
-    cursor: &mut IxCursor<'a>,
-    min_bytes: usize,
-    max_bytes: usize,
-) -> Result<&'a str, ProgramError> {
-    let s = cursor.take_str_u16()?;
+fn check_str_bounds(s: &str, min_bytes: usize, max_bytes: usize) -> Result<&str, ProgramError> {
     if s.len() < min_bytes || s.len() > max_bytes {
         return Err(ProgramError::InvalidInstructionData);
     }
     Ok(s)
-}
-
-#[inline(always)]
-fn take_opt_u16(cursor: &mut IxCursor<'_>) -> Result<Option<u16>, ProgramError> {
-    Ok(if cursor.take::<bool>()? {
-        Some(cursor.take::<u16>()?)
-    } else {
-        None
-    })
 }
 
 #[inline(always)]
@@ -239,14 +244,12 @@ fn from_item_logic(item: ItemStackLogic) -> ItemStack {
 }
 
 #[inline(never)]
-fn parse_and_validate_royalties(
-    mut cursor: IxCursor<'_>,
+fn validate_royalties_list(
+    basis_points: u16,
+    creators: ListRef<'_, Creator>,
     out: &mut [Creator; MAX_CREATORS],
 ) -> Result<(u16, usize), ProgramError> {
-    let basis_points = cursor.take::<u16>()?;
-    let count = usize::from(cursor.take::<u8>()?);
-    let raw = cursor.take_bytes(count * Creator::SIZE as usize)?;
-    cursor.finish()?;
+    let count = creators.len()? as usize;
     if basis_points > logic::MAX_ROYALTY_BPS {
         return Err(PluginAssetError::InvalidRoyaltyBps.into());
     }
@@ -257,14 +260,12 @@ fn parse_and_validate_royalties(
         addr: [0; 32],
         share: 0,
     }; MAX_CREATORS];
-    let mut raw_cur = IxCursor::new(raw);
-    for i in 0..count {
-        let address = raw_cur.take::<Address>()?;
-        let share = raw_cur.take::<u8>()?;
-        out[i] = Creator { address, share };
+    for (i, item) in creators.iter()?.enumerate() {
+        let creator = item?;
+        out[i] = creator;
         entries[i] = CreatorEntry {
-            addr: address.to_bytes(),
-            share,
+            addr: creator.address.to_bytes(),
+            share: creator.share,
         };
     }
     let bps = logic::validate_royalties(basis_points, &entries[..count]).map_err(map_logic_err)?;
@@ -275,20 +276,15 @@ fn parse_and_validate_royalties(
 fn create_asset(
     program_id: &Address,
     accounts: &mut [AccountView],
-    mut cursor: IxCursor<'_>,
+    params: CreateAssetParamsRef<'_>,
 ) -> ProgramResult {
     let (asset, payer, system_program, auth_addr, _) = funded_accounts(accounts)?;
-    let asset_id = cursor.take::<u64>()?;
-    let owner = cursor.take::<Address>()?;
-    let collection = if cursor.take::<bool>()? {
-        FixedOption::some(cursor.take::<Address>()?)
-    } else {
-        FixedOption::none()
-    };
-    let name = take_str_bounds(&mut cursor, 0, MAX_NAME_BYTES)?;
-    let uri = take_str_bounds(&mut cursor, 0, MAX_URI_BYTES)?;
-    let spare_bytes = cursor.take::<u32>()?;
-    cursor.finish()?;
+    let asset_id = params.asset_id();
+    let owner = params.owner();
+    let collection = params.collection()?;
+    let name = check_str_bounds(params.name()?, 0, MAX_NAME_BYTES)?;
+    let uri = check_str_bounds(params.uri()?, 0, MAX_URI_BYTES)?;
+    let spare_bytes = params.spare_bytes();
 
     let spare = logic::check_initial_spare_bytes(spare_bytes).map_err(map_logic_err)?;
     let id_bytes = asset_id.to_le_bytes();
@@ -322,36 +318,26 @@ fn create_asset(
     Ok(())
 }
 
-enum TagOp<'a> {
-    None,
-    Add(&'a str),
-    Remove(&'a str),
-}
-
 #[inline(never)]
 fn update_metadata(
     program_id: &Address,
     accounts: &mut [AccountView],
-    mut cursor: IxCursor<'_>,
+    params: UpdateMetadataParamsRef<'_>,
 ) -> ProgramResult {
     let (asset, payer, system_program, auth_addr, asset_addr) = funded_accounts(accounts)?;
-    let name = if cursor.take::<bool>()? {
-        Some(take_str_bounds(&mut cursor, 0, MAX_NAME_BYTES)?)
-    } else {
-        None
+    let name = match params.name()? {
+        Some(n) => Some(check_str_bounds(n, 0, MAX_NAME_BYTES)?),
+        None => None,
     };
-    let uri = if cursor.take::<bool>()? {
-        Some(take_str_bounds(&mut cursor, 0, MAX_URI_BYTES)?)
-    } else {
-        None
+    let uri = match params.uri()? {
+        Some(u) => Some(check_str_bounds(u, 0, MAX_URI_BYTES)?),
+        None => None,
     };
-    let tag_op = match cursor.take::<u8>()? {
-        0 => TagOp::None,
-        1 => TagOp::Add(take_str_bounds(&mut cursor, 1, MAX_TAG_BYTES)?),
-        2 => TagOp::Remove(take_str_bounds(&mut cursor, 1, MAX_TAG_BYTES)?),
-        _ => return Err(ProgramError::InvalidInstructionData),
+    let tag_op = match params.tag_op()? {
+        TagOpRef::None => TagOpRef::None,
+        TagOpRef::Add(t) => TagOpRef::Add(check_str_bounds(t, 1, MAX_TAG_BYTES)?),
+        TagOpRef::Remove(t) => TagOpRef::Remove(check_str_bounds(t, 1, MAX_TAG_BYTES)?),
     };
-    cursor.finish()?;
 
     let mut app_data_present = false;
     let mut owner_addr = Address::new_from_array([0; 32]);
@@ -377,11 +363,11 @@ fn update_metadata(
                 a.uri().set(u)?;
             }
             match tag_op {
-                TagOp::None => {}
-                TagOp::Add(tag) => {
+                TagOpRef::None => {}
+                TagOpRef::Add(tag) => {
                     let _ = a.tags().insert(tag)?;
                 }
-                TagOp::Remove(tag) => {
+                TagOpRef::Remove(tag) => {
                     let _ = a.tags().remove(tag)?;
                 }
             }
@@ -396,27 +382,21 @@ fn update_metadata(
     Ok(())
 }
 
-fn parse_attr_value<'a>(cursor: &mut IxCursor<'a>) -> Result<AttrValueInit<'a>, ProgramError> {
-    match cursor.take::<u8>()? {
-        0 => Ok(AttrValueInit::Int(cursor.take::<i64>()?)),
-        1 => Ok(AttrValueInit::Uint(cursor.take::<u64>()?)),
-        2 => Ok(AttrValueInit::Bool(cursor.take::<bool>()?)),
-        3 => Ok(AttrValueInit::Text(take_str_bounds(
-            cursor,
+fn validate_attr_value<'a>(val: AttrValueRef<'a>) -> Result<AttrValueInit<'a>, ProgramError> {
+    match val {
+        AttrValueRef::Int(n) => Ok(AttrValueInit::Int(n)),
+        AttrValueRef::Uint(n) => Ok(AttrValueInit::Uint(n)),
+        AttrValueRef::Bool(b) => Ok(AttrValueInit::Bool(b)),
+        AttrValueRef::Text(s) => Ok(AttrValueInit::Text(check_str_bounds(
+            s,
             0,
             MAX_ATTR_TEXT_BYTES,
         )?)),
-        4 => Ok(AttrValueInit::Address(cursor.take::<Address>()?)),
-        5 => {
-            let item = ItemStack {
-                item_id: cursor.take::<u32>()?,
-                qty: logic::check_nonzero_item_qty(cursor.take::<u32>()?).map_err(map_logic_err)?,
-                durability: cursor.take::<u16>()?,
-                level: cursor.take::<u16>()?,
-            };
+        AttrValueRef::Address(a) => Ok(AttrValueInit::Address(a)),
+        AttrValueRef::Item(mut item) => {
+            item.qty = logic::check_nonzero_item_qty(item.qty).map_err(map_logic_err)?;
             Ok(AttrValueInit::Item(item))
         }
-        _ => Err(ProgramError::InvalidInstructionData),
     }
 }
 
@@ -424,17 +404,15 @@ fn parse_attr_value<'a>(cursor: &mut IxCursor<'a>) -> Result<AttrValueInit<'a>, 
 fn set_attribute(
     program_id: &Address,
     accounts: &mut [AccountView],
-    mut cursor: IxCursor<'_>,
+    params: SetAttributeParamsRef<'_>,
 ) -> ProgramResult {
     let (asset, payer, system_program, auth_addr, asset_addr) = funded_accounts(accounts)?;
-    let key = take_str_bounds(&mut cursor, 1, MAX_ATTR_KEY_BYTES)?;
-    let value = if cursor.take::<bool>()? {
-        Some(parse_attr_value(&mut cursor)?)
-    } else {
-        None
+    let key = check_str_bounds(params.key()?, 1, MAX_ATTR_KEY_BYTES)?;
+    let value = match params.value()? {
+        Some(v) => Some(validate_attr_value(v)?),
+        None => None,
     };
-    let expected_gen = take_opt_u16(&mut cursor)?;
-    cursor.finish()?;
+    let expected_gen = params.expected_edit_gen()?.into_inner();
 
     let mut app_data_present = false;
     let mut owner_addr = Address::new_from_array([0; 32]);
@@ -562,15 +540,13 @@ fn upsert_plugin_and_mirror(
 fn set_plugin(
     program_id: &Address,
     accounts: &mut [AccountView],
-    mut cursor: IxCursor<'_>,
+    params: SetPluginParamsRef<'_>,
 ) -> ProgramResult {
     let (asset, payer, system_program, auth_addr, asset_addr) = funded_accounts(accounts)?;
-    let plugin_id = PluginId(cursor.take::<u16>()?);
-    let action = cursor.take::<u8>()?;
+    let plugin_id = params.plugin_id();
 
-    match action {
-        0 => {
-            cursor.finish()?;
+    match params.plugin()? {
+        None => {
             let _ = logic::expected_plugin_tag(plugin_id.0).map_err(map_logic_err)?;
             let mut owner_addr = Address::new_from_array([0; 32]);
             let mut h = pinocchio::open::<Asset>(asset, program_id, |a| {
@@ -602,19 +578,23 @@ fn set_plugin(
             let _ = h.trim(guarded_refund(payer, allowed, still_has_app_data))?;
             Ok(())
         }
-        1 => {
-            let variant_tag = cursor.take::<u8>()?;
+        Some(plugin) => {
+            let variant_tag = match plugin {
+                AssetPluginRef::FreezeDelegate { .. } => PLUGIN_TAG_FREEZE_DELEGATE,
+                AssetPluginRef::Royalties { .. } => PLUGIN_TAG_ROYALTIES,
+                AssetPluginRef::AppData { .. } => PLUGIN_TAG_APP_DATA,
+            };
             logic::validate_plugin_slot_binding(plugin_id.0, variant_tag).map_err(map_logic_err)?;
             let funding = PayerCtx {
                 payer,
                 system_program,
             };
-            match variant_tag {
-                PLUGIN_TAG_FREEZE_DELEGATE => {
-                    let delegate = cursor.take::<Address>()?;
-                    let frozen = cursor.take::<bool>()?;
-                    let permanent = cursor.take::<bool>()?;
-                    cursor.finish()?;
+            match plugin {
+                AssetPluginRef::FreezeDelegate {
+                    delegate,
+                    frozen,
+                    permanent,
+                } => {
                     let mir = logic::mirrored_frozen(Some(FreezeState { frozen, permanent }));
                     upsert_plugin_and_mirror(
                         program_id,
@@ -631,13 +611,16 @@ fn set_plugin(
                         false,
                     )
                 }
-                PLUGIN_TAG_ROYALTIES => {
+                AssetPluginRef::Royalties {
+                    basis_points,
+                    creators: creators_ref,
+                } => {
                     let mut creators = [Creator {
                         address: Address::new_from_array([0; 32]),
                         share: 0,
                     }; MAX_CREATORS];
                     let (basis_points, count) =
-                        parse_and_validate_royalties(cursor, &mut creators)?;
+                        validate_royalties_list(basis_points, creators_ref, &mut creators)?;
                     upsert_plugin_and_mirror(
                         program_id,
                         asset,
@@ -652,14 +635,15 @@ fn set_plugin(
                         false,
                     )
                 }
-                PLUGIN_TAG_APP_DATA => {
-                    let app_authority = cursor.take::<Address>()?;
-                    let schema_id = cursor.take::<u16>()?;
-                    let payload = cursor.take_bytes_u16()?;
+                AssetPluginRef::AppData {
+                    authority: app_authority,
+                    schema_id,
+                    payload,
+                } => {
+                    let payload = payload.as_slice()?;
                     if payload.len() > MAX_APP_DATA_BYTES {
                         return Err(ProgramError::InvalidInstructionData);
                     }
-                    cursor.finish()?;
                     upsert_plugin_and_mirror(
                         program_id,
                         asset,
@@ -675,10 +659,8 @@ fn set_plugin(
                         false,
                     )
                 }
-                _ => Err(PluginAssetError::PluginSlotMismatch.into()),
             }
         }
-        _ => Err(ProgramError::InvalidInstructionData),
     }
 }
 
@@ -686,13 +668,19 @@ fn set_plugin(
 fn edit_plugin(
     program_id: &Address,
     accounts: &mut [AccountView],
-    mut cursor: IxCursor<'_>,
+    op: EditPluginOpRef<'_>,
 ) -> ProgramResult {
-    match cursor.take::<u8>()? {
-        0 => edit_plugin_set_frozen(program_id, accounts, cursor),
-        1 => edit_plugin_edit_royalties(program_id, accounts, cursor),
-        2 => edit_plugin_write_app_data(program_id, accounts, cursor),
-        _ => Err(ProgramError::InvalidInstructionData),
+    match op {
+        EditPluginOpRef::SetFrozen { frozen } => {
+            edit_plugin_set_frozen(program_id, accounts, frozen)
+        }
+        EditPluginOpRef::EditRoyalties {
+            basis_points,
+            creators,
+        } => edit_plugin_edit_royalties(program_id, accounts, basis_points, creators),
+        EditPluginOpRef::WriteAppData { plugin_id, payload } => {
+            edit_plugin_write_app_data(program_id, accounts, plugin_id, payload)
+        }
     }
 }
 
@@ -700,13 +688,11 @@ fn edit_plugin(
 fn edit_plugin_set_frozen(
     program_id: &Address,
     accounts: &mut [AccountView],
-    mut cursor: IxCursor<'_>,
+    new_frozen: bool,
 ) -> ProgramResult {
     let [asset, delegate] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
-    let new_frozen = cursor.take::<bool>()?;
-    cursor.finish()?;
 
     let delegate_addr = *require_signer(delegate)?;
     let asset_addr = *asset.address();
@@ -748,14 +734,15 @@ fn edit_plugin_set_frozen(
 fn edit_plugin_edit_royalties(
     program_id: &Address,
     accounts: &mut [AccountView],
-    cursor: IxCursor<'_>,
+    basis_points: u16,
+    creators_ref: ListRef<'_, Creator>,
 ) -> ProgramResult {
     let (asset, payer, system_program, auth_addr, _) = funded_accounts(accounts)?;
     let mut creators = [Creator {
         address: Address::new_from_array([0; 32]),
         share: 0,
     }; MAX_CREATORS];
-    let (basis_points, count) = parse_and_validate_royalties(cursor, &mut creators)?;
+    let (basis_points, count) = validate_royalties_list(basis_points, creators_ref, &mut creators)?;
     upsert_plugin_and_mirror(
         program_id,
         asset,
@@ -778,18 +765,15 @@ fn edit_plugin_edit_royalties(
 fn edit_plugin_write_app_data(
     program_id: &Address,
     accounts: &mut [AccountView],
-    mut cursor: IxCursor<'_>,
+    plugin_id: PluginId,
+    payload: ListRef<'_, u8>,
 ) -> ProgramResult {
     let (asset, payer, system_program, app_auth_addr, asset_addr) = funded_accounts(accounts)?;
-    let plugin_id_raw = cursor.take::<u16>()?;
-    let payload = cursor.take_bytes_u16()?;
+    let payload = payload.as_slice()?;
     if payload.len() > MAX_APP_DATA_BYTES {
         return Err(ProgramError::InvalidInstructionData);
     }
-    cursor.finish()?;
-    logic::validate_plugin_slot_binding(plugin_id_raw, PLUGIN_TAG_APP_DATA)
-        .map_err(map_logic_err)?;
-    let plugin_id = PluginId(plugin_id_raw);
+    logic::validate_plugin_slot_binding(plugin_id.0, PLUGIN_TAG_APP_DATA).map_err(map_logic_err)?;
 
     let mut h = pinocchio::open::<Asset>(asset, program_id, |a| {
         verify_pda(a, &asset_addr, program_id)?;
@@ -844,16 +828,17 @@ enum ResolvedTransfer {
 fn transfer_item(
     program_id: &Address,
     accounts: &mut [AccountView],
-    mut cursor: IxCursor<'_>,
+    key: &str,
+    qty: u32,
+    expected_src_gen: FixedOption<u16>,
+    expected_dst_gen: FixedOption<u16>,
 ) -> ProgramResult {
     let [src, dst, src_owner, dst_owner, payer, system_program] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
-    let key = take_str_bounds(&mut cursor, 1, MAX_ATTR_KEY_BYTES)?;
-    let qty = cursor.take::<u32>()?;
-    let expected_src_gen = take_opt_u16(&mut cursor)?;
-    let expected_dst_gen = take_opt_u16(&mut cursor)?;
-    cursor.finish()?;
+    let key = check_str_bounds(key, 1, MAX_ATTR_KEY_BYTES)?;
+    let expected_src_gen = expected_src_gen.into_inner();
+    let expected_dst_gen = expected_dst_gen.into_inner();
 
     let src_owner_addr = *require_signer(src_owner)?;
     let dst_owner_addr = *require_signer(dst_owner)?;
@@ -1010,13 +995,11 @@ fn transfer_item(
 fn transfer_owner(
     program_id: &Address,
     accounts: &mut [AccountView],
-    mut cursor: IxCursor<'_>,
+    new_owner: Address,
 ) -> ProgramResult {
     let [asset, owner] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
-    let new_owner = cursor.take::<Address>()?;
-    cursor.finish()?;
 
     let owner_addr = *require_signer(owner)?;
     let asset_addr = *asset.address();
@@ -1032,15 +1015,10 @@ fn transfer_owner(
 }
 
 #[inline(never)]
-fn close_asset(
-    program_id: &Address,
-    accounts: &mut [AccountView],
-    cursor: IxCursor<'_>,
-) -> ProgramResult {
+fn close_asset(program_id: &Address, accounts: &mut [AccountView]) -> ProgramResult {
     let [asset, owner, destination] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
-    cursor.finish()?;
 
     let owner_addr = *require_signer(owner)?;
     let asset_addr = *asset.address();

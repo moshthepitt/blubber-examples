@@ -8,7 +8,7 @@ This example runs the **entire ORE v4 rulebook** (`ore-api 3.9+`: 5x5 grid, 15 S
 
 Measured in [`tests/contract.rs`](tests/contract.rs) using Solana's `((bytes + 128) * 6,960) / 1e9` SOL rent formula:
 
-| Dimension | `11-ore-clone` (Blubber `0.8.0`) | ORE v4 (`regolith-labs/ore` on Steel `59f8e9a`) |
+| Dimension | `11-ore-clone` (Blubber `0.8.1`) | ORE v4 (`regolith-labs/ore` on Steel `59f8e9a`) |
 | --- | --- | --- |
 | User setup (idle) | **1 PDA** (`142 B`, **0.00188 SOL**) | 3 PDAs: `Miner` + `Automation` + `Stake` (`896 B`, `0.00891 SOL`, **78.9% saved**) |
 | Active miner + automation + 25 pending bets | **1 PDA** (`1,004 B`, **0.00788 SOL**) | 3 PDAs (`896 B` + 384 B headers, `0.00891 SOL`, **11.6% saved**) |
@@ -27,23 +27,23 @@ Measured live in Mollusk (`tests/mollusk.rs`):
 
 | Instruction | SBF v3 CU |
 | --- | ---: |
-| `Initialize` | `48,682 CU` |
-| `CreateMiner` (`142 B`) | `5,442 CU` |
-| `Deploy` (Manual, 2 squares) | `11,441 CU` |
-| `Deploy` (Manual, 25 squares) | `15,722 CU` |
-| `ConfigureAutomation` (enable) | `10,283 CU` |
-| `Deploy` (Automated + auto-reload) | `14,053 CU` |
-| `Reset` (Split + MintTo) | `40,830 CU` |
-| `Reset` (Solo + Motherlode) | `40,872 CU` |
-| `Reset` (Grace fallback) | `28,652 CU` |
-| `Checkpoint` (4 bets, 2 rounds) | `9,803 CU` |
-| `Checkpoint` (25 bets + trim) | `24,906 CU` |
-| `ClaimSol` | `7,136 CU` |
-| `ClaimOre` (10% refining tax) | `6,992 CU` |
-| `ManageStake` (Deposit) | `6,480 CU` |
-| `Bury` (90/10 + fee sweep) | `10,733 CU` |
-| `ManageStake` (ClaimYield) | `6,717 CU` |
-| `CloseMiner` (tombstone) | `2,760 CU` |
+| `Initialize` | `54,552 CU` |
+| `CreateMiner` (`142 B`) | `5,467 CU` |
+| `Deploy` (Manual, 2 squares) | `13,294 CU` |
+| `Deploy` (Manual, 25 squares) | `18,334 CU` |
+| `ConfigureAutomation` (enable) | `12,074 CU` |
+| `Deploy` (Automated + auto-reload) | `15,871 CU` |
+| `Reset` (Split + MintTo) | `42,291 CU` |
+| `Reset` (Solo + Motherlode) | `42,333 CU` |
+| `Reset` (Grace fallback) | `7,889 CU` |
+| `Checkpoint` (4 bets, 2 rounds) | `11,510 CU` |
+| `Checkpoint` (25 bets + trim) | `21,099 CU` |
+| `ClaimSol` | `8,393 CU` |
+| `ClaimOre` (10% refining tax) | `7,749 CU` |
+| `ManageStake` (Deposit) | `7,239 CU` |
+| `Bury` (90/10 + fee sweep) | `10,876 CU` |
+| `ManageStake` (ClaimYield) | `7,468 CU` |
+| `CloseMiner` (tombstone) | `2,677 CU` |
 
 Peak SBF stack frame: `2,112 B` on `v3`, `2,048 B` on `v0` (`<= 3,840 B` gate). Verus (`--no-cheating` on [`src/logic.rs`](src/logic.rs)): `87` verified, `0` errors.
 

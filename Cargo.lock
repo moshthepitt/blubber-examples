@@ -350,9 +350,9 @@ dependencies = [
 
 [[package]]
 name = "blubber"
-version = "0.8.0"
+version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2465f5c8355fd84f20206beb986782fb0d6cdadaf5d95caa9a84a20dc41df80c"
+checksum = "5ec1d94fa34379257779d5d6f6bbde5351b2f9d555d2ed89f45c77d465ec9ca5"
 dependencies = [
  "blubber-core",
  "blubber-derive",
@@ -365,9 +365,9 @@ dependencies = [
 
 [[package]]
 name = "blubber-codegen"
-version = "0.8.0"
+version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9576bbf8c91db582b21c8933f69456a0678b4a360c422cd12cd47dfe49ab8891"
+checksum = "89667e1dfb39bf68434266d754abfdc2cea094f82d9ce91046183d7b62d2ef48"
 dependencies = [
  "serde",
  "serde_json",
@@ -375,9 +375,9 @@ dependencies = [
 
 [[package]]
 name = "blubber-core"
-version = "0.8.0"
+version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4a3cc26e97c3114c803d3f5497574d077dd5b9b335ce8635857b2c1a222f8fa5"
+checksum = "808407920d4f38704dc8e72941d835b3f887423295accab2ff685d8bc22e5a09"
 dependencies = [
  "solana-program-error",
  "vstd",
@@ -385,9 +385,9 @@ dependencies = [
 
 [[package]]
 name = "blubber-derive"
-version = "0.8.0"
+version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "50f308b1e926c0bc22bd427d067289f8b83f1b62293c9fc588ff37b082ad5312"
+checksum = "7bfa565b69ecb777b4bb6788538408d4971f2ecc2759209e2e997b8a81f353d6"
 dependencies = [
  "proc-macro-crate",
  "proc-macro2",
@@ -400,7 +400,6 @@ name = "blubber-example-agent-wallet"
 version = "0.1.0"
 dependencies = [
  "blubber",
- "blubber-codegen",
  "borsh",
  "mollusk-svm",
  "mollusk-svm-programs-token",
@@ -420,7 +419,6 @@ name = "blubber-example-allowlist-vault"
 version = "0.1.0"
 dependencies = [
  "blubber",
- "blubber-codegen",
  "mollusk-svm",
  "mollusk-svm-programs-token",
  "pinocchio-associated-token-account",
@@ -453,7 +451,6 @@ name = "blubber-example-clob"
 version = "0.1.0"
 dependencies = [
  "blubber",
- "blubber-codegen",
  "mollusk-svm",
  "mollusk-svm-programs-token",
  "pinocchio-associated-token-account",
@@ -481,7 +478,6 @@ name = "blubber-example-launchpad"
 version = "0.1.0"
 dependencies = [
  "blubber",
- "blubber-codegen",
  "mollusk-svm",
  "pinocchio-system",
  "proptest",
@@ -505,7 +501,6 @@ name = "blubber-example-margin-account"
 version = "0.1.0"
 dependencies = [
  "blubber",
- "blubber-codegen",
  "borsh",
  "mollusk-svm",
  "mollusk-svm-programs-token",
@@ -526,7 +521,6 @@ name = "blubber-example-ore-clone"
 version = "0.1.0"
 dependencies = [
  "blubber",
- "blubber-codegen",
  "mollusk-svm",
  "mollusk-svm-programs-token",
  "pinocchio-associated-token-account",
@@ -546,7 +540,6 @@ name = "blubber-example-percolator"
 version = "0.1.0"
 dependencies = [
  "blubber",
- "blubber-codegen",
  "blubber-core",
  "mollusk-svm",
  "mollusk-svm-programs-token",
@@ -567,7 +560,6 @@ name = "blubber-example-plugin-asset"
 version = "0.1.0"
 dependencies = [
  "blubber",
- "blubber-codegen",
  "borsh",
  "mollusk-svm",
  "proptest",
@@ -584,7 +576,6 @@ name = "blubber-example-prediction-market"
 version = "0.1.0"
 dependencies = [
  "blubber",
- "blubber-codegen",
  "borsh",
  "mollusk-svm",
  "mollusk-svm-programs-token",
@@ -605,7 +596,6 @@ name = "blubber-example-sparse-clmm"
 version = "0.1.0"
 dependencies = [
  "blubber",
- "blubber-codegen",
  "blubber-core",
  "mollusk-svm",
  "mollusk-svm-programs-token",
@@ -633,7 +623,6 @@ name = "blubber-example-todo-notes"
 version = "0.1.0"
 dependencies = [
  "blubber",
- "blubber-codegen",
  "mollusk-svm",
  "proptest",
  "solana-account",

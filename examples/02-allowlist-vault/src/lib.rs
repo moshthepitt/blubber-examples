@@ -11,14 +11,16 @@
 #![cfg_attr(target_os = "solana", no_std)]
 #![forbid(unsafe_code)]
 
+pub mod ix;
 pub mod logic;
 pub mod state;
 
+pub use ix::{VaultIx, VaultIxInit, VaultIxRef};
 pub use state::{QuotaEntry, VaultConfig, VaultConfigInit, VaultConfigMut, VaultConfigRef};
 
 use blubber::guard::{
-    require_authority, require_canonical_pda, require_distinct, require_pda, require_program,
-    require_signer, require_writable, IxCursor,
+    decode_ix, require_authority, require_canonical_pda, require_distinct, require_pda,
+    require_program, require_signer, require_writable,
 };
 use blubber::pinocchio::{self, Payer};
 use blubber::pinocchio_sdk::{
@@ -163,31 +165,30 @@ pub fn process_instruction(
     accounts: &mut [AccountView],
     data: &[u8],
 ) -> ProgramResult {
-    let mut cur = IxCursor::new(data);
-    match cur.take::<u8>()? {
-        0 => ix_init_vault(program_id, accounts, cur),
-        1 => ix_upsert_quota(program_id, accounts, cur),
-        2 => ix_claim(program_id, accounts, cur),
-        3 => ix_revoke_quota(program_id, accounts, cur),
-        4 => ix_purge_expired(program_id, accounts, cur),
-        5 => ix_set_paused(program_id, accounts, cur),
-        6 => ix_close_vault(program_id, accounts, cur),
-        _ => Err(ProgramError::InvalidInstructionData),
+    match decode_ix::<VaultIx>(data)? {
+        VaultIxRef::InitVault => ix_init_vault(program_id, accounts),
+        VaultIxRef::UpsertQuota {
+            beneficiary,
+            max_amount,
+            expires_at,
+        } => ix_upsert_quota(program_id, accounts, beneficiary, max_amount, expires_at),
+        VaultIxRef::Claim { amount } => ix_claim(program_id, accounts, amount),
+        VaultIxRef::RevokeQuota { beneficiary } => {
+            ix_revoke_quota(program_id, accounts, beneficiary)
+        }
+        VaultIxRef::PurgeExpired => ix_purge_expired(program_id, accounts),
+        VaultIxRef::SetPaused { paused } => ix_set_paused(program_id, accounts, paused),
+        VaultIxRef::CloseVault => ix_close_vault(program_id, accounts),
     }
 }
 
 #[inline(never)]
-fn ix_init_vault(
-    program_id: &Address,
-    accounts: &mut [AccountView],
-    cur: IxCursor<'_>,
-) -> ProgramResult {
+fn ix_init_vault(program_id: &Address, accounts: &mut [AccountView]) -> ProgramResult {
     let [vault, rent_payer, vault_ata, mint, authority, payer, system_program, token_program, ata_program] =
         accounts
     else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
-    cur.finish()?;
 
     let authority_addr = *require_signer(authority)?;
     let mint_addr = *mint.address();
@@ -288,16 +289,17 @@ fn verify_vault_and_rent_payer(
 fn ix_upsert_quota(
     program_id: &Address,
     accounts: &mut [AccountView],
-    mut cur: IxCursor<'_>,
+    beneficiary: Address,
+    max_amount: u64,
+    expires_at: FixedOption<i64>,
 ) -> ProgramResult {
     let [vault, authority, rent_payer, system_program] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
-    let beneficiary = cur.take::<Address>()?;
-    let max_amount = cur.take::<u64>()?;
-    let has_expiry = cur.take::<bool>()?;
-    let expires_at = if has_expiry { cur.take::<i64>()? } else { 0 };
-    cur.finish()?;
+    let (has_expiry, expires_at) = match expires_at.into_inner() {
+        Some(ts) => (true, ts),
+        None => (false, 0),
+    };
 
     let authority_addr = *require_signer(authority)?;
     let vault_addr = *vault.address();
@@ -350,16 +352,10 @@ fn ix_upsert_quota(
 }
 
 #[inline(never)]
-fn ix_claim(
-    program_id: &Address,
-    accounts: &mut [AccountView],
-    mut cur: IxCursor<'_>,
-) -> ProgramResult {
+fn ix_claim(program_id: &Address, accounts: &mut [AccountView], amount: u64) -> ProgramResult {
     let [vault, beneficiary, vault_ata, beneficiary_ata, token_program] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
-    let amount = cur.take::<u64>()?;
-    cur.finish()?;
 
     let beneficiary_addr = *require_signer(beneficiary)?;
     let vault_addr = *vault.address();
@@ -435,13 +431,11 @@ fn ix_claim(
 fn ix_revoke_quota(
     program_id: &Address,
     accounts: &mut [AccountView],
-    mut cur: IxCursor<'_>,
+    beneficiary: Address,
 ) -> ProgramResult {
     let [vault, authority, rent_payer] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
-    let beneficiary = cur.take::<Address>()?;
-    cur.finish()?;
 
     let authority_addr = *require_signer(authority)?;
     let vault_addr = *vault.address();
@@ -478,15 +472,10 @@ fn ix_revoke_quota(
 }
 
 #[inline(never)]
-fn ix_purge_expired(
-    program_id: &Address,
-    accounts: &mut [AccountView],
-    cur: IxCursor<'_>,
-) -> ProgramResult {
+fn ix_purge_expired(program_id: &Address, accounts: &mut [AccountView]) -> ProgramResult {
     let [vault, authority, rent_payer] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
-    cur.finish()?;
 
     let authority_addr = *require_signer(authority)?;
     let vault_addr = *vault.address();
@@ -548,13 +537,11 @@ fn ix_purge_expired(
 fn ix_set_paused(
     program_id: &Address,
     accounts: &mut [AccountView],
-    mut cur: IxCursor<'_>,
+    paused: bool,
 ) -> ProgramResult {
     let [vault, authority] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
-    let paused = cur.take::<bool>()?;
-    cur.finish()?;
 
     let authority_addr = *require_signer(authority)?;
     let vault_addr = *vault.address();
@@ -570,17 +557,12 @@ fn ix_set_paused(
 }
 
 #[inline(never)]
-fn ix_close_vault(
-    program_id: &Address,
-    accounts: &mut [AccountView],
-    cur: IxCursor<'_>,
-) -> ProgramResult {
+fn ix_close_vault(program_id: &Address, accounts: &mut [AccountView]) -> ProgramResult {
     let [vault, vault_ata, rent_payer, authority, destination, destination_ata, token_program, system_program] =
         accounts
     else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
-    cur.finish()?;
 
     let authority_addr = *require_signer(authority)?;
     let vault_addr = *vault.address();

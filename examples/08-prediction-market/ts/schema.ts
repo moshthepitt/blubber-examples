@@ -3,36 +3,24 @@
 import { b, type Infer, type InferInput } from 'blubber-client';
 import { kitAccount, kitRegistry, type AddressLike } from 'blubber-client/kit';
 
-export const ResolutionStateProposedSchema = b.struct({
-  outcome: b.fixedOption(b.u8()),
-  proposer: b.address(),
-  proposed_ts: b.i64(),
-  evidence_uri: b.str(),
-});
-export type ResolutionStateProposed = Infer<typeof ResolutionStateProposedSchema>;
-export type ResolutionStateProposedInput = InferInput<typeof ResolutionStateProposedSchema>;
-
-export const ResolutionStateDisputedSchema = b.struct({
-  proposed_outcome: b.fixedOption(b.u8()),
-  proposer: b.address(),
-  disputer: b.address(),
-  proposed_ts: b.i64(),
-  dispute_reason: b.str(),
-});
-export type ResolutionStateDisputed = Infer<typeof ResolutionStateDisputedSchema>;
-export type ResolutionStateDisputedInput = InferInput<typeof ResolutionStateDisputedSchema>;
-
-export const ResolutionStateResolvedSchema = b.fixedStruct({
-  winner: b.u8(),
-});
-export type ResolutionStateResolved = Infer<typeof ResolutionStateResolvedSchema>;
-export type ResolutionStateResolvedInput = InferInput<typeof ResolutionStateResolvedSchema>;
-
 export const ResolutionStateSchema = b.enum([
   b.unit('Open', 0),
-  b.tuple('Proposed', 1, ResolutionStateProposedSchema),
-  b.tuple('Disputed', 2, ResolutionStateDisputedSchema),
-  b.tuple('Resolved', 3, ResolutionStateResolvedSchema),
+  b.variant('Proposed', 1, {
+    outcome: b.fixedOption(b.u8()),
+    proposer: b.address(),
+    proposed_ts: b.i64(),
+    evidence_uri: b.str(),
+  }),
+  b.variant('Disputed', 2, {
+    proposed_outcome: b.fixedOption(b.u8()),
+    proposer: b.address(),
+    disputer: b.address(),
+    proposed_ts: b.i64(),
+    dispute_reason: b.str(),
+  }),
+  b.variant('Resolved', 3, {
+    winner: b.u8(),
+  }),
   b.unit('Invalid', 4),
 ]);
 export type ResolutionState = Infer<typeof ResolutionStateSchema>;
@@ -46,6 +34,65 @@ export const MarketPositionSchema = b.struct({
 });
 export type MarketPosition = Infer<typeof MarketPositionSchema>;
 export type MarketPositionInput = InferInput<typeof MarketPositionSchema>;
+
+export const CreateMarketParamsSchema = b.struct({
+  market_id: b.u64(),
+  arbiter: b.address(),
+  close_ts: b.i64(),
+  liveness_secs: b.u32(),
+  fee_bps: b.u16(),
+  bond_amount: b.u64(),
+  initial_liquidity: b.u64(),
+  question: b.str(),
+  labels: b.list(b.str()),
+});
+export type CreateMarketParams = Infer<typeof CreateMarketParamsSchema>;
+export type CreateMarketParamsInput = InferInput<typeof CreateMarketParamsSchema>;
+
+export const TradeSideSchema = b.fixedEnum([
+  b.unit('BuyYes', 0),
+  b.unit('SellYes', 1),
+  b.unit('BuyNo', 2),
+]);
+export type TradeSide = Infer<typeof TradeSideSchema>;
+export type TradeSideInput = InferInput<typeof TradeSideSchema>;
+
+export const MarketIxSchema = b.enum([
+  b.tuple('CreateMarket', 0, CreateMarketParamsSchema),
+  b.variant('AddOutcomes', 1, {
+    initial_liquidity: b.u64(),
+    labels: b.list(b.str()),
+  }),
+  b.unit('InitPortfolio', 2),
+  b.variant('Trade', 3, {
+    side: TradeSideSchema,
+    outcome: b.u8(),
+    amount: b.u64(),
+    limit: b.u64(),
+  }),
+  b.variant('ReleaseCollateral', 4, {
+    amount: b.u64(),
+  }),
+  b.variant('ProposeOutcome', 5, {
+    outcome: b.fixedOption(b.u8()),
+    evidence_uri: b.str(),
+  }),
+  b.variant('UpdateEvidence', 6, {
+    evidence_uri: b.str(),
+  }),
+  b.variant('DisputeOutcome', 7, {
+    dispute_reason: b.str(),
+  }),
+  b.variant('ResolveMarket', 8, {
+    outcome: b.fixedOption(b.u8()),
+  }),
+  b.unit('Redeem', 9),
+  b.unit('WithdrawLpAndFees', 10),
+  b.unit('CloseMarket', 11),
+  b.unit('ClosePortfolio', 12),
+]);
+export type MarketIx = Infer<typeof MarketIxSchema>;
+export type MarketIxInput = InferInput<typeof MarketIxSchema>;
 
 /**
  * Canonical multi-outcome prediction market PDA

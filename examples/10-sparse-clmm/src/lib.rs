@@ -1,5 +1,5 @@
 //! Single-PDA sparse dynamic bin AMM (`10-sparse-clmm`) built with Pinocchio
-//! and Blubber `0.8.0` (`#![forbid(unsafe_code)]`, `#![no_std]`, zero heap).
+//! and Blubber `0.8.1` (`#![forbid(unsafe_code)]`, `#![no_std]`, zero heap).
 //!
 //! Architecture:
 //! - [`Pool`]: single PDA (`#[blubber::account(verus)]`, **zero mirror structs**)
@@ -15,20 +15,24 @@
 #![cfg_attr(target_os = "solana", no_std)]
 #![forbid(unsafe_code)]
 
+#[cfg(not(verus_only))]
+pub mod ix;
 pub mod logic;
 pub mod state;
 
 pub use state::{BinId, BinState, Pool, Position};
 
 #[cfg(not(verus_only))]
+pub use ix::{AddBinEntry, ClmmIx, ClmmIxInit, ClmmIxRef, RemoveBinEntry};
+#[cfg(not(verus_only))]
 pub use state::{PoolInit, PoolMut, PoolRef, PositionInit, PositionMut, PositionRef};
 
 #[cfg(not(verus_only))]
 mod runtime {
-    use blubber::collections::MapRef;
+    use blubber::collections::{ListRef, MapRef};
     use blubber::guard::{
-        require_authority, require_canonical_pda, require_distinct, require_program,
-        require_signer, require_writable, IxCursor,
+        decode_ix, require_authority, require_canonical_pda, require_distinct, require_program,
+        require_signer, require_writable,
     };
     use blubber::pinocchio::{self, Handle, Payer};
     use blubber::pinocchio_sdk::{
@@ -46,6 +50,7 @@ mod runtime {
     };
     use pinocchio_token::state::{Account as TokenAccount, AccountState, Mint as TokenMint};
 
+    use crate::ix::{AddBinEntry, ClmmIx, ClmmIxRef, RemoveBinEntry};
     use crate::logic::{self, LogicError, SwapStep, MAX_ADD_BINS, MAX_REMOVE_BINS, MAX_SWAP_BINS};
     use crate::state::{BinId, BinState, Pool, PoolInit, PoolMut, PoolRef, Position, PositionInit};
 
@@ -446,19 +451,38 @@ mod runtime {
         accounts: &mut [AccountView],
         data: &[u8],
     ) -> ProgramResult {
-        let mut cursor = IxCursor::new(data);
-        let tag = cursor.take::<u8>()?;
-        match tag {
-            0 => handle_initialize_pool(program_id, accounts, cursor),
-            1 => handle_open_position(program_id, accounts, cursor),
-            2 => handle_add_liquidity(program_id, accounts, cursor),
-            3 => handle_remove_liquidity(program_id, accounts, cursor),
-            4 => handle_close_position(program_id, accounts, cursor),
-            5 => handle_swap(program_id, accounts, cursor),
-            6 => handle_set_paused(program_id, accounts, cursor),
-            7 => handle_collect_protocol_fees(program_id, accounts, cursor),
-            8 => handle_close_pool(program_id, accounts, cursor),
-            _ => Err(ProgramError::InvalidInstructionData),
+        match decode_ix::<ClmmIx>(data)? {
+            ClmmIxRef::InitializePool {
+                bin_step_bps,
+                base_fee_bps,
+                protocol_share_bps,
+                active_id,
+            } => handle_initialize_pool(
+                program_id,
+                accounts,
+                bin_step_bps,
+                base_fee_bps,
+                protocol_share_bps,
+                active_id.0,
+            ),
+            ClmmIxRef::OpenPosition => handle_open_position(program_id, accounts),
+            ClmmIxRef::AddLiquidity { entries } => {
+                handle_add_liquidity(program_id, accounts, entries)
+            }
+            ClmmIxRef::RemoveLiquidity {
+                min_out_x,
+                min_out_y,
+                entries,
+            } => handle_remove_liquidity(program_id, accounts, min_out_x, min_out_y, entries),
+            ClmmIxRef::ClosePosition => handle_close_position(program_id, accounts),
+            ClmmIxRef::Swap {
+                x_for_y,
+                amount_in,
+                min_amount_out,
+            } => handle_swap(program_id, accounts, x_for_y, amount_in, min_amount_out),
+            ClmmIxRef::SetPaused { paused } => handle_set_paused(program_id, accounts, paused),
+            ClmmIxRef::CollectProtocolFees => handle_collect_protocol_fees(program_id, accounts),
+            ClmmIxRef::ClosePool => handle_close_pool(program_id, accounts),
         }
     }
 
@@ -467,14 +491,11 @@ mod runtime {
     fn handle_initialize_pool(
         program_id: &Address,
         accounts: &mut [AccountView],
-        mut cursor: IxCursor<'_>,
+        bin_step_bps: u16,
+        base_fee_bps: u16,
+        protocol_share_bps: u16,
+        active_id: i32,
     ) -> ProgramResult {
-        let bin_step_bps = cursor.take::<u16>()?;
-        let base_fee_bps = cursor.take::<u16>()?;
-        let protocol_share_bps = cursor.take::<u16>()?;
-        let active_id = cursor.take::<i32>()?;
-        cursor.finish()?;
-
         let [pool, authority, token_x_mint, token_y_mint, vault_x, vault_y, system_program, token_program] =
             accounts
         else {
@@ -575,12 +596,7 @@ mod runtime {
 
     /// Ix 1: OpenPosition
     #[inline(never)]
-    fn handle_open_position(
-        program_id: &Address,
-        accounts: &mut [AccountView],
-        cursor: IxCursor<'_>,
-    ) -> ProgramResult {
-        cursor.finish()?;
+    fn handle_open_position(program_id: &Address, accounts: &mut [AccountView]) -> ProgramResult {
         let [pool, position, owner, system_program] = accounts else {
             return Err(ProgramError::NotEnoughAccountKeys);
         };
@@ -619,13 +635,6 @@ mod runtime {
     }
 
     #[derive(Clone, Copy, Default)]
-    struct AddReq {
-        bin_id: BinId,
-        amount_x: u64,
-        amount_y: u64,
-    }
-
-    #[derive(Clone, Copy, Default)]
     struct AddPlanBatch {
         count: usize,
         total_used_x: u64,
@@ -647,7 +656,7 @@ mod runtime {
         user_y: &AccountView,
         vault_x: &AccountView,
         vault_y: &AccountView,
-        reqs: &[AddReq],
+        reqs: &[AddBinEntry],
         out: &mut AddPlanBatch,
     ) -> ProgramResult {
         let mut existing_shares = [0u128; MAX_ADD_BINS];
@@ -791,34 +800,29 @@ mod runtime {
         })
     }
 
-    /// Ix 2: AddLiquidity { count: u8, entries: [(bin_id: i32, amount_x: u64, amount_y: u64)] }
+    /// Ix 2: AddLiquidity { entries: List<AddBinEntry> }
     #[inline(never)]
     fn handle_add_liquidity(
         program_id: &Address,
         accounts: &mut [AccountView],
-        mut cursor: IxCursor<'_>,
+        entries: ListRef<'_, AddBinEntry>,
     ) -> ProgramResult {
-        let count = cursor.take::<u8>()? as usize;
+        let count = entries.len()? as usize;
         if count == 0 || count > MAX_ADD_BINS {
             return Err(ClmmError::InvalidBatchSize.into());
         }
-        let mut reqs = [AddReq::default(); MAX_ADD_BINS];
+        let mut reqs = [AddBinEntry::default(); MAX_ADD_BINS];
         let mut prev_bin: Option<BinId> = None;
-        for slot in &mut reqs[..count] {
-            let bin_id = BinId(cursor.take::<i32>()?);
-            let amount_x = cursor.take::<u64>()?;
-            let amount_y = cursor.take::<u64>()?;
-            if prev_bin.is_some_and(|prev| bin_id <= prev) {
+        for (i, slot) in reqs[..count].iter_mut().enumerate() {
+            let entry = entries
+                .get(i as u32)?
+                .ok_or(ProgramError::InvalidInstructionData)?;
+            if prev_bin.is_some_and(|prev| entry.bin_id <= prev) {
                 return Err(ClmmError::UnsortedBins.into());
             }
-            prev_bin = Some(bin_id);
-            *slot = AddReq {
-                bin_id,
-                amount_x,
-                amount_y,
-            };
+            prev_bin = Some(entry.bin_id);
+            *slot = entry;
         }
-        cursor.finish()?;
 
         let [pool, position, owner, user_x, user_y, vault_x, vault_y, system_program, token_program] =
             accounts
@@ -884,43 +888,34 @@ mod runtime {
         })
     }
 
-    #[derive(Clone, Copy, Default)]
-    struct RemoveReq {
-        bin_id: BinId,
-        burn_shares: u128,
-    }
-
-    /// Ix 3: RemoveLiquidity { count: u8, min_out_x: u64, min_out_y: u64, entries: [(bin_id, burn_shares)] }
+    /// Ix 3: RemoveLiquidity { min_out_x, min_out_y, entries: List<RemoveBinEntry> }
     #[inline(never)]
     fn handle_remove_liquidity(
         program_id: &Address,
         accounts: &mut [AccountView],
-        mut cursor: IxCursor<'_>,
+        min_out_x: u64,
+        min_out_y: u64,
+        entries: ListRef<'_, RemoveBinEntry>,
     ) -> ProgramResult {
-        let count = cursor.take::<u8>()? as usize;
+        let count = entries.len()? as usize;
         if count == 0 || count > MAX_REMOVE_BINS {
             return Err(ClmmError::InvalidBatchSize.into());
         }
-        let min_out_x = cursor.take::<u64>()?;
-        let min_out_y = cursor.take::<u64>()?;
-        let mut reqs = [RemoveReq::default(); MAX_REMOVE_BINS];
+        let mut reqs = [RemoveBinEntry::default(); MAX_REMOVE_BINS];
         let mut prev_bin: Option<BinId> = None;
-        for slot in &mut reqs[..count] {
-            let bin_id = BinId(cursor.take::<i32>()?);
-            let burn_shares = cursor.take::<u128>()?;
-            if prev_bin.is_some_and(|prev| bin_id <= prev) {
+        for (i, slot) in reqs[..count].iter_mut().enumerate() {
+            let entry = entries
+                .get(i as u32)?
+                .ok_or(ProgramError::InvalidInstructionData)?;
+            if prev_bin.is_some_and(|prev| entry.bin_id <= prev) {
                 return Err(ClmmError::UnsortedBins.into());
             }
-            if burn_shares == 0 {
+            if entry.burn_shares == 0 {
                 return Err(ClmmError::ZeroAmount.into());
             }
-            prev_bin = Some(bin_id);
-            *slot = RemoveReq {
-                bin_id,
-                burn_shares,
-            };
+            prev_bin = Some(entry.bin_id);
+            *slot = entry;
         }
-        cursor.finish()?;
 
         let [pool, position, owner, user_x, user_y, vault_x, vault_y, token_program] = accounts
         else {
@@ -1047,12 +1042,7 @@ mod runtime {
 
     /// Ix 4: ClosePosition
     #[inline(never)]
-    fn handle_close_position(
-        program_id: &Address,
-        accounts: &mut [AccountView],
-        cursor: IxCursor<'_>,
-    ) -> ProgramResult {
-        cursor.finish()?;
+    fn handle_close_position(program_id: &Address, accounts: &mut [AccountView]) -> ProgramResult {
         let [position, owner] = accounts else {
             return Err(ProgramError::NotEnoughAccountKeys);
         };
@@ -1076,13 +1066,10 @@ mod runtime {
     fn handle_swap(
         program_id: &Address,
         accounts: &mut [AccountView],
-        mut cursor: IxCursor<'_>,
+        x_for_y: bool,
+        amount_in: u64,
+        min_amount_out: u64,
     ) -> ProgramResult {
-        let x_for_y = cursor.take::<bool>()?;
-        let amount_in = cursor.take::<u64>()?;
-        let min_amount_out = cursor.take::<u64>()?;
-        cursor.finish()?;
-
         if amount_in == 0 {
             return Err(ClmmError::ZeroAmount.into());
         }
@@ -1223,11 +1210,8 @@ mod runtime {
     fn handle_set_paused(
         program_id: &Address,
         accounts: &mut [AccountView],
-        mut cursor: IxCursor<'_>,
+        paused: bool,
     ) -> ProgramResult {
-        let paused = cursor.take::<bool>()?;
-        cursor.finish()?;
-
         let [pool, authority] = accounts else {
             return Err(ProgramError::NotEnoughAccountKeys);
         };
@@ -1250,9 +1234,7 @@ mod runtime {
     fn handle_collect_protocol_fees(
         program_id: &Address,
         accounts: &mut [AccountView],
-        cursor: IxCursor<'_>,
     ) -> ProgramResult {
-        cursor.finish()?;
         let [pool, authority, recipient_x, recipient_y, vault_x, vault_y, token_program] = accounts
         else {
             return Err(ProgramError::NotEnoughAccountKeys);
@@ -1300,12 +1282,7 @@ mod runtime {
 
     /// Ix 8: ClosePool
     #[inline(never)]
-    fn handle_close_pool(
-        program_id: &Address,
-        accounts: &mut [AccountView],
-        cursor: IxCursor<'_>,
-    ) -> ProgramResult {
-        cursor.finish()?;
+    fn handle_close_pool(program_id: &Address, accounts: &mut [AccountView]) -> ProgramResult {
         let [pool, authority, vault_x, vault_y, token_program] = accounts else {
             return Err(ProgramError::NotEnoughAccountKeys);
         };

@@ -66,7 +66,7 @@ One singleton `GlobalConfig` PDA stores protocol defaults, while each launched t
 
 ## Run the checks
 
-Peak SBF stack frame: `896 B` (`<= 3,840 B` gate).
+Peak SBF stack frame: `960 B` (`<= 3,840 B` gate).
 
 ```bash
 cargo test -p blubber-example-launchpad -p blubber-example-launchpad-indexer

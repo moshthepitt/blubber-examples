@@ -13,7 +13,7 @@ sbf-tests = []
 
 [dependencies]
 # For standalone projects outside this repo, use crates.io:
-blubber = { version = "0.8.0", default-features = false, features = ["derive", "alloc"] }
+blubber = { version = "0.8.1", default-features = false, features = ["derive", "alloc"] }
 
 [target.'cfg(target_os = "solana")'.dependencies]
 pinocchio = { version = "0.12.0", default-features = false, features = ["account-resize", "copy"] }

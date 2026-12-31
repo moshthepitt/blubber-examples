@@ -9,6 +9,11 @@ import {
   type Instruction,
   type TransactionSigner,
 } from '@solana/kit';
+import { b } from 'blubber-client';
+import { kitInstruction } from 'blubber-client/kit';
+import { WalletIxSchema } from './schema.ts';
+
+export { WalletIxSchema };
 
 export type SignedInstruction = Instruction<Address, readonly (AccountMeta | AccountSignerMeta)[]>;
 
@@ -43,64 +48,6 @@ export type AgentError = (typeof AgentError)[keyof typeof AgentError];
 
 const enc = new TextEncoder();
 const addrEnc = getAddressEncoder();
-const U64_MAX = 0xffff_ffff_ffff_ffffn;
-const I64_MIN = -(1n << 63n);
-const I64_MAX = (1n << 63n) - 1n;
-
-function assertU8(v: number, name: string): number {
-  if (!Number.isInteger(v) || v < 0 || v > 255) {
-    throw new RangeError(`${name} out of u8 range: ${v}`);
-  }
-  return v;
-}
-
-function assertU64(v: bigint, name: string): bigint {
-  if (typeof v !== 'bigint') {
-    throw new TypeError(`${name} must be a bigint`);
-  }
-  if (v < 0n || v > U64_MAX) {
-    throw new RangeError(`${name} out of u64 range: ${v}`);
-  }
-  return v;
-}
-
-function assertI64(v: bigint, name: string): bigint {
-  if (typeof v !== 'bigint') {
-    throw new TypeError(`${name} must be a bigint`);
-  }
-  if (v < I64_MIN || v > I64_MAX) {
-    throw new RangeError(`${name} out of i64 range: ${v}`);
-  }
-  return v;
-}
-
-function encodeU64Le(v: bigint, name: string): Uint8Array {
-  const out = new Uint8Array(8);
-  new DataView(out.buffer).setBigUint64(0, assertU64(v, name), true);
-  return out;
-}
-
-function concatBytes(parts: readonly Uint8Array[]): Uint8Array {
-  let total = 0;
-  for (const p of parts) total += p.length;
-  const out = new Uint8Array(total);
-  let off = 0;
-  for (const p of parts) {
-    out.set(p, off);
-    off += p.length;
-  }
-  return out;
-}
-
-function encodeU16PrefixedBytes(bytes: Uint8Array, name: string): Uint8Array {
-  if (bytes.length > 0xffff) {
-    throw new RangeError(`${name} length exceeds u16: ${bytes.length}`);
-  }
-  const out = new Uint8Array(2 + bytes.length);
-  new DataView(out.buffer).setUint16(0, bytes.length, true);
-  out.set(bytes, 2);
-  return out;
-}
 
 export async function findAgentWalletPda(
   owner: Address,
@@ -109,7 +56,7 @@ export async function findAgentWalletPda(
 ): Promise<readonly [Address, number]> {
   const [pda, bump] = await getProgramDerivedAddress({
     programAddress,
-    seeds: [enc.encode('agent_wallet'), addrEnc.encode(owner), encodeU64Le(salt, 'salt')],
+    seeds: [enc.encode('agent_wallet'), addrEnc.encode(owner), b.u64().encode(salt)],
   });
   return [pda, bump];
 }
@@ -138,22 +85,20 @@ export function initWalletInstruction(params: {
   threshold: number;
   guardians: readonly Address[];
 }): SignedInstruction {
-  const parts: Uint8Array[] = [
-    new Uint8Array([0]),
-    encodeU64Le(params.salt, 'salt'),
-    new Uint8Array([assertU8(params.threshold, 'threshold'), assertU8(params.guardians.length, 'guardians.length')]),
-    ...params.guardians.map((g) => new Uint8Array(addrEnc.encode(g))),
-  ];
-  return {
-    programAddress: params.programAddress,
-    accounts: [
+  return kitInstruction(WalletIxSchema, params.programAddress).build(
+    [
       { address: params.wallet, role: AccountRole.WRITABLE },
       { address: params.owner.address, role: AccountRole.READONLY_SIGNER, signer: params.owner },
       { address: params.payer.address, role: AccountRole.WRITABLE_SIGNER, signer: params.payer },
       { address: SYSTEM_PROGRAM_ADDRESS, role: AccountRole.READONLY },
     ],
-    data: concatBytes(parts),
-  };
+    {
+      __kind: 'InitWallet',
+      salt: params.salt,
+      threshold: params.threshold,
+      guardians: params.guardians,
+    },
+  );
 }
 
 export function registerSessionInstruction(params: {
@@ -168,48 +113,30 @@ export function registerSessionInstruction(params: {
   allowedPrograms: readonly Address[];
   mintLimits: readonly MintSpendLimitInput[];
 }): SignedInstruction {
-  const expiryBytes =
-    params.expiresAt !== null
-      ? (() => {
-          const b = new Uint8Array(9);
-          b[0] = 1;
-          new DataView(b.buffer).setBigInt64(1, assertI64(params.expiresAt, 'expiresAt'), true);
-          return b;
-        })()
-      : new Uint8Array([0]);
-
-  const limitParts = params.mintLimits.map((lim) => {
-    const b = new Uint8Array(56);
-    const dv = new DataView(b.buffer);
-    b.set(addrEnc.encode(lim.mint), 0);
-    dv.setBigUint64(32, assertU64(lim.perTxCap, 'perTxCap'), true);
-    dv.setBigUint64(40, assertU64(lim.windowCap, 'windowCap'), true);
-    dv.setBigInt64(48, assertI64(lim.windowSecs, 'windowSecs'), true);
-    return b;
-  });
-
-  const parts: Uint8Array[] = [
-    new Uint8Array([1]),
-    new Uint8Array(addrEnc.encode(params.agent)),
-    expiryBytes,
-    new Uint8Array([params.active ? 1 : 0]),
-    encodeU16PrefixedBytes(enc.encode(params.label), 'label'),
-    new Uint8Array([assertU8(params.allowedPrograms.length, 'allowedPrograms.length')]),
-    ...params.allowedPrograms.map((p) => new Uint8Array(addrEnc.encode(p))),
-    new Uint8Array([assertU8(params.mintLimits.length, 'mintLimits.length')]),
-    ...limitParts,
-  ];
-
-  return {
-    programAddress: params.programAddress,
-    accounts: [
+  return kitInstruction(WalletIxSchema, params.programAddress).build(
+    [
       { address: params.wallet, role: AccountRole.WRITABLE },
       { address: params.owner.address, role: AccountRole.READONLY_SIGNER, signer: params.owner },
       { address: params.payer.address, role: AccountRole.WRITABLE_SIGNER, signer: params.payer },
       { address: SYSTEM_PROGRAM_ADDRESS, role: AccountRole.READONLY },
     ],
-    data: concatBytes(parts),
-  };
+    {
+      __kind: 'RegisterSession',
+      value: {
+        agent: params.agent,
+        expires_at: params.expiresAt,
+        active: params.active,
+        label: params.label,
+        allowed_programs: params.allowedPrograms,
+        mint_limits: params.mintLimits.map((lim) => ({
+          mint: lim.mint,
+          per_tx_cap: lim.perTxCap,
+          window_cap: lim.windowCap,
+          window_secs: lim.windowSecs,
+        })),
+      },
+    },
+  );
 }
 
 export function revokeSessionInstruction(params: {
@@ -219,18 +146,14 @@ export function revokeSessionInstruction(params: {
   recipient: Address;
   agent: Address;
 }): SignedInstruction {
-  const data = new Uint8Array(33);
-  data[0] = 2;
-  data.set(addrEnc.encode(params.agent), 1);
-  return {
-    programAddress: params.programAddress,
-    accounts: [
+  return kitInstruction(WalletIxSchema, params.programAddress).build(
+    [
       { address: params.wallet, role: AccountRole.WRITABLE },
       { address: params.authority.address, role: AccountRole.READONLY_SIGNER, signer: params.authority },
       { address: params.recipient, role: AccountRole.WRITABLE },
     ],
-    data,
-  };
+    { __kind: 'RevokeSession', agent: params.agent },
+  );
 }
 
 export function agentSpendInstruction(params: {
@@ -242,21 +165,16 @@ export function agentSpendInstruction(params: {
   mint: Address;
   amount: bigint;
 }): SignedInstruction {
-  const data = new Uint8Array(1 + 32 + 8);
-  data[0] = 3;
-  data.set(addrEnc.encode(params.mint), 1);
-  new DataView(data.buffer).setBigUint64(33, assertU64(params.amount, 'amount'), true);
-  return {
-    programAddress: params.programAddress,
-    accounts: [
+  return kitInstruction(WalletIxSchema, params.programAddress).build(
+    [
       { address: params.wallet, role: AccountRole.WRITABLE },
       { address: params.agent.address, role: AccountRole.READONLY_SIGNER, signer: params.agent },
       { address: params.walletToken, role: AccountRole.WRITABLE },
       { address: params.destinationToken, role: AccountRole.WRITABLE },
       { address: TOKEN_PROGRAM_ADDRESS, role: AccountRole.READONLY },
     ],
-    data,
-  };
+    { __kind: 'AgentSpend', mint: params.mint, amount: params.amount },
+  );
 }
 
 export function proposeEscalationInstruction(params: {
@@ -271,29 +189,25 @@ export function proposeEscalationInstruction(params: {
   memo: string;
   calldata: Uint8Array;
 }): SignedInstruction {
-  const fixed = new Uint8Array(1 + 32 + 32 + 8 + 8);
-  const dv = new DataView(fixed.buffer);
-  fixed[0] = 4;
-  fixed.set(addrEnc.encode(params.mint), 1);
-  fixed.set(addrEnc.encode(params.destination), 33);
-  dv.setBigUint64(65, assertU64(params.amount, 'amount'), true);
-  dv.setBigInt64(73, assertI64(params.expiresAt, 'expiresAt'), true);
-
-  const data = concatBytes([
-    fixed,
-    encodeU16PrefixedBytes(enc.encode(params.memo), 'memo'),
-    encodeU16PrefixedBytes(params.calldata, 'calldata'),
-  ]);
-  return {
-    programAddress: params.programAddress,
-    accounts: [
+  return kitInstruction(WalletIxSchema, params.programAddress).build(
+    [
       { address: params.wallet, role: AccountRole.WRITABLE },
       { address: params.proposer.address, role: AccountRole.READONLY_SIGNER, signer: params.proposer },
       { address: params.payer.address, role: AccountRole.WRITABLE_SIGNER, signer: params.payer },
       { address: SYSTEM_PROGRAM_ADDRESS, role: AccountRole.READONLY },
     ],
-    data,
-  };
+    {
+      __kind: 'ProposeEscalation',
+      value: {
+        mint: params.mint,
+        destination: params.destination,
+        amount: params.amount,
+        expires_at: params.expiresAt,
+        memo: params.memo,
+        calldata: params.calldata,
+      },
+    },
+  );
 }
 
 export function approveEscalationInstruction(params: {
@@ -303,16 +217,15 @@ export function approveEscalationInstruction(params: {
   payer: TransactionSigner;
   proposalId: bigint;
 }): SignedInstruction {
-  return {
-    programAddress: params.programAddress,
-    accounts: [
+  return kitInstruction(WalletIxSchema, params.programAddress).build(
+    [
       { address: params.wallet, role: AccountRole.WRITABLE },
       { address: params.guardian.address, role: AccountRole.READONLY_SIGNER, signer: params.guardian },
       { address: params.payer.address, role: AccountRole.WRITABLE_SIGNER, signer: params.payer },
       { address: SYSTEM_PROGRAM_ADDRESS, role: AccountRole.READONLY },
     ],
-    data: concatBytes([new Uint8Array([5]), encodeU64Le(params.proposalId, 'proposalId')]),
-  };
+    { __kind: 'ApproveEscalation', proposal_id: params.proposalId },
+  );
 }
 
 export function executeEscalationInstruction(params: {
@@ -323,17 +236,16 @@ export function executeEscalationInstruction(params: {
   destinationToken: Address;
   proposalId: bigint;
 }): SignedInstruction {
-  return {
-    programAddress: params.programAddress,
-    accounts: [
+  return kitInstruction(WalletIxSchema, params.programAddress).build(
+    [
       { address: params.wallet, role: AccountRole.WRITABLE },
       { address: params.executor.address, role: AccountRole.READONLY_SIGNER, signer: params.executor },
       { address: params.walletToken, role: AccountRole.WRITABLE },
       { address: params.destinationToken, role: AccountRole.WRITABLE },
       { address: TOKEN_PROGRAM_ADDRESS, role: AccountRole.READONLY },
     ],
-    data: concatBytes([new Uint8Array([6]), encodeU64Le(params.proposalId, 'proposalId')]),
-  };
+    { __kind: 'ExecuteEscalation', proposal_id: params.proposalId },
+  );
 }
 
 export function updateGuardiansInstruction(params: {
@@ -344,20 +256,19 @@ export function updateGuardiansInstruction(params: {
   newThreshold: number;
   guardians: readonly Address[];
 }): SignedInstruction {
-  const parts: Uint8Array[] = [
-    new Uint8Array([7, assertU8(params.newThreshold, 'newThreshold'), assertU8(params.guardians.length, 'guardians.length')]),
-    ...params.guardians.map((g) => new Uint8Array(addrEnc.encode(g))),
-  ];
-  return {
-    programAddress: params.programAddress,
-    accounts: [
+  return kitInstruction(WalletIxSchema, params.programAddress).build(
+    [
       { address: params.wallet, role: AccountRole.WRITABLE },
       { address: params.owner.address, role: AccountRole.READONLY_SIGNER, signer: params.owner },
       { address: params.payer.address, role: AccountRole.WRITABLE_SIGNER, signer: params.payer },
       { address: SYSTEM_PROGRAM_ADDRESS, role: AccountRole.READONLY },
     ],
-    data: concatBytes(parts),
-  };
+    {
+      __kind: 'UpdateGuardians',
+      new_threshold: params.newThreshold,
+      guardians: params.guardians,
+    },
+  );
 }
 
 export function pruneProposalsInstruction(params: {
@@ -366,15 +277,14 @@ export function pruneProposalsInstruction(params: {
   authority: TransactionSigner;
   recipient: Address;
 }): SignedInstruction {
-  return {
-    programAddress: params.programAddress,
-    accounts: [
+  return kitInstruction(WalletIxSchema, params.programAddress).build(
+    [
       { address: params.wallet, role: AccountRole.WRITABLE },
       { address: params.authority.address, role: AccountRole.READONLY_SIGNER, signer: params.authority },
       { address: params.recipient, role: AccountRole.WRITABLE },
     ],
-    data: new Uint8Array([8]),
-  };
+    { __kind: 'PruneProposals' },
+  );
 }
 
 export function setPausedInstruction(params: {
@@ -383,14 +293,13 @@ export function setPausedInstruction(params: {
   authority: TransactionSigner;
   paused: boolean;
 }): SignedInstruction {
-  return {
-    programAddress: params.programAddress,
-    accounts: [
+  return kitInstruction(WalletIxSchema, params.programAddress).build(
+    [
       { address: params.wallet, role: AccountRole.WRITABLE },
       { address: params.authority.address, role: AccountRole.READONLY_SIGNER, signer: params.authority },
     ],
-    data: new Uint8Array([9, params.paused ? 1 : 0]),
-  };
+    { __kind: 'SetPaused', paused: params.paused },
+  );
 }
 
 export function closeWalletInstruction(params: {
@@ -399,15 +308,14 @@ export function closeWalletInstruction(params: {
   owner: TransactionSigner;
   destination: Address;
 }): SignedInstruction {
-  return {
-    programAddress: params.programAddress,
-    accounts: [
+  return kitInstruction(WalletIxSchema, params.programAddress).build(
+    [
       { address: params.wallet, role: AccountRole.WRITABLE },
       { address: params.owner.address, role: AccountRole.READONLY_SIGNER, signer: params.owner },
       { address: params.destination, role: AccountRole.WRITABLE },
     ],
-    data: new Uint8Array([10]),
-  };
+    { __kind: 'CloseWallet' },
+  );
 }
 
 export function rejectEscalationInstruction(params: {
@@ -416,12 +324,11 @@ export function rejectEscalationInstruction(params: {
   authority: TransactionSigner;
   proposalId: bigint;
 }): SignedInstruction {
-  return {
-    programAddress: params.programAddress,
-    accounts: [
+  return kitInstruction(WalletIxSchema, params.programAddress).build(
+    [
       { address: params.wallet, role: AccountRole.WRITABLE },
       { address: params.authority.address, role: AccountRole.READONLY_SIGNER, signer: params.authority },
     ],
-    data: concatBytes([new Uint8Array([11]), encodeU64Le(params.proposalId, 'proposalId')]),
-  };
+    { __kind: 'RejectEscalation', proposal_id: params.proposalId },
+  );
 }

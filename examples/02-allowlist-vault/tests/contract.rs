@@ -4,24 +4,19 @@
 
 use std::collections::BTreeMap;
 
-use blubber::{Address, FixedOption};
+use blubber::{Address, FixedOption, Schema};
 use blubber_example_allowlist_vault::logic::{self, QuotaState, VaultTotals};
-use blubber_example_allowlist_vault::{QuotaEntry, VaultConfig, VaultConfigInit};
+use blubber_example_allowlist_vault::{QuotaEntry, VaultConfig, VaultConfigInit, VaultIx};
 use proptest::prelude::*;
 
 #[test]
 fn generated_ts_matches_rustc_contract() {
     let ts = include_str!("../ts/schema.ts");
-    let json = blubber::export_schema_json(&[VaultConfig::EXPORT]).expect("export schema IR");
-    let doc = blubber_codegen::load_schema_json(&json).expect("load schema IR");
-    let expected = blubber_codegen::emit_typescript(
-        &doc,
-        &blubber_codegen::TsEmitOptions {
-            emit_kit_helpers: true,
-            program_id: None,
-        },
+    test_support::assert_ts_contract_matches_with_types(
+        ts,
+        &[VaultConfig::EXPORT],
+        &[VaultIx::WIRE_DESCRIPTOR],
     );
-    assert_eq!(ts, expected, "VaultConfig TS contract drifted from rustc");
 }
 
 #[test]

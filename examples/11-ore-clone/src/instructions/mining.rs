@@ -309,18 +309,18 @@ fn deploy_phase_update_miner_and_sol(
 pub(crate) fn ix_deploy(
     program_id: &Address,
     accounts: &mut [AccountView],
-    mut cur: IxCursor<'_>,
+    mode: DeployModeRef<'_>,
 ) -> ProgramResult {
     let [protocol, sol_vault, miner, caller, payer, system_program] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
-    let mode = cur.take::<u8>()?;
     let (automated, manual_amount, manual_mask) = match mode {
-        0 => (false, cur.take::<u64>()?, cur.take::<u32>()?),
-        1 => (true, 0, 0),
-        _ => return Err(ProgramError::InvalidInstructionData),
+        DeployModeRef::Manual {
+            amount_per_square,
+            square_mask,
+        } => (false, amount_per_square, square_mask),
+        DeployModeRef::Automated => (true, 0, 0),
     };
-    cur.finish()?;
 
     let caller_addr = *require_signer(caller)?;
     let _ = require_signer(payer)?;
@@ -388,64 +388,57 @@ pub(crate) fn ix_deploy(
 pub(crate) fn ix_configure_automation(
     program_id: &Address,
     accounts: &mut [AccountView],
-    mut cur: IxCursor<'_>,
+    config: Option<AutomationParamsRef<'_>>,
 ) -> ProgramResult {
     let [protocol, sol_vault, miner, authority, payer, system_program] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
-    let enabled = cur.take::<bool>()?;
-    let params = if enabled {
-        let executor = cur.take::<Address>()?;
-        let amount_per_square = cur.take::<u64>()?;
-        let fee_per_deploy = cur.take::<u64>()?;
-        let mask = cur.take::<u32>()?;
-        let strategy = match cur.take::<u8>()? {
-            0 => AutomationStrategy::Preferred,
-            1 => AutomationStrategy::AllSquares,
-            2 => AutomationStrategy::Random,
-            _ => return Err(ProgramError::InvalidInstructionData),
-        };
-        let reload = cur.take::<bool>()?;
-        let deposit_sol = cur.take::<u64>()?;
-        let withdraw_sol = cur.take::<u64>()?;
-        cur.finish()?;
-        if amount_per_square < MIN_DEPLOY_SOL || (deposit_sol > 0 && withdraw_sol > 0) {
-            return Err(OreError::InvalidConfig.into());
+    let params = match config {
+        Some(cfg) => {
+            let executor = cfg.executor();
+            let amount_per_square = cfg.amount_per_square();
+            let fee_per_deploy = cfg.fee_per_deploy();
+            let mask = cfg.mask();
+            let strategy = cfg.strategy()?;
+            let reload = cfg.reload()?;
+            let deposit_sol = cfg.deposit_sol();
+            let withdraw_sol = cfg.withdraw_sol();
+            if amount_per_square < MIN_DEPLOY_SOL || (deposit_sol > 0 && withdraw_sol > 0) {
+                return Err(OreError::InvalidConfig.into());
+            }
+            let (norm_mask, max_sq) = match strategy {
+                AutomationStrategy::Preferred => {
+                    if mask == 0 || (mask & !ALL_SQUARES_MASK) != 0 {
+                        return Err(OreError::InvalidSquareMask.into());
+                    }
+                    (mask, mask.count_ones())
+                }
+                AutomationStrategy::AllSquares => (ALL_SQUARES_MASK, u32::from(NUM_SQUARES)),
+                AutomationStrategy::Random => {
+                    if !(1..=u32::from(NUM_SQUARES)).contains(&mask) {
+                        return Err(OreError::InvalidSquareMask.into());
+                    }
+                    (mask, mask)
+                }
+            };
+            // Reject configs whose per-round deploy math would overflow on execution.
+            let _ = logic::plan_deploy_square(amount_per_square, 1, 1).map_err(map_logic_err)?;
+            amount_per_square
+                .checked_mul(u64::from(max_sq))
+                .and_then(|v| v.checked_add(fee_per_deploy))
+                .ok_or(OreError::InvalidConfig)?;
+            Some((
+                executor,
+                amount_per_square,
+                fee_per_deploy,
+                norm_mask,
+                strategy,
+                reload,
+                deposit_sol,
+                withdraw_sol,
+            ))
         }
-        let (norm_mask, max_sq) = match strategy {
-            AutomationStrategy::Preferred => {
-                if mask == 0 || (mask & !ALL_SQUARES_MASK) != 0 {
-                    return Err(OreError::InvalidSquareMask.into());
-                }
-                (mask, mask.count_ones())
-            }
-            AutomationStrategy::AllSquares => (ALL_SQUARES_MASK, u32::from(NUM_SQUARES)),
-            AutomationStrategy::Random => {
-                if !(1..=u32::from(NUM_SQUARES)).contains(&mask) {
-                    return Err(OreError::InvalidSquareMask.into());
-                }
-                (mask, mask)
-            }
-        };
-        // Reject configs whose per-round deploy math would overflow on execution.
-        let _ = logic::plan_deploy_square(amount_per_square, 1, 1).map_err(map_logic_err)?;
-        amount_per_square
-            .checked_mul(u64::from(max_sq))
-            .and_then(|v| v.checked_add(fee_per_deploy))
-            .ok_or(OreError::InvalidConfig)?;
-        Some((
-            executor,
-            amount_per_square,
-            fee_per_deploy,
-            norm_mask,
-            strategy,
-            reload,
-            deposit_sol,
-            withdraw_sol,
-        ))
-    } else {
-        cur.finish()?;
-        None
+        None => None,
     };
 
     let authority_addr = *require_signer(authority)?;

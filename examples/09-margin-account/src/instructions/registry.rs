@@ -4,14 +4,12 @@ use crate::*;
 pub(crate) fn ix_init_registry(
     program_id: &Address,
     accounts: &mut [AccountView],
-    cur: IxCursor<'_>,
 ) -> ProgramResult {
     let [registry, quote_vault_ata, quote_mint, admin, payer, system_program, token_program, ata_program] =
         accounts
     else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
-    cur.finish()?;
 
     let admin_addr = *require_signer(admin)?;
     let quote_mint_addr = *quote_mint.address();
@@ -66,22 +64,21 @@ pub(crate) fn ix_init_registry(
 pub(crate) fn ix_upsert_market(
     program_id: &Address,
     accounts: &mut [AccountView],
-    mut cur: IxCursor<'_>,
+    upsert: UpsertMarketParamsRef<'_>,
 ) -> ProgramResult {
-    let market_id = MarketId(cur.take::<u16>()?);
-    let mint_addr = cur.take::<Address>()?;
-    let price_e6 = cur.take::<u64>()?;
-    let cum_funding_e6 = cur.take::<i64>()?;
+    let market_id = upsert.market_id();
+    let mint_addr = upsert.mint();
+    let price_e6 = upsert.price_e6();
+    let cum_funding_e6 = upsert.cum_funding_e6();
     let params = MarketParams {
         price_e6,
-        init_asset_weight_bps: cur.take::<u16>()?,
-        maint_asset_weight_bps: cur.take::<u16>()?,
-        init_liab_weight_bps: cur.take::<u16>()?,
-        maint_liab_weight_bps: cur.take::<u16>()?,
-        liq_bonus_bps: cur.take::<u16>()?,
+        init_asset_weight_bps: upsert.init_asset_weight_bps(),
+        maint_asset_weight_bps: upsert.maint_asset_weight_bps(),
+        init_liab_weight_bps: upsert.init_liab_weight_bps(),
+        maint_liab_weight_bps: upsert.maint_liab_weight_bps(),
+        liq_bonus_bps: upsert.liq_bonus_bps(),
     };
-    let flags = cur.take::<u8>()?;
-    cur.finish()?;
+    let flags = upsert.flags();
 
     if (flags & !VALID_MARKET_FLAGS) != 0 || (flags & (FLAG_SPOT | FLAG_PERP)) == 0 {
         return Err(MarginError::InvalidMarketParams.into());

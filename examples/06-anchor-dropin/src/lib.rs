@@ -1,4 +1,4 @@
-//! Anchor drop-in pattern for Blubber 0.8.0.
+//! Anchor drop-in pattern for Blubber 0.8.1.
 //!
 //! Blubber operates directly on `&[u8]` and `&mut [u8]`, so any Anchor handler can
 //! borrow `account_info.try_borrow_mut_data()?` and call these functions with zero

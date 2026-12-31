@@ -9,6 +9,10 @@ import {
   type Instruction,
   type TransactionSigner,
 } from '@solana/kit';
+import { kitInstruction } from 'blubber-client/kit';
+import { VaultIxSchema } from './schema.ts';
+
+export { VaultIxSchema };
 
 export type SignedInstruction = Instruction<Address, readonly (AccountMeta | AccountSignerMeta)[]>;
 
@@ -18,29 +22,6 @@ export const ATA_PROGRAM_ADDRESS = address('ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTN
 
 const enc = new TextEncoder();
 const addrEnc = getAddressEncoder();
-const U64_MAX = 0xffff_ffff_ffff_ffffn;
-const I64_MIN = -(1n << 63n);
-const I64_MAX = (1n << 63n) - 1n;
-
-function assertU64(v: bigint, name: string): bigint {
-  if (typeof v !== 'bigint') {
-    throw new TypeError(`${name} must be a bigint`);
-  }
-  if (v < 0n || v > U64_MAX) {
-    throw new RangeError(`${name} out of u64 range: ${v}`);
-  }
-  return v;
-}
-
-function assertI64(v: bigint, name: string): bigint {
-  if (typeof v !== 'bigint') {
-    throw new TypeError(`${name} must be a bigint`);
-  }
-  if (v < I64_MIN || v > I64_MAX) {
-    throw new RangeError(`${name} out of i64 range: ${v}`);
-  }
-  return v;
-}
 
 export async function findVaultPda(
   authority: Address,
@@ -82,9 +63,8 @@ export function initVaultInstruction(params: {
   authority: TransactionSigner;
   payer: TransactionSigner;
 }): SignedInstruction {
-  return {
-    programAddress: params.programAddress,
-    accounts: [
+  return kitInstruction(VaultIxSchema, params.programAddress).build(
+    [
       { address: params.vault, role: AccountRole.WRITABLE },
       { address: params.rentPayer, role: AccountRole.READONLY },
       { address: params.vaultAta, role: AccountRole.WRITABLE },
@@ -95,8 +75,8 @@ export function initVaultInstruction(params: {
       { address: TOKEN_PROGRAM_ADDRESS, role: AccountRole.READONLY },
       { address: ATA_PROGRAM_ADDRESS, role: AccountRole.READONLY },
     ],
-    data: new Uint8Array([0]),
-  };
+    { __kind: 'InitVault' },
+  );
 }
 
 export function upsertQuotaInstruction(params: {
@@ -108,27 +88,20 @@ export function upsertQuotaInstruction(params: {
   maxAmount: bigint;
   expiresAt: bigint | null;
 }): SignedInstruction {
-  const data = new Uint8Array(1 + 32 + 8 + 1 + (params.expiresAt !== null ? 8 : 0));
-  const dv = new DataView(data.buffer);
-  data[0] = 1;
-  data.set(addrEnc.encode(params.beneficiary), 1);
-  dv.setBigUint64(33, assertU64(params.maxAmount, 'maxAmount'), true);
-  if (params.expiresAt !== null) {
-    data[41] = 1;
-    dv.setBigInt64(42, assertI64(params.expiresAt, 'expiresAt'), true);
-  } else {
-    data[41] = 0;
-  }
-  return {
-    programAddress: params.programAddress,
-    accounts: [
+  return kitInstruction(VaultIxSchema, params.programAddress).build(
+    [
       { address: params.vault, role: AccountRole.WRITABLE },
       { address: params.authority.address, role: AccountRole.READONLY_SIGNER, signer: params.authority },
       { address: params.rentPayer, role: AccountRole.WRITABLE },
       { address: SYSTEM_PROGRAM_ADDRESS, role: AccountRole.READONLY },
     ],
-    data,
-  };
+    {
+      __kind: 'UpsertQuota',
+      beneficiary: params.beneficiary,
+      max_amount: params.maxAmount,
+      expires_at: params.expiresAt,
+    },
+  );
 }
 
 export function claimInstruction(params: {
@@ -139,20 +112,16 @@ export function claimInstruction(params: {
   beneficiaryAta: Address;
   amount: bigint;
 }): SignedInstruction {
-  const data = new Uint8Array(9);
-  data[0] = 2;
-  new DataView(data.buffer).setBigUint64(1, assertU64(params.amount, 'amount'), true);
-  return {
-    programAddress: params.programAddress,
-    accounts: [
+  return kitInstruction(VaultIxSchema, params.programAddress).build(
+    [
       { address: params.vault, role: AccountRole.WRITABLE },
       { address: params.beneficiary.address, role: AccountRole.READONLY_SIGNER, signer: params.beneficiary },
       { address: params.vaultAta, role: AccountRole.WRITABLE },
       { address: params.beneficiaryAta, role: AccountRole.WRITABLE },
       { address: TOKEN_PROGRAM_ADDRESS, role: AccountRole.READONLY },
     ],
-    data,
-  };
+    { __kind: 'Claim', amount: params.amount },
+  );
 }
 
 export function revokeQuotaInstruction(params: {
@@ -162,18 +131,14 @@ export function revokeQuotaInstruction(params: {
   rentPayer: Address;
   beneficiary: Address;
 }): SignedInstruction {
-  const data = new Uint8Array(1 + 32);
-  data[0] = 3;
-  data.set(addrEnc.encode(params.beneficiary), 1);
-  return {
-    programAddress: params.programAddress,
-    accounts: [
+  return kitInstruction(VaultIxSchema, params.programAddress).build(
+    [
       { address: params.vault, role: AccountRole.WRITABLE },
       { address: params.authority.address, role: AccountRole.READONLY_SIGNER, signer: params.authority },
       { address: params.rentPayer, role: AccountRole.WRITABLE },
     ],
-    data,
-  };
+    { __kind: 'RevokeQuota', beneficiary: params.beneficiary },
+  );
 }
 
 export function purgeExpiredInstruction(params: {
@@ -182,15 +147,14 @@ export function purgeExpiredInstruction(params: {
   authority: TransactionSigner;
   rentPayer: Address;
 }): SignedInstruction {
-  return {
-    programAddress: params.programAddress,
-    accounts: [
+  return kitInstruction(VaultIxSchema, params.programAddress).build(
+    [
       { address: params.vault, role: AccountRole.WRITABLE },
       { address: params.authority.address, role: AccountRole.READONLY_SIGNER, signer: params.authority },
       { address: params.rentPayer, role: AccountRole.WRITABLE },
     ],
-    data: new Uint8Array([4]),
-  };
+    { __kind: 'PurgeExpired' },
+  );
 }
 
 export function setPausedInstruction(params: {
@@ -199,14 +163,13 @@ export function setPausedInstruction(params: {
   authority: TransactionSigner;
   paused: boolean;
 }): SignedInstruction {
-  return {
-    programAddress: params.programAddress,
-    accounts: [
+  return kitInstruction(VaultIxSchema, params.programAddress).build(
+    [
       { address: params.vault, role: AccountRole.WRITABLE },
       { address: params.authority.address, role: AccountRole.READONLY_SIGNER, signer: params.authority },
     ],
-    data: new Uint8Array([5, params.paused ? 1 : 0]),
-  };
+    { __kind: 'SetPaused', paused: params.paused },
+  );
 }
 
 export function closeVaultInstruction(params: {
@@ -218,9 +181,8 @@ export function closeVaultInstruction(params: {
   destination: Address;
   destinationAta: Address;
 }): SignedInstruction {
-  return {
-    programAddress: params.programAddress,
-    accounts: [
+  return kitInstruction(VaultIxSchema, params.programAddress).build(
+    [
       { address: params.vault, role: AccountRole.WRITABLE },
       { address: params.vaultAta, role: AccountRole.WRITABLE },
       { address: params.rentPayer, role: AccountRole.WRITABLE },
@@ -230,6 +192,6 @@ export function closeVaultInstruction(params: {
       { address: TOKEN_PROGRAM_ADDRESS, role: AccountRole.READONLY },
       { address: SYSTEM_PROGRAM_ADDRESS, role: AccountRole.READONLY },
     ],
-    data: new Uint8Array([6]),
-  };
+    { __kind: 'CloseVault' },
+  );
 }

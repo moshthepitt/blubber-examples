@@ -10,7 +10,6 @@ import {
 } from '../../../scripts/ts-test-support.mjs';
 import {
   AccountsRegistry,
-  ALL_SQUARES_MASK,
   AutomationStrategyCode,
   buryInstruction,
   checkpointInstruction,

@@ -15,6 +15,7 @@ import {
   type Instruction,
 } from '@solana/kit';
 import { litesvmConnection } from '@solana/kit-plugin-litesvm';
+import { BlubberError } from 'blubber-client';
 import {
   addTaskInstruction,
   closeBoardInstruction,
@@ -45,7 +46,7 @@ describe('01-todo-notes off-chain codec & contract', () => {
         {
           id: 0,
           due_at: 1_800_000_000n,
-          status: { __kind: 'Blocked', value: { reason_code: 42, blocked_by: owner } },
+          status: { __kind: 'Blocked', reason_code: 42, blocked_by: owner },
           body: 'Fix stack frames',
           tag: 'sbf',
         },
@@ -63,10 +64,8 @@ describe('01-todo-notes off-chain codec & contract', () => {
     assert.equal(decoded.tasks.length, 2);
     assert.deepEqual(decoded.tasks[0]?.status, {
       __kind: 'Blocked',
-      value: {
-        reason_code: 42,
-        blocked_by: owner,
-      },
+      reason_code: 42,
+      blocked_by: owner,
     });
     assert.equal(decoded.tasks[1]?.tag, null);
   });
@@ -153,7 +152,7 @@ describe('01-todo-notes live LiteSVM E2E', () => {
           index: Number.NaN,
           status: { kind: 'open' },
         }),
-      RangeError,
+      (err: unknown) => err instanceof BlubberError && err.kind === 'InvalidSchema',
     );
 
     const raw = client.svm.getAccount(boardPda);
@@ -195,10 +194,8 @@ describe('01-todo-notes live LiteSVM E2E', () => {
     const afterBlocked = await boardKit.fetch(client, boardPda);
     assert.deepEqual(afterBlocked.data.tasks[1]?.status, {
       __kind: 'Blocked',
-      value: {
-        reason_code: 404,
-        blocked_by: owner.address,
-      },
+      reason_code: 404,
+      blocked_by: owner.address,
     });
     assert.equal(afterBlocked.data.tasks[1]?.body, 'Publish crates and examples');
     assert.equal(afterBlocked.data.tasks[1]?.tag, 'urgent');
@@ -232,7 +229,7 @@ describe('01-todo-notes live LiteSVM E2E', () => {
     const afterDone = await boardKit.fetch(client, boardPda);
     assert.deepEqual(afterDone.data.tasks[0]?.status, {
       __kind: 'Done',
-      value: { completed_at: 1_800_000_500n },
+      completed_at: 1_800_000_500n,
     });
     const boardBeforePrune = client.svm.getAccount(boardPda);
     assert.equal(boardBeforePrune.exists, true);

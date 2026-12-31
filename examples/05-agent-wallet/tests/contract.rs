@@ -5,11 +5,11 @@
 
 use std::collections::BTreeMap;
 
-use blubber::{Address, FixedOption};
+use blubber::{Address, FixedOption, Schema};
 use blubber_example_agent_wallet::logic::{self, PolicyError};
 use blubber_example_agent_wallet::{
     AgentSessionInit, AgentWallet, AgentWalletInit, ProposalInit, ProposalStatus, SessionStatus,
-    SpendWindow,
+    SpendWindow, WalletIx,
 };
 use borsh::{BorshDeserialize, BorshSerialize};
 use proptest::prelude::*;
@@ -17,16 +17,11 @@ use proptest::prelude::*;
 #[test]
 fn generated_ts_matches_rustc_contract() {
     let ts = include_str!("../ts/schema.ts");
-    let json = blubber::export_schema_json(&[AgentWallet::EXPORT]).expect("export schema IR");
-    let doc = blubber_codegen::load_schema_json(&json).expect("load schema IR");
-    let expected = blubber_codegen::emit_typescript(
-        &doc,
-        &blubber_codegen::TsEmitOptions {
-            emit_kit_helpers: true,
-            program_id: None,
-        },
+    test_support::assert_ts_contract_matches_with_types(
+        ts,
+        &[AgentWallet::EXPORT],
+        &[WalletIx::WIRE_DESCRIPTOR],
     );
-    assert_eq!(ts, expected, "AgentWallet TS contract drifted from rustc");
 }
 
 #[test]
@@ -453,7 +448,7 @@ fn borsh_32kib_heap_oom_comparison_vs_blubber() {
 
     // Borsh's deserialized in-memory BTreeMap/Vec/String tree ALREADY exceeds Solana's 32 KiB
     // default SBF bump heap (before even allocating a re-serialization buffer!), while the
-    // serialized account is 21,255 B in Borsh / 21,975 B in Blubber — and Blubber edits it
+    // serialized account is 21,255 B in Borsh / 21,975 B in Blubber, and Blubber edits it
     // in place with 0 B heap!
     println!(
         "Borsh vs Blubber (20 sessions x 4 mints + 24 escalations x 256B calldata):\n  \

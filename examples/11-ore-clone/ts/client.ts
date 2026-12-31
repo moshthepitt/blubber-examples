@@ -9,20 +9,26 @@ import {
   type Instruction,
   type TransactionSigner,
 } from '@solana/kit';
+import { kitInstruction } from 'blubber-client/kit';
 import {
   AccountsRegistry,
   MinerAccount,
+  OreIxSchema,
   Protocol,
   RoundArchive,
   createAccountsRegistryKit,
   createMinerAccountKit,
   createProtocolKit,
   createRoundArchiveKit,
+  type AutomationStrategyInput,
+  type ClaimOreModeInput,
+  type StakeActionInput,
 } from './schema.ts';
 
 export {
   AccountsRegistry,
   MinerAccount,
+  OreIxSchema,
   Protocol,
   RoundArchive,
   createAccountsRegistryKit,
@@ -61,99 +67,42 @@ export const OreErrorCode = {
   InsufficientBalance: 0xc00c,
   MinerNotEmpty: 0xc00d,
   ExceedsVaultedSol: 0xc00e,
-  InvalidStakeAction: 0xc00f,
   NoSettledBets: 0xc010,
   InvalidMint: 0xc011,
 } as const;
 
 export const ClaimOreMode = {
-  All: 0,
-  RefinedOnly: 1,
-  UnrefinedOnly: 2,
-} as const;
+  All: { __kind: 'All' },
+  RefinedOnly: { __kind: 'RefinedOnly' },
+  UnrefinedOnly: { __kind: 'UnrefinedOnly' },
+} as const satisfies Record<string, ClaimOreModeInput>;
+export type ClaimOreMode = (typeof ClaimOreMode)[keyof typeof ClaimOreMode];
 
 export const StakeAction = {
-  Deposit: 0,
-  Withdraw: 1,
-  ClaimYield: 2,
-} as const;
+  Deposit: { __kind: 'Deposit' },
+  Withdraw: { __kind: 'Withdraw' },
+  ClaimYield: { __kind: 'ClaimYield' },
+} as const satisfies Record<string, StakeActionInput>;
+export type StakeAction = (typeof StakeAction)[keyof typeof StakeAction];
 
 export const AutomationStrategyCode = {
-  Preferred: 0,
-  AllSquares: 1,
-  Random: 2,
-} as const;
+  Preferred: { __kind: 'Preferred' },
+  AllSquares: { __kind: 'AllSquares' },
+  Random: { __kind: 'Random' },
+} as const satisfies Record<string, AutomationStrategyInput>;
+export type AutomationStrategyCode =
+  (typeof AutomationStrategyCode)[keyof typeof AutomationStrategyCode];
 
 const enc = new TextEncoder();
 const addrEnc = getAddressEncoder();
-const U32_MAX = 0xffff_ffff;
 const U64_MAX = 0xffff_ffff_ffff_ffffn;
 const MAX_ROUND_ID = 0x00ff_ffff_ffff_ffffn;
-
-function assertU8(v: number, name: string): number {
-  if (!Number.isInteger(v) || v < 0 || v > 0xff) {
-    throw new RangeError(`${name} out of u8 range: ${v}`);
-  }
-  return v;
-}
-
-function assertU32(v: number, name: string): number {
-  if (!Number.isInteger(v) || v < 0 || v > U32_MAX) {
-    throw new RangeError(`${name} out of u32 range: ${v}`);
-  }
-  return v;
-}
 
 function assertU64(v: bigint, name: string): bigint {
   if (typeof v !== 'bigint' || v < 0n || v > U64_MAX) {
     throw new RangeError(`${name} out of u64 range: ${v}`);
   }
   return v;
-}
-
-function assertBytes32(v: Uint8Array, name: string): Uint8Array {
-  if (v.length !== 32) {
-    throw new RangeError(`${name} must be 32 bytes, got ${v.length}`);
-  }
-  return v;
-}
-
-function allocIx(size: number, opcode: number) {
-  const data = new Uint8Array(size);
-  const dv = new DataView(data.buffer);
-  let off = 0;
-  data[off++] = opcode;
-  return {
-    data,
-    u8(v: number, name: string) {
-      data[off++] = assertU8(v, name);
-    },
-    bool(v: boolean) {
-      data[off++] = v ? 1 : 0;
-    },
-    u32(v: number, name: string) {
-      dv.setUint32(off, assertU32(v, name), true);
-      off += 4;
-    },
-    u64(v: bigint, name: string) {
-      dv.setBigUint64(off, assertU64(v, name), true);
-      off += 8;
-    },
-    addr(v: Address) {
-      data.set(addrEnc.encode(v), off);
-      off += 32;
-    },
-    bytes32(v: Uint8Array, name: string) {
-      data.set(assertBytes32(v, name), off);
-      off += 32;
-    },
-    finish(): Uint8Array {
-      if (off !== size) {
-        throw new Error(`instruction payload size mismatch: wrote ${off} bytes, expected ${size}`);
-      }
-      return data;
-    },
-  };
 }
 
 /** Pack `(roundId, square)` into a sortable `BetKey` (`0 <= roundId < 2^56`, `0 <= square < 25`). */
@@ -226,18 +175,8 @@ export function initializeInstruction(params: {
   entropyCommit: Uint8Array;
 }): SignedInstruction {
   const payer = params.payer ?? params.admin;
-  const w = allocIx(1 + 32 + 32 + 8 + 8 + 4 + 4 + 32, 0);
-  w.addr(params.feeRecipient);
-  w.addr(params.entropyAuthority);
-  w.u64(params.roundDurationSlots, 'roundDurationSlots');
-  w.u64(params.entropyGraceSlots, 'entropyGraceSlots');
-  w.u32(params.archiveRetention, 'archiveRetention');
-  w.u32(params.soloMask, 'soloMask');
-  w.bytes32(params.entropyCommit, 'entropyCommit');
-
-  return {
-    programAddress: params.programAddress,
-    accounts: [
+  return kitInstruction(OreIxSchema, params.programAddress).build(
+    [
       { address: params.protocol, role: AccountRole.WRITABLE },
       { address: params.archive, role: AccountRole.WRITABLE },
       { address: params.solVault, role: AccountRole.WRITABLE },
@@ -249,8 +188,19 @@ export function initializeInstruction(params: {
       { address: TOKEN_PROGRAM_ADDRESS, role: AccountRole.READONLY },
       { address: ATA_PROGRAM_ADDRESS, role: AccountRole.READONLY },
     ],
-    data: w.finish(),
-  };
+    {
+      __kind: 'Initialize',
+      value: {
+        fee_recipient: params.feeRecipient,
+        entropy_authority: params.entropyAuthority,
+        round_duration_slots: params.roundDurationSlots,
+        entropy_grace_slots: params.entropyGraceSlots,
+        archive_retention: params.archiveRetention,
+        solo_mask: params.soloMask,
+        entropy_commit: params.entropyCommit,
+      },
+    },
+  );
 }
 
 /** Ix 1: CreateMiner (142 B idle unified user PDA). */
@@ -261,9 +211,8 @@ export function createMinerInstruction(params: {
   payer?: TransactionSigner;
 }): SignedInstruction {
   const payer = params.payer ?? params.authority;
-  return {
-    programAddress: params.programAddress,
-    accounts: [
+  return kitInstruction(OreIxSchema, params.programAddress).build(
+    [
       { address: params.miner, role: AccountRole.WRITABLE },
       {
         address: params.authority.address,
@@ -273,8 +222,8 @@ export function createMinerInstruction(params: {
       { address: payer.address, role: AccountRole.WRITABLE_SIGNER, signer: payer },
       { address: SYSTEM_PROGRAM_ADDRESS, role: AccountRole.READONLY },
     ],
-    data: new Uint8Array([1]),
-  };
+    { __kind: 'CreateMiner' },
+  );
 }
 
 /** Ix 2: Deploy (Manual mode). */
@@ -289,14 +238,8 @@ export function deployManualInstruction(params: {
   squareMask: number;
 }): SignedInstruction {
   const payer = params.payer ?? params.authority;
-  const w = allocIx(1 + 1 + 8 + 4, 2);
-  w.u8(0, 'mode');
-  w.u64(params.amountPerSquare, 'amountPerSquare');
-  w.u32(params.squareMask, 'squareMask');
-
-  return {
-    programAddress: params.programAddress,
-    accounts: [
+  return kitInstruction(OreIxSchema, params.programAddress).build(
+    [
       { address: params.protocol, role: AccountRole.WRITABLE },
       { address: params.solVault, role: AccountRole.WRITABLE },
       { address: params.miner, role: AccountRole.WRITABLE },
@@ -308,8 +251,15 @@ export function deployManualInstruction(params: {
       { address: payer.address, role: AccountRole.WRITABLE_SIGNER, signer: payer },
       { address: SYSTEM_PROGRAM_ADDRESS, role: AccountRole.READONLY },
     ],
-    data: w.finish(),
-  };
+    {
+      __kind: 'Deploy',
+      value: {
+        __kind: 'Manual',
+        amount_per_square: params.amountPerSquare,
+        square_mask: params.squareMask,
+      },
+    },
+  );
 }
 
 /** Ix 2: Deploy (Automated mode; rent growth funded from SolVault via Payer::Pda). */
@@ -322,9 +272,8 @@ export function deployAutomatedInstruction(params: {
   payer?: TransactionSigner;
 }): SignedInstruction {
   const payer = params.payer ?? params.executor;
-  return {
-    programAddress: params.programAddress,
-    accounts: [
+  return kitInstruction(OreIxSchema, params.programAddress).build(
+    [
       { address: params.protocol, role: AccountRole.WRITABLE },
       { address: params.solVault, role: AccountRole.WRITABLE },
       { address: params.miner, role: AccountRole.WRITABLE },
@@ -336,8 +285,11 @@ export function deployAutomatedInstruction(params: {
       { address: payer.address, role: AccountRole.READONLY_SIGNER, signer: payer },
       { address: SYSTEM_PROGRAM_ADDRESS, role: AccountRole.READONLY },
     ],
-    data: new Uint8Array([2, 1]),
-  };
+    {
+      __kind: 'Deploy',
+      value: { __kind: 'Automated' },
+    },
+  );
 }
 
 /** Ix 3: ConfigureAutomation (enable/update or disable & trim rent). */
@@ -355,33 +307,15 @@ export function configureAutomationInstruction(params: {
         amountPerSquare: bigint;
         feePerDeploy: bigint;
         mask: number;
-        strategy: number;
+        strategy: AutomationStrategyInput;
         reload: boolean;
         depositSol: bigint;
         withdrawSol: bigint;
       };
 }): SignedInstruction {
   const payer = params.payer ?? params.authority;
-  let data: Uint8Array;
-  if (params.config === null) {
-    data = new Uint8Array([3, 0]);
-  } else {
-    const w = allocIx(1 + 1 + 32 + 8 + 8 + 4 + 1 + 1 + 8 + 8, 3);
-    w.bool(true);
-    w.addr(params.config.executor);
-    w.u64(params.config.amountPerSquare, 'amountPerSquare');
-    w.u64(params.config.feePerDeploy, 'feePerDeploy');
-    w.u32(params.config.mask, 'mask');
-    w.u8(params.config.strategy, 'strategy');
-    w.bool(params.config.reload);
-    w.u64(params.config.depositSol, 'depositSol');
-    w.u64(params.config.withdrawSol, 'withdrawSol');
-    data = w.finish();
-  }
-
-  return {
-    programAddress: params.programAddress,
-    accounts: [
+  return kitInstruction(OreIxSchema, params.programAddress).build(
+    [
       { address: params.protocol, role: AccountRole.WRITABLE },
       { address: params.solVault, role: AccountRole.WRITABLE },
       { address: params.miner, role: AccountRole.WRITABLE },
@@ -397,8 +331,23 @@ export function configureAutomationInstruction(params: {
       },
       { address: SYSTEM_PROGRAM_ADDRESS, role: AccountRole.READONLY },
     ],
-    data,
-  };
+    {
+      __kind: 'ConfigureAutomation',
+      config:
+        params.config === null
+          ? null
+          : {
+              executor: params.config.executor,
+              amount_per_square: params.config.amountPerSquare,
+              fee_per_deploy: params.config.feePerDeploy,
+              mask: params.config.mask,
+              strategy: params.config.strategy,
+              reload: params.config.reload,
+              deposit_sol: params.config.depositSol,
+              withdraw_sol: params.config.withdrawSol,
+            },
+    },
+  );
 }
 
 /** Ix 4: Reset active round (commit-reveal or permissionless void/refund grace-timeout fallback). */
@@ -424,14 +373,8 @@ export function resetInstruction(
   ),
 ): SignedInstruction {
   const payer = params.payer ?? params.caller;
-  const w = allocIx(1 + 1 + 32 + 32, 4);
-  w.bool(params.useFallback);
-  w.bytes32(params.useFallback ? new Uint8Array(32) : params.revealSeed, 'revealSeed');
-  w.bytes32(params.nextCommit ?? new Uint8Array(32), 'nextCommit');
-
-  return {
-    programAddress: params.programAddress,
-    accounts: [
+  return kitInstruction(OreIxSchema, params.programAddress).build(
+    [
       { address: params.protocol, role: AccountRole.WRITABLE },
       { address: params.archive, role: AccountRole.WRITABLE },
       { address: params.oreVault, role: AccountRole.WRITABLE },
@@ -441,8 +384,15 @@ export function resetInstruction(
       { address: SYSTEM_PROGRAM_ADDRESS, role: AccountRole.READONLY },
       { address: TOKEN_PROGRAM_ADDRESS, role: AccountRole.READONLY },
     ],
-    data: w.finish(),
-  };
+    {
+      __kind: 'Reset',
+      value: {
+        use_fallback: params.useFallback,
+        reveal_seed: params.useFallback ? new Uint8Array(32) : params.revealSeed,
+        next_commit: params.nextCommit ?? new Uint8Array(32),
+      },
+    },
+  );
 }
 
 /** Ix 5: Checkpoint up to `maxBets` (`1..=32`) settled bets (permissionless). */
@@ -454,16 +404,15 @@ export function checkpointInstruction(params: {
   authority: Address;
   maxBets?: number;
 }): SignedInstruction {
-  return {
-    programAddress: params.programAddress,
-    accounts: [
+  return kitInstruction(OreIxSchema, params.programAddress).build(
+    [
       { address: params.protocol, role: AccountRole.WRITABLE },
       { address: params.archive, role: AccountRole.READONLY },
       { address: params.miner, role: AccountRole.WRITABLE },
       { address: params.authority, role: AccountRole.WRITABLE },
     ],
-    data: new Uint8Array([5, assertU8(params.maxBets ?? 32, 'maxBets')]),
-  };
+    { __kind: 'Checkpoint', max_bets: params.maxBets ?? 32 },
+  );
 }
 
 /** Ix 6: ClaimSol from SolVault (`amount = 0n` claims full `rewards_sol`). */
@@ -475,12 +424,8 @@ export function claimSolInstruction(params: {
   authority: TransactionSigner;
   amount?: bigint;
 }): SignedInstruction {
-  const w = allocIx(9, 6);
-  w.u64(params.amount ?? 0n, 'amount');
-
-  return {
-    programAddress: params.programAddress,
-    accounts: [
+  return kitInstruction(OreIxSchema, params.programAddress).build(
+    [
       { address: params.protocol, role: AccountRole.WRITABLE },
       { address: params.solVault, role: AccountRole.WRITABLE },
       { address: params.miner, role: AccountRole.WRITABLE },
@@ -491,11 +436,11 @@ export function claimSolInstruction(params: {
       },
       { address: SYSTEM_PROGRAM_ADDRESS, role: AccountRole.READONLY },
     ],
-    data: w.finish(),
-  };
+    { __kind: 'ClaimSol', amount: params.amount ?? 0n },
+  );
 }
 
-/** Ix 7: ClaimOre (`mode`: 0 = All, 1 = RefinedOnly [0% tax], 2 = UnrefinedOnly [10% tax]). */
+/** Ix 7: ClaimOre (`All`, `RefinedOnly` [0% tax], or `UnrefinedOnly` [10% tax]). */
 export function claimOreInstruction(params: {
   programAddress: Address;
   protocol: Address;
@@ -503,11 +448,10 @@ export function claimOreInstruction(params: {
   miner: Address;
   authority: TransactionSigner;
   minerOreAta: Address;
-  mode?: number;
+  mode?: ClaimOreModeInput;
 }): SignedInstruction {
-  return {
-    programAddress: params.programAddress,
-    accounts: [
+  return kitInstruction(OreIxSchema, params.programAddress).build(
+    [
       { address: params.protocol, role: AccountRole.WRITABLE },
       { address: params.oreVault, role: AccountRole.WRITABLE },
       { address: params.miner, role: AccountRole.WRITABLE },
@@ -519,11 +463,11 @@ export function claimOreInstruction(params: {
       { address: params.minerOreAta, role: AccountRole.WRITABLE },
       { address: TOKEN_PROGRAM_ADDRESS, role: AccountRole.READONLY },
     ],
-    data: new Uint8Array([7, assertU8(params.mode ?? ClaimOreMode.All, 'mode')]),
-  };
+    { __kind: 'ClaimOre', mode: params.mode ?? ClaimOreMode.All },
+  );
 }
 
-/** Ix 8: ManageStake (`action`: 0 = Deposit, 1 = Withdraw, 2 = ClaimYield). */
+/** Ix 8: ManageStake (`Deposit`, `Withdraw`, or `ClaimYield`). */
 export function manageStakeInstruction(params: {
   programAddress: Address;
   protocol: Address;
@@ -531,16 +475,11 @@ export function manageStakeInstruction(params: {
   miner: Address;
   authority: TransactionSigner;
   minerOreAta: Address;
-  action: number;
+  action: StakeActionInput;
   amount: bigint;
 }): SignedInstruction {
-  const w = allocIx(10, 8);
-  w.u8(params.action, 'action');
-  w.u64(params.amount, 'amount');
-
-  return {
-    programAddress: params.programAddress,
-    accounts: [
+  return kitInstruction(OreIxSchema, params.programAddress).build(
+    [
       { address: params.protocol, role: AccountRole.WRITABLE },
       { address: params.oreVault, role: AccountRole.WRITABLE },
       { address: params.miner, role: AccountRole.WRITABLE },
@@ -552,8 +491,8 @@ export function manageStakeInstruction(params: {
       { address: params.minerOreAta, role: AccountRole.WRITABLE },
       { address: TOKEN_PROGRAM_ADDRESS, role: AccountRole.READONLY },
     ],
-    data: w.finish(),
-  };
+    { __kind: 'ManageStake', action: params.action, amount: params.amount },
+  );
 }
 
 /** Ix 9: Bury (Admin Buyback & Bury 90/10 + optional admin_fees_sol sweep). */
@@ -570,14 +509,8 @@ export function buryInstruction(params: {
   oreBought: bigint;
   sweepAdminFees: boolean;
 }): SignedInstruction {
-  const w = allocIx(1 + 8 + 8 + 1, 9);
-  w.u64(params.solSpent, 'solSpent');
-  w.u64(params.oreBought, 'oreBought');
-  w.bool(params.sweepAdminFees);
-
-  return {
-    programAddress: params.programAddress,
-    accounts: [
+  return kitInstruction(OreIxSchema, params.programAddress).build(
+    [
       { address: params.protocol, role: AccountRole.WRITABLE },
       { address: params.solVault, role: AccountRole.WRITABLE },
       { address: params.oreVault, role: AccountRole.WRITABLE },
@@ -588,8 +521,13 @@ export function buryInstruction(params: {
       { address: SYSTEM_PROGRAM_ADDRESS, role: AccountRole.READONLY },
       { address: TOKEN_PROGRAM_ADDRESS, role: AccountRole.READONLY },
     ],
-    data: w.finish(),
-  };
+    {
+      __kind: 'Bury',
+      sol_spent: params.solSpent,
+      ore_bought: params.oreBought,
+      sweep_admin_fees: params.sweepAdminFees,
+    },
+  );
 }
 
 /** Ix 10: CloseMiner (permanent [0xFF; 8] tombstone + 100% rent drain). */
@@ -599,9 +537,8 @@ export function closeMinerInstruction(params: {
   authority: TransactionSigner;
   destination: Address;
 }): SignedInstruction {
-  return {
-    programAddress: params.programAddress,
-    accounts: [
+  return kitInstruction(OreIxSchema, params.programAddress).build(
+    [
       { address: params.miner, role: AccountRole.WRITABLE },
       {
         address: params.authority.address,
@@ -610,6 +547,6 @@ export function closeMinerInstruction(params: {
       },
       { address: params.destination, role: AccountRole.WRITABLE },
     ],
-    data: new Uint8Array([10]),
-  };
+    { __kind: 'CloseMiner' },
+  );
 }

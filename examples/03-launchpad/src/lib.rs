@@ -8,9 +8,15 @@
 #![cfg_attr(target_os = "solana", no_std)]
 #![forbid(unsafe_code)]
 
+pub mod ix;
 pub mod logic;
 pub mod state;
 
+pub use ix::{
+    GraduateChoice, GraduateChoiceInit, GraduateChoiceRef, InitGlobalParams, InitGlobalParamsInit,
+    InitGlobalParamsRef, LaunchCurveParams, LaunchCurveParamsInit, LaunchCurveParamsRef,
+    LaunchpadIx, LaunchpadIxInit, LaunchpadIxRef,
+};
 pub use state::{
     Curve, CurveInit, CurveMut, CurveRef, FeeShare, GlobalConfig, GlobalConfigInit,
     GlobalConfigMut, GlobalConfigRef, GraduationTarget, GraduationTargetInit, GraduationTargetMut,
@@ -18,8 +24,8 @@ pub use state::{
 };
 
 use blubber::guard::{
-    require_authority, require_canonical_pda, require_distinct, require_pda, require_program,
-    require_signer, IxCursor,
+    decode_ix, require_authority, require_canonical_pda, require_distinct, require_pda,
+    require_program, require_signer,
 };
 use blubber::pinocchio::{self, Payer};
 use blubber::pinocchio_sdk::{
@@ -70,35 +76,39 @@ fn map_math_err(err: CurveMathError) -> ProgramError {
 }
 
 #[inline(always)]
-fn take_str_max<'a>(cur: &mut IxCursor<'a>, max_bytes: usize) -> Result<&'a str, ProgramError> {
-    let s = cur.take_str_u16()?;
+fn check_str_max(s: &str, max_bytes: usize) -> ProgramResult {
     if s.len() > max_bytes {
         return Err(ProgramError::InvalidInstructionData);
     }
-    Ok(s)
+    Ok(())
 }
 
 /// Entrypoint handling six instructions:
-/// - `0`: `InitGlobal`
-/// - `1`: `LaunchCurve`
-/// - `2`: `SetPresaleCap`
-/// - `3`: `Buy` (in-place reserve update, SOL transfer, and protocol fee)
-/// - `4`: `UpdateMetadata` (updates `uri` in place and optionally pushes a tag)
-/// - `5`: `Graduate` (sets `GraduationTarget`, clears presale allowlist, and shrinks the account)
+/// - `0`: `InitGlobal(InitGlobalParams)`
+/// - `1`: `LaunchCurve(LaunchCurveParams)`
+/// - `2`: `SetPresaleCap { buyer, max_sol }`
+/// - `3`: `Buy { sol_in, min_tokens_out }` (in-place reserve update, SOL transfer, and protocol fee)
+/// - `4`: `UpdateMetadata { uri, tag }` (updates `uri` in place and optionally pushes a tag)
+/// - `5`: `Graduate(GraduateChoice)` (sets `GraduationTarget`, clears presale allowlist, and shrinks the account)
 pub fn process_instruction(
     program_id: &Address,
     accounts: &mut [AccountView],
     data: &[u8],
 ) -> ProgramResult {
-    let mut cur = IxCursor::new(data);
-    match cur.take::<u8>()? {
-        0 => ix_init_global(program_id, accounts, cur),
-        1 => ix_launch_curve(program_id, accounts, cur),
-        2 => ix_set_presale_cap(program_id, accounts, cur),
-        3 => ix_buy(program_id, accounts, cur),
-        4 => ix_update_metadata(program_id, accounts, cur),
-        5 => ix_graduate(program_id, accounts, cur),
-        _ => Err(ProgramError::InvalidInstructionData),
+    match decode_ix::<LaunchpadIx>(data)? {
+        LaunchpadIxRef::InitGlobal(params) => ix_init_global(program_id, accounts, params),
+        LaunchpadIxRef::LaunchCurve(params) => ix_launch_curve(program_id, accounts, params),
+        LaunchpadIxRef::SetPresaleCap { buyer, max_sol } => {
+            ix_set_presale_cap(program_id, accounts, buyer, max_sol)
+        }
+        LaunchpadIxRef::Buy {
+            sol_in,
+            min_tokens_out,
+        } => ix_buy(program_id, accounts, sol_in, min_tokens_out),
+        LaunchpadIxRef::UpdateMetadata { uri, tag } => {
+            ix_update_metadata(program_id, accounts, uri, tag)
+        }
+        LaunchpadIxRef::Graduate(choice) => ix_graduate(program_id, accounts, choice),
     }
 }
 
@@ -106,18 +116,18 @@ pub fn process_instruction(
 fn ix_init_global(
     program_id: &Address,
     accounts: &mut [AccountView],
-    mut cur: IxCursor<'_>,
+    params: InitGlobalParamsRef<'_>,
 ) -> ProgramResult {
     let [global, admin, payer, system_program] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
-    let fee_vault = cur.take::<Address>()?;
-    let default_fee_bps = cur.take::<u16>()?;
-    let initial_virtual_sol = cur.take::<u64>()?;
-    let initial_virtual_tokens = cur.take::<u64>()?;
-    let graduation_sol_threshold = cur.take::<u64>()?;
-    let protocol_name = take_str_max(&mut cur, logic::MAX_NAME_BYTES)?;
-    cur.finish()?;
+    let fee_vault = params.fee_vault();
+    let default_fee_bps = params.default_fee_bps();
+    let initial_virtual_sol = params.initial_virtual_sol();
+    let initial_virtual_tokens = params.initial_virtual_tokens();
+    let graduation_sol_threshold = params.graduation_sol_threshold();
+    let protocol_name = params.protocol_name()?;
+    check_str_max(protocol_name, logic::MAX_NAME_BYTES)?;
 
     if default_fee_bps > logic::MAX_FEE_BPS {
         return Err(LaunchpadError::InvalidFeeBps.into());
@@ -159,15 +169,19 @@ fn ix_init_global(
 fn ix_launch_curve(
     program_id: &Address,
     accounts: &mut [AccountView],
-    mut cur: IxCursor<'_>,
+    params: LaunchCurveParamsRef<'_>,
 ) -> ProgramResult {
     let [global, curve, sol_vault, mint, creator, payer, system_program] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
-    let name = take_str_max(&mut cur, logic::MAX_NAME_BYTES)?;
-    let symbol = take_str_max(&mut cur, logic::MAX_SYMBOL_BYTES)?;
-    let uri = take_str_max(&mut cur, logic::MAX_URI_BYTES)?;
-    let split_count = cur.take::<u8>()?;
+    let name = params.name()?;
+    let symbol = params.symbol()?;
+    let uri = params.uri()?;
+    check_str_max(name, logic::MAX_NAME_BYTES)?;
+    check_str_max(symbol, logic::MAX_SYMBOL_BYTES)?;
+    check_str_max(uri, logic::MAX_URI_BYTES)?;
+    let fee_splits_ref = params.fee_splits()?;
+    let split_count = fee_splits_ref.len()? as usize;
     if split_count > 4 {
         return Err(ProgramError::InvalidInstructionData);
     }
@@ -176,17 +190,12 @@ fn ix_launch_curve(
         share_bps: 0,
     }; 4];
     let mut bps_buf = [0u16; 4];
-    for i in 0..usize::from(split_count) {
-        let recipient = cur.take::<Address>()?;
-        let share_bps = cur.take::<u16>()?;
-        fee_splits[i] = FeeShare {
-            recipient,
-            share_bps,
-        };
-        bps_buf[i] = share_bps;
+    for (i, item) in fee_splits_ref.iter()?.enumerate() {
+        let split = item?;
+        fee_splits[i] = split;
+        bps_buf[i] = split.share_bps;
     }
-    cur.finish()?;
-    logic::validate_fee_split_sum(&bps_buf[..usize::from(split_count)]).map_err(map_math_err)?;
+    logic::validate_fee_split_sum(&bps_buf[..split_count]).map_err(map_math_err)?;
 
     let creator_addr = *require_signer(creator)?;
     // Mint keypair must sign curve creation so nobody can squat another mint's curve PDA.
@@ -248,7 +257,7 @@ fn ix_launch_curve(
             symbol,
             uri,
             tags: &[],
-            fee_splits: &fee_splits[..usize::from(split_count)],
+            fee_splits: &fee_splits[..split_count],
             presale_allowlist: &[],
             graduation_target: GraduationTargetInit::Pending,
         },
@@ -291,14 +300,12 @@ fn verify_curve_creator(
 fn ix_set_presale_cap(
     program_id: &Address,
     accounts: &mut [AccountView],
-    mut cur: IxCursor<'_>,
+    buyer: Address,
+    max_sol: u64,
 ) -> ProgramResult {
     let [curve, creator, payer, system_program] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
-    let buyer = cur.take::<Address>()?;
-    let max_sol = cur.take::<u64>()?;
-    cur.finish()?;
 
     let creator_addr = *require_signer(creator)?;
     let _ = require_signer(payer)?;
@@ -343,14 +350,12 @@ fn ix_set_presale_cap(
 fn ix_buy(
     program_id: &Address,
     accounts: &mut [AccountView],
-    mut cur: IxCursor<'_>,
+    sol_in: u64,
+    min_tokens_out: u64,
 ) -> ProgramResult {
     let [global, curve, sol_vault, buyer, fee_vault, system_program] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
-    let sol_in = cur.take::<u64>()?;
-    let min_tokens_out = cur.take::<u64>()?;
-    cur.finish()?;
 
     let buyer_addr = *require_signer(buyer)?;
     let global_addr = *global.address();
@@ -461,18 +466,16 @@ fn ix_buy(
 fn ix_update_metadata(
     program_id: &Address,
     accounts: &mut [AccountView],
-    mut cur: IxCursor<'_>,
+    new_uri: &str,
+    new_tag: Option<&str>,
 ) -> ProgramResult {
     let [curve, creator, payer, system_program] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
-    let new_uri = take_str_max(&mut cur, logic::MAX_URI_BYTES)?;
-    let new_tag = if cur.take::<bool>()? {
-        Some(take_str_max(&mut cur, logic::MAX_TAG_BYTES)?)
-    } else {
-        None
-    };
-    cur.finish()?;
+    check_str_max(new_uri, logic::MAX_URI_BYTES)?;
+    if let Some(tag) = new_tag {
+        check_str_max(tag, logic::MAX_TAG_BYTES)?;
+    }
 
     let creator_addr = *require_signer(creator)?;
     let curve_addr = *curve.address();
@@ -509,24 +512,17 @@ fn ix_update_metadata(
 fn ix_graduate(
     program_id: &Address,
     accounts: &mut [AccountView],
-    mut cur: IxCursor<'_>,
+    choice: GraduateChoiceRef<'_>,
 ) -> ProgramResult {
     let [curve, creator, payer, system_program] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
-    let target_init = match cur.take::<u8>()? {
-        1 => {
-            let pool = cur.take::<Address>()?;
-            cur.finish()?;
-            GraduationTargetInit::Raydium { pool }
-        }
-        2 => {
-            let label = take_str_max(&mut cur, logic::MAX_LABEL_BYTES)?;
-            let pool = cur.take::<Address>()?;
-            cur.finish()?;
+    let target_init = match choice {
+        GraduateChoiceRef::Raydium { pool } => GraduationTargetInit::Raydium { pool },
+        GraduateChoiceRef::CustomDex { label, pool } => {
+            check_str_max(label, logic::MAX_LABEL_BYTES)?;
             GraduationTargetInit::CustomDex { label, pool }
         }
-        _ => return Err(ProgramError::InvalidInstructionData),
     };
 
     let creator_addr = *require_signer(creator)?;

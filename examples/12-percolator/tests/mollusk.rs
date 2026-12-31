@@ -6,9 +6,10 @@
 #![allow(clippy::too_many_arguments)]
 
 use blubber::pinocchio_sdk::error::ProgramError;
+use blubber::Schema;
 use blubber_example_percolator::{
-    Clearinghouse, DomainId, MarketId, PercolatorError, TraderAccount, TraderAccountV1,
-    CLEARINGHOUSE_SEED, TRADER_SEED, VAULT_SEED,
+    Clearinghouse, DomainId, MarketId, PercolatorError, PercolatorIx, PercolatorIxInit,
+    TraderAccount, TraderAccountV1, CLEARINGHOUSE_SEED, TRADER_SEED, VAULT_SEED,
 };
 use mollusk_svm::result::ProgramResult;
 use solana_account::Account;
@@ -67,9 +68,6 @@ fn ix_init_ch(
     max_cap_bps: u16,
     min_warmup: u32,
 ) -> Instruction {
-    let mut data = vec![0u8];
-    data.extend_from_slice(&max_cap_bps.to_le_bytes());
-    data.extend_from_slice(&min_warmup.to_le_bytes());
     Instruction {
         program_id: PROGRAM,
         accounts: vec![
@@ -78,7 +76,11 @@ fn ix_init_ch(
             AccountMeta::new_readonly(keeper, false),
             AccountMeta::new_readonly(SYSTEM, false),
         ],
-        data,
+        data: PercolatorIx::encode_vec(&PercolatorIxInit::InitializeClearinghouse {
+            max_price_cap_bps: max_cap_bps,
+            min_warmup_slots: min_warmup,
+        })
+        .unwrap(),
     }
 }
 
@@ -91,9 +93,6 @@ fn ix_add_domain(
     fee_bps: u16,
     warmup_slots: u32,
 ) -> Instruction {
-    let mut data = vec![1u8];
-    data.extend_from_slice(&fee_bps.to_le_bytes());
-    data.extend_from_slice(&warmup_slots.to_le_bytes());
     Instruction {
         program_id: PROGRAM,
         accounts: vec![
@@ -104,7 +103,11 @@ fn ix_add_domain(
             AccountMeta::new_readonly(tok_prog, false),
             AccountMeta::new_readonly(SYSTEM, false),
         ],
-        data,
+        data: PercolatorIx::encode_vec(&PercolatorIxInit::AddDomain {
+            fee_bps,
+            warmup_slots,
+        })
+        .unwrap(),
     }
 }
 
@@ -117,12 +120,6 @@ fn ix_add_market(
     imr_bps: u16,
     mmr_bps: u16,
 ) -> Instruction {
-    let mut data = vec![2u8];
-    data.extend_from_slice(&domain_id.to_le_bytes());
-    data.extend_from_slice(&oracle_price_e6.to_le_bytes());
-    data.extend_from_slice(&cap_bps.to_le_bytes());
-    data.extend_from_slice(&imr_bps.to_le_bytes());
-    data.extend_from_slice(&mmr_bps.to_le_bytes());
     Instruction {
         program_id: PROGRAM,
         accounts: vec![
@@ -130,19 +127,23 @@ fn ix_add_market(
             AccountMeta::new(authority, true),
             AccountMeta::new_readonly(SYSTEM, false),
         ],
-        data,
+        data: PercolatorIx::encode_vec(&PercolatorIxInit::AddMarket {
+            domain_id: DomainId(domain_id),
+            oracle_price_e6,
+            oracle_price_cap_bps: cap_bps,
+            imr_bps,
+            mmr_bps,
+        })
+        .unwrap(),
     }
 }
 
 fn open_trader_ix(
-    tag: u8,
+    ix: PercolatorIxInit<'_>,
     ch: Pubkey,
     trader: Pubkey,
     owner: Pubkey,
-    domain_id: u16,
 ) -> Instruction {
-    let mut data = vec![tag];
-    data.extend_from_slice(&domain_id.to_le_bytes());
     Instruction {
         program_id: PROGRAM,
         accounts: vec![
@@ -151,16 +152,30 @@ fn open_trader_ix(
             AccountMeta::new(owner, true),
             AccountMeta::new_readonly(SYSTEM, false),
         ],
-        data,
+        data: PercolatorIx::encode_vec(&ix).unwrap(),
     }
 }
 
 fn ix_open_trader(ch: Pubkey, trader: Pubkey, owner: Pubkey, domain_id: u16) -> Instruction {
-    open_trader_ix(3, ch, trader, owner, domain_id)
+    open_trader_ix(
+        PercolatorIxInit::OpenTrader {
+            domain_id: DomainId(domain_id),
+        },
+        ch,
+        trader,
+        owner,
+    )
 }
 
 fn ix_open_trader_v1(ch: Pubkey, trader: Pubkey, owner: Pubkey, domain_id: u16) -> Instruction {
-    open_trader_ix(14, ch, trader, owner, domain_id)
+    open_trader_ix(
+        PercolatorIxInit::OpenTraderV1 {
+            domain_id: DomainId(domain_id),
+        },
+        ch,
+        trader,
+        owner,
+    )
 }
 
 fn vault_ix(
@@ -171,7 +186,7 @@ fn vault_ix(
     user_tok: Pubkey,
     vault: Pubkey,
     tok_prog: Pubkey,
-    data: Vec<u8>,
+    ix: PercolatorIxInit<'_>,
 ) -> Instruction {
     Instruction {
         program_id: PROGRAM,
@@ -184,7 +199,7 @@ fn vault_ix(
             AccountMeta::new(vault, false),
             AccountMeta::new_readonly(tok_prog, false),
         ],
-        data,
+        data: PercolatorIx::encode_vec(&ix).unwrap(),
     }
 }
 
@@ -198,9 +213,16 @@ fn ix_deposit(
     tok_prog: Pubkey,
     amount: u64,
 ) -> Instruction {
-    let mut data = vec![4u8];
-    data.extend_from_slice(&amount.to_le_bytes());
-    vault_ix(ch, trader, owner, mint, user_tok, vault, tok_prog, data)
+    vault_ix(
+        ch,
+        trader,
+        owner,
+        mint,
+        user_tok,
+        vault,
+        tok_prog,
+        PercolatorIxInit::DepositCapital { amount },
+    )
 }
 
 fn ix_withdraw(
@@ -213,9 +235,16 @@ fn ix_withdraw(
     tok_prog: Pubkey,
     amount: u64,
 ) -> Instruction {
-    let mut data = vec![5u8];
-    data.extend_from_slice(&amount.to_le_bytes());
-    vault_ix(ch, trader, owner, mint, user_tok, vault, tok_prog, data)
+    vault_ix(
+        ch,
+        trader,
+        owner,
+        mint,
+        user_tok,
+        vault,
+        tok_prog,
+        PercolatorIxInit::WithdrawCapital { amount },
+    )
 }
 
 fn ix_update_oracle(
@@ -225,17 +254,18 @@ fn ix_update_oracle(
     new_price_e6: u64,
     funding_delta_e9: i64,
 ) -> Instruction {
-    let mut data = vec![6u8];
-    data.extend_from_slice(&market_id.to_le_bytes());
-    data.extend_from_slice(&new_price_e6.to_le_bytes());
-    data.extend_from_slice(&funding_delta_e9.to_le_bytes());
     Instruction {
         program_id: PROGRAM,
         accounts: vec![
             AccountMeta::new(ch, false),
             AccountMeta::new_readonly(signer, true),
         ],
-        data,
+        data: PercolatorIx::encode_vec(&PercolatorIxInit::UpdateOracle {
+            market_id: MarketId(market_id),
+            new_price_e6,
+            funding_delta_e9,
+        })
+        .unwrap(),
     }
 }
 
@@ -248,9 +278,6 @@ fn ix_trade(
     market_id: u16,
     delta_size_e6: i64,
 ) -> Instruction {
-    let mut data = vec![7u8];
-    data.extend_from_slice(&market_id.to_le_bytes());
-    data.extend_from_slice(&delta_size_e6.to_le_bytes());
     Instruction {
         program_id: PROGRAM,
         accounts: vec![
@@ -261,7 +288,11 @@ fn ix_trade(
             AccountMeta::new_readonly(maker, true),
             AccountMeta::new_readonly(SYSTEM, false),
         ],
-        data,
+        data: PercolatorIx::encode_vec(&PercolatorIxInit::TradePerp {
+            market_id: MarketId(market_id),
+            delta_size_e6,
+        })
+        .unwrap(),
     }
 }
 
@@ -275,9 +306,16 @@ fn ix_warmup_withdraw(
     tok_prog: Pubkey,
     claim_e6: u64,
 ) -> Instruction {
-    let mut data = vec![8u8];
-    data.extend_from_slice(&claim_e6.to_le_bytes());
-    vault_ix(ch, trader, owner, mint, user_tok, vault, tok_prog, data)
+    vault_ix(
+        ch,
+        trader,
+        owner,
+        mint,
+        user_tok,
+        vault,
+        tok_prog,
+        PercolatorIxInit::WarmupAndWithdrawPnl { claim_e6 },
+    )
 }
 
 fn ix_liquidate(
@@ -287,8 +325,6 @@ fn ix_liquidate(
     liquidator: Pubkey,
     market_id: u16,
 ) -> Instruction {
-    let mut data = vec![9u8];
-    data.extend_from_slice(&market_id.to_le_bytes());
     Instruction {
         program_id: PROGRAM,
         accounts: vec![
@@ -298,7 +334,10 @@ fn ix_liquidate(
             AccountMeta::new(liquidator, true),
             AccountMeta::new_readonly(SYSTEM, false),
         ],
-        data,
+        data: PercolatorIx::encode_vec(&PercolatorIxInit::Liquidate {
+            market_id: MarketId(market_id),
+        })
+        .unwrap(),
     }
 }
 
@@ -313,9 +352,19 @@ fn ix_lp_insurance(
     is_deposit: bool,
     amt: u64,
 ) -> Instruction {
-    let mut data = vec![10u8, u8::from(is_deposit)];
-    data.extend_from_slice(&amt.to_le_bytes());
-    vault_ix(ch, trader, owner, mint, user_tok, vault, tok_prog, data)
+    vault_ix(
+        ch,
+        trader,
+        owner,
+        mint,
+        user_tok,
+        vault,
+        tok_prog,
+        PercolatorIxInit::LpInsurance {
+            is_deposit,
+            amount_or_shares: amt,
+        },
+    )
 }
 
 fn ix_migrate_v1_to_v2(trader: Pubkey, owner: Pubkey) -> Instruction {
@@ -326,7 +375,7 @@ fn ix_migrate_v1_to_v2(trader: Pubkey, owner: Pubkey) -> Instruction {
             AccountMeta::new(owner, true),
             AccountMeta::new_readonly(SYSTEM, false),
         ],
-        data: vec![11u8],
+        data: PercolatorIx::encode_vec(&PercolatorIxInit::MigrateTraderV1ToV2).unwrap(),
     }
 }
 
@@ -337,7 +386,7 @@ fn ix_close_trader(trader: Pubkey, owner: Pubkey) -> Instruction {
             AccountMeta::new(trader, false),
             AccountMeta::new(owner, true),
         ],
-        data: vec![12u8],
+        data: PercolatorIx::encode_vec(&PercolatorIxInit::CloseTrader).unwrap(),
     }
 }
 
@@ -348,7 +397,7 @@ fn ix_set_paused(ch: Pubkey, authority: Pubkey, paused: bool) -> Instruction {
             AccountMeta::new(ch, false),
             AccountMeta::new_readonly(authority, true),
         ],
-        data: vec![13u8, u8::from(paused)],
+        data: PercolatorIx::encode_vec(&PercolatorIxInit::SetPaused { paused }).unwrap(),
     }
 }
 
@@ -544,7 +593,7 @@ fn bug_c1_dirty_spare_v1_to_v2_migration_zeroes_ins_shares() {
     let alice_t = trader_pda(&ch, &ALICE, 0);
     h.exec(&ix_open_trader_v1(ch, alice_t, ALICE, 0));
 
-    // Run full 22-vector audit on MigrateTraderV1ToV2 — includes probe:dirty_spare_migration
+    // Run full 22-vector audit on MigrateTraderV1ToV2 - includes probe:dirty_spare_migration
     // which pads account with 0xAA dirty spare bytes before executing migration on .so!
     h.audit(&ix_migrate_v1_to_v2(alice_t, ALICE));
 

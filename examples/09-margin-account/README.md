@@ -2,20 +2,20 @@
 
 Open an empty margin account on Drift and you lock **`0.03135 SOL` (`4,376 B`)** for 16 fixed slots, then hit a hard wall at position #17. Kamino Lend locks **`3,344 B` (`0.024 SOL`)**, Marginfi locks **`2,312 B` (`0.017 SOL`)**, Jupiter Perps spawns a brand-new PDA (program-owned address) for every single position (`0.048 SOL` at 20 positions), and Mango v4 reached for **`16` `unsafe` blocks** (`sol_memmove`) and broke v1/v2 IDL compatibility along the way.
 
-This single-PDA cross-margin perp and multi-collateral borrow program starts at **`107 B` (`0.00164 SOL`, 94.8% cheaper than Drift)**, grows on demand at `10 B/spot` and `26 B/perp` with no 16-position cap, upgrades live `V1 -> V2` accounts at the **exact same PDA** in **`4,542 CU`** (compute units), isolates bad debt per market via `perp_surplus_e6`, and backs its entire risk and liquidation engine with **`0` `unsafe`**, **`0 B` heap**, and **`90` Verus proofs** straight on `src/logic.rs`.
+This single-PDA cross-margin perp and multi-collateral borrow program starts at **`107 B` (`0.00164 SOL`, 94.8% cheaper than Drift)**, grows on demand at `10 B/spot` and `26 B/perp` with no 16-position cap, upgrades live `V1 -> V2` accounts at the **exact same PDA** in **`4,339 CU`** (compute units), isolates bad debt per market via `perp_surplus_e6`, and backs its entire risk and liquidation engine with **`0` `unsafe`**, **`0 B` heap**, and **`90` Verus proofs** straight on `src/logic.rs`.
 
 ## How it compares to Drift, Kamino, Marginfi, Mango v4, and Jupiter Perps
 
 Measured in [`tests/contract.rs`](tests/contract.rs) (`incumbent_rent_comparison_table`) using `((bytes + 128) * 6,960) / 1e9` SOL:
 
-| Dimension | `09-margin-account` (Blubber `0.8.0`) | Drift v2 (`13e8e9b`) | Kamino / Marginfi | Mango v4 (`ee671d2`) | Jupiter Perps |
+| Dimension | `09-margin-account` (Blubber `0.8.1`) | Drift v2 (`13e8e9b`) | Kamino / Marginfi | Mango v4 (`ee671d2`) | Jupiter Perps |
 | --- | --- | --- | --- | --- | --- |
 | Empty account | **107 B (`0.00164 SOL`)** | 4,376 B (`0.03135 SOL`, **94.8% saved**) | 3,344 / 2,312 B (`0.024` / `0.017 SOL`) | 520 B hdr (`0.00451 SOL`, **63.7% saved**) | 1 PDA per pos |
 | 4 positions (2 spot + 2 perp) | **179 B (`0.00214 SOL`)** | 4,376 B (`0.03135 SOL`) | Marginfi: 2,312 B (`0.01698 SOL`, **87.4% saved**) | Dynamic slab | 4 PDAs |
 | 8 positions (4 spot + 4 perp) | **251 B (`0.00264 SOL`)** | 4,376 B (`0.03135 SOL`) | Kamino: 3,344 B (`0.02417 SOL`, **89.1% saved**) | Dynamic slab | 8 PDAs |
 | 20 positions (10 spot + 10 perp) | **467 B (`0.00414 SOL`)** | Unsupported (max 16) | Fixed caps | Dynamic slab | 20 PDAs (`0.04788 SOL`, **91.4% saved**) |
 | 30 positions (15 spot + 15 perp) | **647 B (`0.00539 SOL`)** | Unsupported (max 16, **82.8% cheaper than 16**) | Fixed caps | Dynamic slab | 30 PDAs |
-| Live same-PDA schema upgrade | **Yes (`V1 -> V2` in `4,542 CU`, `0 B` heap)** | Fixed padding fields | Fixed padding fields | Dropped v1/v2 IDL | Separate versions |
+| Live same-PDA schema upgrade | **Yes (`V1 -> V2` in `4,339 CU`, `0 B` heap)** | Fixed padding fields | Fixed padding fields | Dropped v1/v2 IDL | Separate versions |
 | `unsafe` in program `src/` | **0** (`#![forbid(unsafe_code)]`) | **9** | Anchor / zero-copy | **16** (`sol_memmove`) | Anchor / zero-copy |
 | Formal proofs | **90 Verus** (`--no-cheating` on `src/logic.rs`) | Audits | Audits | Audits | Audits |
 
@@ -28,18 +28,18 @@ Measured live in `tests/mollusk.rs::full_lifecycle_v1_upgrade_settle_liquidate_a
 
 | Instruction | Measured CU |
 | --- | ---: |
-| `InitMarginV1` (with SPL USDC deposit) | `15,375 CU` |
-| `UpgradeV1ToV2` (live in-place same-PDA) | `4,542 CU` |
-| `InitMargin` V2 (`Payer::Signer`) | `15,270 CU` |
-| `InitMargin` V2 (`Payer::Prepaid`) | `7,692 CU` |
-| `Deposit` (new spot market + SPL CPI) | `11,618 CU` |
-| `Withdraw` (cross-margin health + SPL CPI) | `13,152 CU` |
-| `TradePerp` (bilateral nested `Handle::edit`) | `26,288 CU` |
-| `SettlePnl` (permissionless mark-to-market) | `12,413 CU` |
-| `Liquidate::Perp` (takeover + nested `Handle::edit`) | `21,621 CU` |
-| `Liquidate::Spot` (repay + seize with bonus) | `26,445 CU` |
-| `UpdateConfig` (shrink label + rent refund) | `5,226 CU` |
-| `CloseMargin` (tombstone + 100% rent drain) | `2,821 CU` |
+| `InitMarginV1` (with SPL USDC deposit) | `21,183 CU` |
+| `UpgradeV1ToV2` (live in-place same-PDA) | `4,339 CU` |
+| `InitMargin` V2 (`Payer::Signer`) | `22,800 CU` |
+| `InitMargin` V2 (`Payer::Prepaid`) | `7,724 CU` |
+| `Deposit` (new spot market + SPL CPI) | `13,938 CU` |
+| `Withdraw` (cross-margin health + SPL CPI) | `14,891 CU` |
+| `TradePerp` (bilateral nested `Handle::edit`) | `28,777 CU` |
+| `SettlePnl` (permissionless mark-to-market) | `14,403 CU` |
+| `Liquidate::Perp` (takeover + nested `Handle::edit`) | `26,691 CU` |
+| `Liquidate::Spot` (repay + seize with bonus) | `27,418 CU` |
+| `UpdateConfig` (shrink label + rent refund) | `5,341 CU` |
+| `CloseMargin` (tombstone + 100% rent drain) | `2,816 CU` |
 
 Peak SBF stack frame (`v0` & `v3`): `1,536 B` (`<= 3,840 B` gate). Verus (`--no-cheating` on [`src/logic.rs`](src/logic.rs)): `90` verified, `0` errors.
 

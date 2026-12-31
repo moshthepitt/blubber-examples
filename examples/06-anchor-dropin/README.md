@@ -1,8 +1,8 @@
 # 06-anchor-dropin
 
-Fixed 256-slot `#[account(zero_copy)]` arrays lock `0.072 SOL` upfront even when an account only holds 5 or 20 entries. Because [`blubber`](https://crates.io/crates/blubber) (`0.8.0`) edits straight on `&[u8]` and `&mut [u8]` with zero `unsafe`, you can drop it into an existing Anchor handler via `try_borrow_mut_data()?`, cut account rent 80-90%, and migrate live accounts at the exact same PDA (program-owned address) with no framework rewrite.
+Fixed 256-slot `#[account(zero_copy)]` arrays lock `0.072 SOL` upfront even when an account only holds 5 or 20 entries. Because [`blubber`](https://crates.io/crates/blubber) (`0.8.1`) edits straight on `&[u8]` and `&mut [u8]` with zero `unsafe`, you can drop it into an existing Anchor handler via `try_borrow_mut_data()?`, cut account rent 80-90%, and migrate live accounts at the exact same PDA (program-owned address) with no framework rewrite.
 
-Unlike the 11 standalone Pinocchio programs (`01`–`05`, `07`–`12`), this crate ships primarily as a plain Rust library you call from your own Anchor program (decoupled from any specific `anchor-lang` version), alongside a compiled `.so` harness (`2,048 B` peak stack) used by the workspace Mollusk tests.
+Unlike the 11 standalone Pinocchio programs (`01`-`05`, `07`-`12`), this crate ships primarily as a plain Rust library you call from your own Anchor program (decoupled from any specific `anchor-lang` version), alongside a compiled `.so` harness (`2,048 B` peak stack) used by the workspace Mollusk tests.
 
 ## Verified rent savings
 
@@ -124,6 +124,7 @@ blubber-codegen \
 - [`src/state.rs`](src/state.rs) - `TreasuryLedger` (`Map<Address, u64>` + `List<Str>`) and `BalanceLedger` (`Map<Address, u64>`).
 - [`src/lib.rs`](src/lib.rs) - `init_treasury`, `transfer_with_fee` (3-key `get_disjoint_mut` + `notes().push`), `migrate_borsh_in_place`, `migrate_zero_copy_slab`, rent helpers, and `export_anchor_schema_json`.
 - [`tests/anchor_dropin.rs`](tests/anchor_dropin.rs) - 7 tests covering the rent table, `try_borrow_mut_data` + 3-key edits, both same-PDA migrations (including a pre-grown full 256-entry array), zero writes on capacity errors, and schema export.
+- [`tests/contract.rs`](tests/contract.rs) - locks generated `ts/schema.ts` and `ts/codama-accounts.ts` to the compiled Rust schemas.
 - [`ts/`](ts/) - generated `schema.ts`, generated `codama-accounts.ts`, and `codec.test.ts`.
 
 ```bash

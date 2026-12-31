@@ -21,7 +21,6 @@ vstd.workspace = true
 
 [dev-dependencies]
 blubber = { workspace = true, features = ["alloc"] }
-blubber-codegen.workspace = true
 mollusk-svm.workspace = true
 mollusk-svm-programs-token.workspace = true
 proptest.workspace = true

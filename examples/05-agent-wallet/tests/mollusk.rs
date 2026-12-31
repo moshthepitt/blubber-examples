@@ -4,9 +4,12 @@
 #![forbid(unsafe_code)]
 
 use blubber::pinocchio_sdk::error::ProgramError;
-use blubber::{Error, ErrorKind};
+use blubber::{Error, ErrorKind, FixedOption, Schema};
 use blubber_example_agent_wallet::logic::MAX_ESCALATIONS;
-use blubber_example_agent_wallet::{AgentError, AgentWallet, ProposalStatus, WALLET_SEED};
+use blubber_example_agent_wallet::{
+    AgentError, AgentWallet, ProposalStatus, ProposeEscalationParamsInit,
+    RegisterSessionParamsInit, SpendLimitEntry, WalletIx, WalletIxInit, WALLET_SEED,
+};
 use mollusk_svm::result::Check;
 use mollusk_svm::Mollusk;
 use solana_account::Account;
@@ -18,7 +21,8 @@ use test_support::spl::{
     token_program_id,
 };
 use test_support::{
-    assert_rejected_atomically, find_non_canonical_pda, mollusk_for, push_u16_str, system_account,
+    assert_rejected_atomically, find_non_canonical_pda, mollusk_for, system_account,
+    to_blubber_addr,
 };
 
 const PROGRAM: Pubkey = Pubkey::new_from_array([0x51; 32]);
@@ -54,12 +58,6 @@ fn setup_mollusk() -> Mollusk {
     mollusk
 }
 
-fn push_u16_bytes(buf: &mut Vec<u8>, bytes: &[u8]) {
-    let len = u16::try_from(bytes.len()).expect("bytes length fits in u16");
-    buf.extend_from_slice(&len.to_le_bytes());
-    buf.extend_from_slice(bytes);
-}
-
 fn ix_init(
     wallet: Pubkey,
     owner: Pubkey,
@@ -67,13 +65,7 @@ fn ix_init(
     threshold: u8,
     guardians: &[Pubkey],
 ) -> Instruction {
-    let mut data = vec![0];
-    data.extend_from_slice(&salt.to_le_bytes());
-    data.push(threshold);
-    data.push(guardians.len() as u8);
-    for g in guardians {
-        data.extend_from_slice(g.as_ref());
-    }
+    let gs: Vec<_> = guardians.iter().copied().map(to_blubber_addr).collect();
     Instruction {
         program_id: PROGRAM,
         accounts: vec![
@@ -82,7 +74,12 @@ fn ix_init(
             AccountMeta::new(PAYER, true),
             AccountMeta::new_readonly(SYSTEM, false),
         ],
-        data,
+        data: WalletIx::encode_vec(&WalletIxInit::InitWallet {
+            salt,
+            threshold,
+            guardians: &gs,
+        })
+        .unwrap(),
     }
 }
 
@@ -97,28 +94,18 @@ fn ix_register_session(
     programs: &[Pubkey],
     limits: &[(Pubkey, u64, u64, i64)],
 ) -> Instruction {
-    let mut data = vec![1];
-    data.extend_from_slice(agent.as_ref());
-    match expires_at {
-        Some(ts) => {
-            data.push(1);
-            data.extend_from_slice(&ts.to_le_bytes());
-        }
-        None => data.push(0),
-    }
-    data.push(u8::from(active));
-    push_u16_str(&mut data, label);
-    data.push(programs.len() as u8);
-    for p in programs {
-        data.extend_from_slice(p.as_ref());
-    }
-    data.push(limits.len() as u8);
-    for (mint, per_tx, win_cap, win_secs) in limits {
-        data.extend_from_slice(mint.as_ref());
-        data.extend_from_slice(&per_tx.to_le_bytes());
-        data.extend_from_slice(&win_cap.to_le_bytes());
-        data.extend_from_slice(&win_secs.to_le_bytes());
-    }
+    let progs: Vec<_> = programs.iter().copied().map(to_blubber_addr).collect();
+    let lims: Vec<SpendLimitEntry> = limits
+        .iter()
+        .map(
+            |&(mint, per_tx_cap, window_cap, window_secs)| SpendLimitEntry {
+                mint: to_blubber_addr(mint),
+                per_tx_cap,
+                window_cap,
+                window_secs,
+            },
+        )
+        .collect();
     Instruction {
         program_id: PROGRAM,
         accounts: vec![
@@ -127,7 +114,15 @@ fn ix_register_session(
             AccountMeta::new(PAYER, true),
             AccountMeta::new_readonly(SYSTEM, false),
         ],
-        data,
+        data: WalletIx::encode_vec(&WalletIxInit::RegisterSession(RegisterSessionParamsInit {
+            agent: to_blubber_addr(agent),
+            expires_at: expires_at.map_or(FixedOption::none(), FixedOption::some),
+            active,
+            label,
+            allowed_programs: &progs,
+            mint_limits: &lims,
+        }))
+        .unwrap(),
     }
 }
 
@@ -137,8 +132,6 @@ fn ix_revoke_session(
     recipient: Pubkey,
     agent: Pubkey,
 ) -> Instruction {
-    let mut data = vec![2];
-    data.extend_from_slice(agent.as_ref());
     Instruction {
         program_id: PROGRAM,
         accounts: vec![
@@ -146,7 +139,10 @@ fn ix_revoke_session(
             AccountMeta::new_readonly(authority, true),
             AccountMeta::new(recipient, false),
         ],
-        data,
+        data: WalletIx::encode_vec(&WalletIxInit::RevokeSession {
+            agent: to_blubber_addr(agent),
+        })
+        .unwrap(),
     }
 }
 
@@ -159,9 +155,6 @@ fn ix_agent_spend(
     mint: Pubkey,
     amount: u64,
 ) -> Instruction {
-    let mut data = vec![3];
-    data.extend_from_slice(mint.as_ref());
-    data.extend_from_slice(&amount.to_le_bytes());
     Instruction {
         program_id: PROGRAM,
         accounts: vec![
@@ -171,7 +164,11 @@ fn ix_agent_spend(
             AccountMeta::new(dest_token, false),
             AccountMeta::new_readonly(token_prog, false),
         ],
-        data,
+        data: WalletIx::encode_vec(&WalletIxInit::AgentSpend {
+            mint: to_blubber_addr(mint),
+            amount,
+        })
+        .unwrap(),
     }
 }
 
@@ -186,13 +183,6 @@ fn ix_propose_escalation(
     memo: &str,
     calldata: &[u8],
 ) -> Instruction {
-    let mut data = vec![4];
-    data.extend_from_slice(mint.as_ref());
-    data.extend_from_slice(destination.as_ref());
-    data.extend_from_slice(&amount.to_le_bytes());
-    data.extend_from_slice(&expires_at.to_le_bytes());
-    push_u16_str(&mut data, memo);
-    push_u16_bytes(&mut data, calldata);
     Instruction {
         program_id: PROGRAM,
         accounts: vec![
@@ -201,13 +191,21 @@ fn ix_propose_escalation(
             AccountMeta::new(PAYER, true),
             AccountMeta::new_readonly(SYSTEM, false),
         ],
-        data,
+        data: WalletIx::encode_vec(&WalletIxInit::ProposeEscalation(
+            ProposeEscalationParamsInit {
+                mint: to_blubber_addr(mint),
+                destination: to_blubber_addr(destination),
+                amount,
+                expires_at,
+                memo,
+                calldata,
+            },
+        ))
+        .unwrap(),
     }
 }
 
 fn ix_approve_escalation(wallet: Pubkey, guardian: Pubkey, proposal_id: u64) -> Instruction {
-    let mut data = vec![5];
-    data.extend_from_slice(&proposal_id.to_le_bytes());
     Instruction {
         program_id: PROGRAM,
         accounts: vec![
@@ -216,7 +214,7 @@ fn ix_approve_escalation(wallet: Pubkey, guardian: Pubkey, proposal_id: u64) -> 
             AccountMeta::new(PAYER, true),
             AccountMeta::new_readonly(SYSTEM, false),
         ],
-        data,
+        data: WalletIx::encode_vec(&WalletIxInit::ApproveEscalation { proposal_id }).unwrap(),
     }
 }
 
@@ -228,8 +226,6 @@ fn ix_execute_escalation(
     token_prog: Pubkey,
     proposal_id: u64,
 ) -> Instruction {
-    let mut data = vec![6];
-    data.extend_from_slice(&proposal_id.to_le_bytes());
     Instruction {
         program_id: PROGRAM,
         accounts: vec![
@@ -239,7 +235,7 @@ fn ix_execute_escalation(
             AccountMeta::new(dest_token, false),
             AccountMeta::new_readonly(token_prog, false),
         ],
-        data,
+        data: WalletIx::encode_vec(&WalletIxInit::ExecuteEscalation { proposal_id }).unwrap(),
     }
 }
 
@@ -249,10 +245,7 @@ fn ix_update_guardians(
     new_threshold: u8,
     guardians: &[Pubkey],
 ) -> Instruction {
-    let mut data = vec![7, new_threshold, guardians.len() as u8];
-    for g in guardians {
-        data.extend_from_slice(g.as_ref());
-    }
+    let gs: Vec<_> = guardians.iter().copied().map(to_blubber_addr).collect();
     Instruction {
         program_id: PROGRAM,
         accounts: vec![
@@ -261,7 +254,11 @@ fn ix_update_guardians(
             AccountMeta::new(PAYER, true),
             AccountMeta::new_readonly(SYSTEM, false),
         ],
-        data,
+        data: WalletIx::encode_vec(&WalletIxInit::UpdateGuardians {
+            new_threshold,
+            guardians: &gs,
+        })
+        .unwrap(),
     }
 }
 
@@ -273,7 +270,7 @@ fn ix_prune_proposals(wallet: Pubkey, authority: Pubkey, recipient: Pubkey) -> I
             AccountMeta::new_readonly(authority, true),
             AccountMeta::new(recipient, false),
         ],
-        data: vec![8],
+        data: WalletIx::encode_vec(&WalletIxInit::PruneProposals).unwrap(),
     }
 }
 
@@ -284,7 +281,7 @@ fn ix_set_paused(wallet: Pubkey, authority: Pubkey, paused: bool) -> Instruction
             AccountMeta::new(wallet, false),
             AccountMeta::new_readonly(authority, true),
         ],
-        data: vec![9, u8::from(paused)],
+        data: WalletIx::encode_vec(&WalletIxInit::SetPaused { paused }).unwrap(),
     }
 }
 
@@ -296,20 +293,18 @@ fn ix_close_wallet(wallet: Pubkey, owner: Pubkey, destination: Pubkey) -> Instru
             AccountMeta::new_readonly(owner, true),
             AccountMeta::new(destination, false),
         ],
-        data: vec![10],
+        data: WalletIx::encode_vec(&WalletIxInit::CloseWallet).unwrap(),
     }
 }
 
 fn ix_reject_escalation(wallet: Pubkey, authority: Pubkey, proposal_id: u64) -> Instruction {
-    let mut data = vec![11];
-    data.extend_from_slice(&proposal_id.to_le_bytes());
     Instruction {
         program_id: PROGRAM,
         accounts: vec![
             AccountMeta::new(wallet, false),
             AccountMeta::new_readonly(authority, true),
         ],
-        data,
+        data: WalletIx::encode_vec(&WalletIxInit::RejectEscalation { proposal_id }).unwrap(),
     }
 }
 
@@ -1896,7 +1891,7 @@ fn sbf_v3_agent_wallet_cu_benchmarks() {
     );
 }
 
-/// Verified on `blubber 0.8.0` + `pinocchio-token`: `test_support::Harness::audit` passes
+/// Verified on `blubber 0.8.1` + `pinocchio-token`: `test_support::Harness::audit` passes
 /// cleanly on `AgentSpend`, confirming delegated, close-authority, frozen, and Token-2022 TLV
 /// token accounts are all rejected.
 #[test]

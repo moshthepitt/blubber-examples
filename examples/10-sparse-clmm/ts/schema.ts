@@ -15,6 +15,52 @@ export const BinStateSchema = b.fixedStruct({
 export type BinState = Infer<typeof BinStateSchema>;
 export type BinStateInput = InferInput<typeof BinStateSchema>;
 
+export const AddBinEntrySchema = b.fixedStruct({
+  bin_id: BinIdSchema,
+  amount_x: b.u64(),
+  amount_y: b.u64(),
+});
+export type AddBinEntry = Infer<typeof AddBinEntrySchema>;
+export type AddBinEntryInput = InferInput<typeof AddBinEntrySchema>;
+
+export const RemoveBinEntrySchema = b.fixedStruct({
+  bin_id: BinIdSchema,
+  burn_shares: b.u128(),
+});
+export type RemoveBinEntry = Infer<typeof RemoveBinEntrySchema>;
+export type RemoveBinEntryInput = InferInput<typeof RemoveBinEntrySchema>;
+
+export const ClmmIxSchema = b.enum([
+  b.variant('InitializePool', 0, {
+    bin_step_bps: b.u16(),
+    base_fee_bps: b.u16(),
+    protocol_share_bps: b.u16(),
+    active_id: BinIdSchema,
+  }),
+  b.unit('OpenPosition', 1),
+  b.variant('AddLiquidity', 2, {
+    entries: b.list(AddBinEntrySchema),
+  }),
+  b.variant('RemoveLiquidity', 3, {
+    min_out_x: b.u64(),
+    min_out_y: b.u64(),
+    entries: b.list(RemoveBinEntrySchema),
+  }),
+  b.unit('ClosePosition', 4),
+  b.variant('Swap', 5, {
+    x_for_y: b.bool(),
+    amount_in: b.u64(),
+    min_amount_out: b.u64(),
+  }),
+  b.variant('SetPaused', 6, {
+    paused: b.bool(),
+  }),
+  b.unit('CollectProtocolFees', 7),
+  b.unit('ClosePool', 8),
+]);
+export type ClmmIx = Infer<typeof ClmmIxSchema>;
+export type ClmmIxInput = InferInput<typeof ClmmIxSchema>;
+
 /**
  * Single-PDA sparse dynamic bin AMM pool.
  * PDA seeds: `[b"pool", authority, token_x_mint, token_y_mint, &bin_step_bps.to_le_bytes()]`.

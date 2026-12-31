@@ -8,13 +8,11 @@ use crate::*;
 pub(crate) fn ix_claim_sol(
     program_id: &Address,
     accounts: &mut [AccountView],
-    mut cur: IxCursor<'_>,
+    amount: u64,
 ) -> ProgramResult {
     let [protocol, sol_vault, miner, authority, system_program] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
-    let amount = cur.take::<u64>()?;
-    cur.finish()?;
 
     let authority_addr = *require_signer(authority)?;
     let protocol_addr = *protocol.address();
@@ -67,18 +65,16 @@ pub(crate) fn ix_claim_sol(
 pub(crate) fn ix_claim_ore(
     program_id: &Address,
     accounts: &mut [AccountView],
-    mut cur: IxCursor<'_>,
+    mode: ClaimOreMode,
 ) -> ProgramResult {
     let [protocol, ore_vault, miner, authority, miner_ore_ata, token_program] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
-    let (claim_unrefined, claim_refined) = match cur.take::<u8>()? {
-        0 => (true, true),  // ClaimAll
-        1 => (false, true), // ClaimRefinedOnly (0% tax)
-        2 => (true, false), // ClaimUnrefinedOnly (10% tax)
-        _ => return Err(ProgramError::InvalidInstructionData),
+    let (claim_unrefined, claim_refined) = match mode {
+        ClaimOreMode::All => (true, true),
+        ClaimOreMode::RefinedOnly => (false, true),
+        ClaimOreMode::UnrefinedOnly => (true, false),
     };
-    cur.finish()?;
 
     let (mut protocol_h, bump, vault_bal, global_factor, authority_addr) = open_miner_ore_context(
         program_id,
@@ -156,17 +152,13 @@ pub(crate) fn ix_claim_ore(
 pub(crate) fn ix_manage_stake(
     program_id: &Address,
     accounts: &mut [AccountView],
-    mut cur: IxCursor<'_>,
+    action: StakeAction,
+    amount: u64,
 ) -> ProgramResult {
     let [protocol, ore_vault, miner, authority, miner_ore_ata, token_program] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
-    let action = cur.take::<u8>()?;
-    let amount = cur.take::<u64>()?;
-    cur.finish()?;
-    if action > 2 {
-        return Err(OreError::InvalidStakeAction.into());
-    }
+    let action_code = action as u8;
 
     let (mut protocol_h, bump, vault_bal, global_stake_factor, authority_addr) =
         open_miner_ore_context(
@@ -199,7 +191,7 @@ pub(crate) fn ix_manage_stake(
 
     let plan = protocol_h.edit(|mut p| {
         let plan = logic::plan_manage_stake(
-            action,
+            action_code,
             amount,
             miner_staked,
             settled_yield,
@@ -212,7 +204,7 @@ pub(crate) fn ix_manage_stake(
         Ok(plan)
     })?;
 
-    if action != 0 && vault_bal < plan.transfer_amount {
+    if action != StakeAction::Deposit && vault_bal < plan.transfer_amount {
         return Err(ProgramError::InsufficientFunds);
     }
 
@@ -223,7 +215,7 @@ pub(crate) fn ix_manage_stake(
         Ok(())
     })?;
 
-    if action == 0 {
+    if action == StakeAction::Deposit {
         pinocchio::cpi_locked((&mut protocol_h, &mut miner_h), |_| {
             SplTransfer::new(miner_ore_ata, ore_vault, authority, plan.transfer_amount).invoke()
         })
@@ -247,17 +239,15 @@ pub(crate) fn ix_manage_stake(
 pub(crate) fn ix_bury(
     program_id: &Address,
     accounts: &mut [AccountView],
-    mut cur: IxCursor<'_>,
+    sol_spent: u64,
+    ore_bought: u64,
+    sweep_admin_fees: bool,
 ) -> ProgramResult {
     let [protocol, sol_vault, ore_vault, ore_mint, admin, admin_ore_ata, fee_recipient, system_program, token_program] =
         accounts
     else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
-    let sol_spent = cur.take::<u64>()?;
-    let ore_bought = cur.take::<u64>()?;
-    let sweep_admin_fees = cur.take::<bool>()?;
-    cur.finish()?;
 
     let admin_addr = *require_signer(admin)?;
     let protocol_addr = *protocol.address();

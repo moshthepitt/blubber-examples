@@ -27,14 +27,6 @@ export const PluginIdSchema = b.newtype('PluginId', b.u16(), 0);
 export type PluginId = Infer<typeof PluginIdSchema>;
 export type PluginIdInput = InferInput<typeof PluginIdSchema>;
 
-export const AssetPluginFreezeDelegateSchema = b.fixedStruct({
-  delegate: b.address(),
-  frozen: b.bool(),
-  permanent: b.bool(),
-});
-export type AssetPluginFreezeDelegate = Infer<typeof AssetPluginFreezeDelegateSchema>;
-export type AssetPluginFreezeDelegateInput = InferInput<typeof AssetPluginFreezeDelegateSchema>;
-
 export const CreatorSchema = b.fixedStruct({
   address: b.address(),
   share: b.u8(),
@@ -42,28 +34,102 @@ export const CreatorSchema = b.fixedStruct({
 export type Creator = Infer<typeof CreatorSchema>;
 export type CreatorInput = InferInput<typeof CreatorSchema>;
 
-export const AssetPluginRoyaltiesSchema = b.struct({
-  basis_points: b.u16(),
-  creators: b.list(CreatorSchema),
-});
-export type AssetPluginRoyalties = Infer<typeof AssetPluginRoyaltiesSchema>;
-export type AssetPluginRoyaltiesInput = InferInput<typeof AssetPluginRoyaltiesSchema>;
-
-export const AssetPluginAppDataSchema = b.struct({
-  authority: b.address(),
-  schema_id: b.u16(),
-  payload: b.list(b.u8()),
-});
-export type AssetPluginAppData = Infer<typeof AssetPluginAppDataSchema>;
-export type AssetPluginAppDataInput = InferInput<typeof AssetPluginAppDataSchema>;
-
 export const AssetPluginSchema = b.enum([
-  b.tuple('FreezeDelegate', 0, AssetPluginFreezeDelegateSchema),
-  b.tuple('Royalties', 1, AssetPluginRoyaltiesSchema),
-  b.tuple('AppData', 2, AssetPluginAppDataSchema),
+  b.variant('FreezeDelegate', 0, {
+    delegate: b.address(),
+    frozen: b.bool(),
+    permanent: b.bool(),
+  }),
+  b.variant('Royalties', 1, {
+    basis_points: b.u16(),
+    creators: b.list(CreatorSchema),
+  }),
+  b.variant('AppData', 2, {
+    authority: b.address(),
+    schema_id: b.u16(),
+    payload: b.list(b.u8()),
+  }),
 ]);
 export type AssetPlugin = Infer<typeof AssetPluginSchema>;
 export type AssetPluginInput = InferInput<typeof AssetPluginSchema>;
+
+export const CreateAssetParamsSchema = b.struct({
+  asset_id: b.u64(),
+  owner: b.address(),
+  collection: b.fixedOption(b.address()),
+  spare_bytes: b.u32(),
+  name: b.str(),
+  uri: b.str(),
+});
+export type CreateAssetParams = Infer<typeof CreateAssetParamsSchema>;
+export type CreateAssetParamsInput = InferInput<typeof CreateAssetParamsSchema>;
+
+export const TagOpSchema = b.enum([
+  b.unit('None', 0),
+  b.tuple('Add', 1, b.str()),
+  b.tuple('Remove', 2, b.str()),
+]);
+export type TagOp = Infer<typeof TagOpSchema>;
+export type TagOpInput = InferInput<typeof TagOpSchema>;
+
+export const UpdateMetadataParamsSchema = b.struct({
+  name: b.option(b.str()),
+  uri: b.option(b.str()),
+  tag_op: TagOpSchema,
+});
+export type UpdateMetadataParams = Infer<typeof UpdateMetadataParamsSchema>;
+export type UpdateMetadataParamsInput = InferInput<typeof UpdateMetadataParamsSchema>;
+
+export const SetAttributeParamsSchema = b.struct({
+  expected_edit_gen: b.fixedOption(b.u16()),
+  key: b.str(),
+  value: b.option(AttrValueSchema),
+});
+export type SetAttributeParams = Infer<typeof SetAttributeParamsSchema>;
+export type SetAttributeParamsInput = InferInput<typeof SetAttributeParamsSchema>;
+
+export const SetPluginParamsSchema = b.struct({
+  plugin_id: PluginIdSchema,
+  plugin: b.option(AssetPluginSchema),
+});
+export type SetPluginParams = Infer<typeof SetPluginParamsSchema>;
+export type SetPluginParamsInput = InferInput<typeof SetPluginParamsSchema>;
+
+export const EditPluginOpSchema = b.enum([
+  b.variant('SetFrozen', 0, {
+    frozen: b.bool(),
+  }),
+  b.variant('EditRoyalties', 1, {
+    basis_points: b.u16(),
+    creators: b.list(CreatorSchema),
+  }),
+  b.variant('WriteAppData', 2, {
+    plugin_id: PluginIdSchema,
+    payload: b.list(b.u8()),
+  }),
+]);
+export type EditPluginOp = Infer<typeof EditPluginOpSchema>;
+export type EditPluginOpInput = InferInput<typeof EditPluginOpSchema>;
+
+export const AssetIxSchema = b.enum([
+  b.tuple('CreateAsset', 0, CreateAssetParamsSchema),
+  b.tuple('UpdateMetadata', 1, UpdateMetadataParamsSchema),
+  b.tuple('SetAttribute', 2, SetAttributeParamsSchema),
+  b.tuple('SetPlugin', 3, SetPluginParamsSchema),
+  b.tuple('EditPlugin', 4, EditPluginOpSchema),
+  b.variant('TransferItem', 5, {
+    key: b.str(),
+    qty: b.u32(),
+    expected_src_gen: b.fixedOption(b.u16()),
+    expected_dst_gen: b.fixedOption(b.u16()),
+  }),
+  b.variant('TransferOwner', 6, {
+    new_owner: b.address(),
+  }),
+  b.unit('CloseAsset', 7),
+]);
+export type AssetIx = Infer<typeof AssetIxSchema>;
+export type AssetIxInput = InferInput<typeof AssetIxSchema>;
 
 /**
  * Extensible plugin asset and on-chain RPG character PDA

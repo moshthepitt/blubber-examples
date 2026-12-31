@@ -17,19 +17,25 @@
 #![cfg_attr(target_os = "solana", no_std)]
 #![forbid(unsafe_code)]
 
+pub mod ix;
 pub mod logic;
 pub mod state;
 
+pub use ix::{
+    ProposeEscalationParams, ProposeEscalationParamsInit, ProposeEscalationParamsRef,
+    RegisterSessionParams, RegisterSessionParamsInit, RegisterSessionParamsRef, SpendLimitEntry,
+    WalletIx, WalletIxInit, WalletIxRef,
+};
 pub use state::{
     AgentSession, AgentSessionInit, AgentSessionMut, AgentSessionRef, AgentWallet, AgentWalletInit,
     AgentWalletMut, AgentWalletRef, Proposal, ProposalInit, ProposalMut, ProposalRef,
     ProposalStatus, SessionStatus, SpendWindow,
 };
 
-use blubber::collections::SetRef;
+use blubber::collections::{ListRef, SetRef};
 use blubber::guard::{
-    require_authority, require_canonical_pda, require_distinct, require_pda, require_program,
-    require_signer, IxCursor,
+    decode_ix, require_authority, require_canonical_pda, require_distinct, require_pda,
+    require_program, require_signer,
 };
 use blubber::pinocchio::{self, Handle, Payer};
 use blubber::pinocchio_sdk::{
@@ -39,7 +45,7 @@ use blubber::pinocchio_sdk::{
     sysvars::{clock::Clock, Sysvar},
     AccountView, Address, ProgramResult,
 };
-use blubber::{ErrorKind, FixedOption};
+use blubber::ErrorKind;
 use pinocchio_token::instructions::Transfer;
 use pinocchio_token::state::{Account as SplTokenAccount, AccountState as SplAccountState};
 
@@ -132,10 +138,10 @@ fn from_window_state(w: SpendWindowState) -> SpendWindow {
 
 /// Entrypoint handling twelve instructions:
 /// - `0`: `InitWallet { salt, threshold, guardians }`
-/// - `1`: `RegisterSession { agent, expires_at, active, label, allowed_programs, mint_limits }`
+/// - `1`: `RegisterSession(RegisterSessionParams)`
 /// - `2`: `RevokeSession { agent }`
 /// - `3`: `AgentSpend { mint, amount }`
-/// - `4`: `ProposeEscalation { mint, destination, amount, expires_at, memo, calldata }`
+/// - `4`: `ProposeEscalation(ProposeEscalationParams)`
 /// - `5`: `ApproveEscalation { proposal_id }`
 /// - `6`: `ExecuteEscalation { proposal_id }`
 /// - `7`: `UpdateGuardians { new_threshold, guardians }`
@@ -148,21 +154,36 @@ pub fn process_instruction(
     accounts: &mut [AccountView],
     data: &[u8],
 ) -> ProgramResult {
-    let mut cur = IxCursor::new(data);
-    match cur.take::<u8>()? {
-        0 => ix_init_wallet(program_id, accounts, cur),
-        1 => ix_register_session(program_id, accounts, cur),
-        2 => ix_revoke_session(program_id, accounts, cur),
-        3 => ix_agent_spend(program_id, accounts, cur),
-        4 => ix_propose_escalation(program_id, accounts, cur),
-        5 => ix_approve_escalation(program_id, accounts, cur),
-        6 => ix_execute_escalation(program_id, accounts, cur),
-        7 => ix_update_guardians(program_id, accounts, cur),
-        8 => ix_prune_proposals(program_id, accounts, cur),
-        9 => ix_set_paused(program_id, accounts, cur),
-        10 => ix_close_wallet(program_id, accounts, cur),
-        11 => ix_reject_escalation(program_id, accounts, cur),
-        _ => Err(ProgramError::InvalidInstructionData),
+    match decode_ix::<WalletIx>(data)? {
+        WalletIxRef::InitWallet {
+            salt,
+            threshold,
+            guardians,
+        } => ix_init_wallet(program_id, accounts, salt, threshold, guardians),
+        WalletIxRef::RegisterSession(params) => ix_register_session(program_id, accounts, params),
+        WalletIxRef::RevokeSession { agent } => ix_revoke_session(program_id, accounts, agent),
+        WalletIxRef::AgentSpend { mint, amount } => {
+            ix_agent_spend(program_id, accounts, mint, amount)
+        }
+        WalletIxRef::ProposeEscalation(params) => {
+            ix_propose_escalation(program_id, accounts, params)
+        }
+        WalletIxRef::ApproveEscalation { proposal_id } => {
+            ix_approve_escalation(program_id, accounts, proposal_id)
+        }
+        WalletIxRef::ExecuteEscalation { proposal_id } => {
+            ix_execute_escalation(program_id, accounts, proposal_id)
+        }
+        WalletIxRef::UpdateGuardians {
+            new_threshold,
+            guardians,
+        } => ix_update_guardians(program_id, accounts, new_threshold, guardians),
+        WalletIxRef::PruneProposals => ix_prune_proposals(program_id, accounts),
+        WalletIxRef::SetPaused { paused } => ix_set_paused(program_id, accounts, paused),
+        WalletIxRef::CloseWallet => ix_close_wallet(program_id, accounts),
+        WalletIxRef::RejectEscalation { proposal_id } => {
+            ix_reject_escalation(program_id, accounts, proposal_id)
+        }
     }
 }
 
@@ -222,75 +243,44 @@ fn is_owner_or_guardian(
     Ok(guardians.contains(signer)?)
 }
 
-#[inline(always)]
-fn take_str_max<'a>(cur: &mut IxCursor<'a>, max_bytes: usize) -> Result<&'a str, ProgramError> {
-    let s = cur.take_str_u16()?;
-    if s.len() > max_bytes {
-        return Err(ProgramError::InvalidInstructionData);
-    }
-    Ok(s)
-}
-
-#[inline(always)]
-fn take_bytes_max<'a>(cur: &mut IxCursor<'a>, max_bytes: usize) -> Result<&'a [u8], ProgramError> {
-    let b = cur.take_bytes_u16()?;
-    if b.len() > max_bytes {
-        return Err(ProgramError::InvalidInstructionData);
-    }
-    Ok(b)
-}
-
-/// Parse a count-prefixed array of unique 32-byte addresses directly from raw bytes
-/// without allocating a stack array (keeping SBF stack frames small).
+/// Validate a `ListRef<Address>` has at most `max_count` unique addresses (zero stack array).
 #[inline(never)]
-fn take_unique_addresses<'a>(
-    cur: &mut IxCursor<'a>,
-    max_count: u8,
-) -> Result<(u8, &'a [u8]), ProgramError> {
-    let count = cur.take::<u8>()?;
-    if count > max_count {
+fn check_unique_addresses(list: ListRef<'_, Address>, max_count: u8) -> Result<u8, ProgramError> {
+    let count = list.len()?;
+    if count > u32::from(max_count) {
         return Err(ProgramError::InvalidInstructionData);
     }
-    let raw = cur.take_bytes(usize::from(count) * 32)?;
-    for i in 0..usize::from(count) {
-        let a = &raw[i * 32..(i + 1) * 32];
-        for j in (i + 1)..usize::from(count) {
-            let b = &raw[j * 32..(j + 1) * 32];
-            if a == b {
+    for i in 0..count {
+        let a = list.get(i)?.ok_or(ProgramError::InvalidInstructionData)?;
+        for j in (i + 1)..count {
+            let b = list.get(j)?.ok_or(ProgramError::InvalidInstructionData)?;
+            if address_eq(&a, &b) {
                 return Err(AgentError::DuplicateEntry.into());
             }
         }
     }
-    Ok((count, raw))
+    Ok(count as u8)
 }
 
-/// Parse and validate `limits_count` entries of `(mint: Address, per_tx_cap: u64, window_cap: u64, window_secs: i64)`
-/// directly from raw payload bytes (56 bytes each), verifying uniqueness and `SpendWindow` invariants.
+/// Validate `ListRef<SpendLimitEntry>` uniqueness and `SpendWindow` invariants.
 #[inline(never)]
-fn take_unique_spend_limits<'a>(cur: &mut IxCursor<'a>) -> Result<(u8, &'a [u8]), ProgramError> {
-    const ENTRY_BYTES: usize = 32 + 8 + 8 + 8;
-    let count = cur.take::<u8>()?;
-    if count > MAX_MINT_LIMITS {
+fn check_unique_spend_limits(list: ListRef<'_, SpendLimitEntry>) -> Result<u8, ProgramError> {
+    let count = list.len()?;
+    if count > u32::from(MAX_MINT_LIMITS) {
         return Err(ProgramError::InvalidInstructionData);
     }
-    let raw = cur.take_bytes(usize::from(count) * ENTRY_BYTES)?;
-    for i in 0..usize::from(count) {
-        let entry = &raw[i * ENTRY_BYTES..(i + 1) * ENTRY_BYTES];
-        let mut ec = IxCursor::new(entry);
-        let _ = ec.take::<Address>()?;
-        let per_tx_cap = ec.take::<u64>()?;
-        let window_cap = ec.take::<u64>()?;
-        let window_secs = ec.take::<i64>()?;
-        logic::validate_spend_window(per_tx_cap, window_cap, window_secs)
+    for i in 0..count {
+        let e = list.get(i)?.ok_or(ProgramError::InvalidInstructionData)?;
+        logic::validate_spend_window(e.per_tx_cap, e.window_cap, e.window_secs)
             .map_err(|_| ProgramError::from(AgentError::InvalidSpendWindow))?;
-        for j in (i + 1)..usize::from(count) {
-            let other = &raw[j * ENTRY_BYTES..j * ENTRY_BYTES + 32];
-            if &entry[..32] == other {
+        for j in (i + 1)..count {
+            let o = list.get(j)?.ok_or(ProgramError::InvalidInstructionData)?;
+            if address_eq(&e.mint, &o.mint) {
                 return Err(AgentError::DuplicateEntry.into());
             }
         }
     }
-    Ok((count, raw))
+    Ok(count as u8)
 }
 
 struct WalletPdaAuth {
@@ -335,15 +325,14 @@ fn execute_wallet_token_transfer(
 fn ix_init_wallet(
     program_id: &Address,
     accounts: &mut [AccountView],
-    mut cur: IxCursor<'_>,
+    salt: u64,
+    threshold: u8,
+    guardians: ListRef<'_, Address>,
 ) -> ProgramResult {
     let [wallet, owner, payer, system_program] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
-    let salt = cur.take::<u64>()?;
-    let threshold = cur.take::<u8>()?;
-    let (guardians_count, guardians_raw) = take_unique_addresses(&mut cur, MAX_GUARDIANS)?;
-    cur.finish()?;
+    let guardians_count = check_unique_addresses(guardians, MAX_GUARDIANS)?;
     logic::validate_guardian_config(threshold, guardians_count)
         .map_err(|_| ProgramError::from(AgentError::InvalidGuardianConfig))?;
 
@@ -383,10 +372,8 @@ fn ix_init_wallet(
 
     // Populate sorted unique `Set<Address>` guardians using the pre-reserved spare capacity.
     wallet_h.edit(|mut w| {
-        let mut gc = IxCursor::new(guardians_raw);
-        for _ in 0..usize::from(guardians_count) {
-            let addr = gc.take::<Address>()?;
-            let _ = w.guardians().insert(&addr)?;
+        for addr in guardians.iter()? {
+            let _ = w.guardians().insert(&addr?)?;
         }
         Ok(())
     })
@@ -396,22 +383,22 @@ fn ix_init_wallet(
 fn ix_register_session(
     program_id: &Address,
     accounts: &mut [AccountView],
-    mut cur: IxCursor<'_>,
+    params: RegisterSessionParamsRef<'_>,
 ) -> ProgramResult {
     let [wallet, owner, payer, system_program] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
-    let agent = cur.take::<Address>()?;
-    let expires_at = if cur.take::<bool>()? {
-        FixedOption::some(cur.take::<i64>()?)
-    } else {
-        FixedOption::none()
-    };
-    let active = cur.take::<bool>()?;
-    let label = take_str_max(&mut cur, MAX_LABEL_BYTES)?;
-    let (programs_count, programs_raw) = take_unique_addresses(&mut cur, MAX_ALLOWED_PROGRAMS)?;
-    let (limits_count, limits_raw) = take_unique_spend_limits(&mut cur)?;
-    cur.finish()?;
+    let agent = params.agent();
+    let expires_at = params.expires_at()?;
+    let active = params.active()?;
+    let label = params.label()?;
+    if label.len() > MAX_LABEL_BYTES {
+        return Err(ProgramError::InvalidInstructionData);
+    }
+    let allowed_programs = params.allowed_programs()?;
+    let mint_limits = params.mint_limits()?;
+    let programs_count = check_unique_addresses(allowed_programs, MAX_ALLOWED_PROGRAMS)?;
+    let limits_count = check_unique_spend_limits(mint_limits)?;
 
     let owner_addr = *require_signer(owner)?;
     let wallet_addr = *wallet.address();
@@ -459,23 +446,18 @@ fn ix_register_session(
             )?;
             if programs_count > 0 {
                 let mut progs = w.sessions().at_mut(&agent)?.allowed_programs()?;
-                let mut pc = IxCursor::new(programs_raw);
-                for _ in 0..usize::from(programs_count) {
-                    let prog = pc.take::<Address>()?;
-                    let _ = progs.insert(&prog)?;
+                for prog in allowed_programs.iter()? {
+                    let _ = progs.insert(&prog?)?;
                 }
             }
             if limits_count > 0 {
                 let mut limits = w.sessions().at_mut(&agent)?.mint_limits()?;
-                let mut lc = IxCursor::new(limits_raw);
-                for _ in 0..usize::from(limits_count) {
-                    let mint = lc.take::<Address>()?;
-                    let per_tx_cap = lc.take::<u64>()?;
-                    let window_cap = lc.take::<u64>()?;
-                    let window_secs = lc.take::<i64>()?;
-                    let win = logic::validate_spend_window(per_tx_cap, window_cap, window_secs)
-                        .map_err(map_policy_err)?;
-                    let _ = limits.upsert(&mint, from_window_state(win))?;
+                for item in mint_limits.iter()? {
+                    let e = item?;
+                    let win =
+                        logic::validate_spend_window(e.per_tx_cap, e.window_cap, e.window_secs)
+                            .map_err(map_policy_err)?;
+                    let _ = limits.upsert(&e.mint, from_window_state(win))?;
                 }
             }
             let session_count = w.sessions().len()?;
@@ -489,13 +471,11 @@ fn ix_register_session(
 fn ix_revoke_session(
     program_id: &Address,
     accounts: &mut [AccountView],
-    mut cur: IxCursor<'_>,
+    agent: Address,
 ) -> ProgramResult {
     let [wallet, authority, recipient] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
-    let agent = cur.take::<Address>()?;
-    cur.finish()?;
 
     let auth_addr = *require_signer(authority)?;
     let wallet_addr = *wallet.address();
@@ -530,14 +510,12 @@ fn ix_revoke_session(
 fn ix_agent_spend(
     program_id: &Address,
     accounts: &mut [AccountView],
-    mut cur: IxCursor<'_>,
+    mint: Address,
+    amount: u64,
 ) -> ProgramResult {
     let [wallet, agent, wallet_token, destination_token, token_program] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
-    let mint = cur.take::<Address>()?;
-    let amount = cur.take::<u64>()?;
-    cur.finish()?;
 
     let agent_addr = *require_signer(agent)?;
     let wallet_addr = *wallet.address();
@@ -622,18 +600,23 @@ fn ix_agent_spend(
 fn ix_propose_escalation(
     program_id: &Address,
     accounts: &mut [AccountView],
-    mut cur: IxCursor<'_>,
+    params: ProposeEscalationParamsRef<'_>,
 ) -> ProgramResult {
     let [wallet, proposer, payer, system_program] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
-    let mint = cur.take::<Address>()?;
-    let destination = cur.take::<Address>()?;
-    let amount = cur.take::<u64>()?;
-    let expires_at = cur.take::<i64>()?;
-    let memo = take_str_max(&mut cur, MAX_MEMO_BYTES)?;
-    let calldata = take_bytes_max(&mut cur, MAX_CALLDATA_BYTES)?;
-    cur.finish()?;
+    let mint = params.mint();
+    let destination = params.destination();
+    let amount = params.amount();
+    let expires_at = params.expires_at();
+    let memo = params.memo()?;
+    if memo.len() > MAX_MEMO_BYTES {
+        return Err(ProgramError::InvalidInstructionData);
+    }
+    let calldata = params.calldata()?.as_slice()?;
+    if calldata.len() > MAX_CALLDATA_BYTES {
+        return Err(ProgramError::InvalidInstructionData);
+    }
 
     let proposer_addr = *require_signer(proposer)?;
     let wallet_addr = *wallet.address();
@@ -706,13 +689,11 @@ fn ix_propose_escalation(
 fn ix_approve_escalation(
     program_id: &Address,
     accounts: &mut [AccountView],
-    mut cur: IxCursor<'_>,
+    proposal_id: u64,
 ) -> ProgramResult {
     let [wallet, guardian, payer, system_program] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
-    let proposal_id = cur.take::<u64>()?;
-    cur.finish()?;
 
     let guardian_addr = *require_signer(guardian)?;
     let wallet_addr = *wallet.address();
@@ -768,13 +749,11 @@ fn ix_approve_escalation(
 fn ix_execute_escalation(
     program_id: &Address,
     accounts: &mut [AccountView],
-    mut cur: IxCursor<'_>,
+    proposal_id: u64,
 ) -> ProgramResult {
     let [wallet, executor, wallet_token, destination_token, token_program] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
-    let proposal_id = cur.take::<u64>()?;
-    cur.finish()?;
 
     let executor_addr = *require_signer(executor)?;
     let wallet_addr = *wallet.address();
@@ -857,14 +836,13 @@ fn ix_execute_escalation(
 fn ix_update_guardians(
     program_id: &Address,
     accounts: &mut [AccountView],
-    mut cur: IxCursor<'_>,
+    new_threshold: u8,
+    guardians: ListRef<'_, Address>,
 ) -> ProgramResult {
     let [wallet, owner, payer, system_program] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
-    let new_threshold = cur.take::<u8>()?;
-    let (guardians_count, guardians_raw) = take_unique_addresses(&mut cur, MAX_GUARDIANS)?;
-    cur.finish()?;
+    let guardians_count = check_unique_addresses(guardians, MAX_GUARDIANS)?;
     logic::validate_guardian_config(new_threshold, guardians_count)
         .map_err(|_| ProgramError::from(AgentError::InvalidGuardianConfig))?;
 
@@ -899,10 +877,8 @@ fn ix_update_guardians(
             w.set_guardian_epoch(next_epoch);
             w.set_threshold(new_threshold);
             w.guardians().clear()?;
-            let mut gc = IxCursor::new(guardians_raw);
-            for _ in 0..usize::from(guardians_count) {
-                let addr = gc.take::<Address>()?;
-                let _ = w.guardians().insert(&addr)?;
+            for addr in guardians.iter()? {
+                let _ = w.guardians().insert(&addr?)?;
             }
             Ok(())
         },
@@ -910,15 +886,10 @@ fn ix_update_guardians(
 }
 
 #[inline(never)]
-fn ix_prune_proposals(
-    program_id: &Address,
-    accounts: &mut [AccountView],
-    cur: IxCursor<'_>,
-) -> ProgramResult {
+fn ix_prune_proposals(program_id: &Address, accounts: &mut [AccountView]) -> ProgramResult {
     let [wallet, authority, recipient] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
-    cur.finish()?;
 
     let auth_addr = *require_signer(authority)?;
     let wallet_addr = *wallet.address();
@@ -987,13 +958,11 @@ fn ix_prune_proposals(
 fn ix_set_paused(
     program_id: &Address,
     accounts: &mut [AccountView],
-    mut cur: IxCursor<'_>,
+    paused: bool,
 ) -> ProgramResult {
     let [wallet, authority] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
-    let paused = cur.take::<bool>()?;
-    cur.finish()?;
 
     let auth_addr = *require_signer(authority)?;
     let wallet_addr = *wallet.address();
@@ -1021,15 +990,10 @@ fn ix_set_paused(
 }
 
 #[inline(never)]
-fn ix_close_wallet(
-    program_id: &Address,
-    accounts: &mut [AccountView],
-    cur: IxCursor<'_>,
-) -> ProgramResult {
+fn ix_close_wallet(program_id: &Address, accounts: &mut [AccountView]) -> ProgramResult {
     let [wallet, owner, destination] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
-    cur.finish()?;
 
     let owner_addr = *require_signer(owner)?;
     let wallet_addr = *wallet.address();
@@ -1063,13 +1027,11 @@ fn ix_close_wallet(
 fn ix_reject_escalation(
     program_id: &Address,
     accounts: &mut [AccountView],
-    mut cur: IxCursor<'_>,
+    proposal_id: u64,
 ) -> ProgramResult {
     let [wallet, authority] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
-    let proposal_id = cur.take::<u64>()?;
-    cur.finish()?;
 
     let auth_addr = *require_signer(authority)?;
     let wallet_addr = *wallet.address();

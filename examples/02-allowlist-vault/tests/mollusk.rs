@@ -4,8 +4,10 @@
 #![forbid(unsafe_code)]
 
 use blubber::pinocchio_sdk::error::ProgramError;
-use blubber::{Error, ErrorKind};
-use blubber_example_allowlist_vault::{VaultConfig, VaultError, RENT_PAYER_SEED, VAULT_SEED};
+use blubber::{Error, ErrorKind, FixedOption, Schema};
+use blubber_example_allowlist_vault::{
+    VaultConfig, VaultError, VaultIx, VaultIxInit, RENT_PAYER_SEED, VAULT_SEED,
+};
 use mollusk_svm::result::Check;
 use mollusk_svm::Mollusk;
 use mollusk_svm_programs_token::associated_token as mollusk_ata;
@@ -20,6 +22,7 @@ use test_support::spl::{
 };
 use test_support::{
     assert_rejected_atomically, find_non_canonical_pda, mollusk_for, system_account,
+    to_blubber_addr,
 };
 
 const PROGRAM: Pubkey = Pubkey::new_from_array([0x21; 32]);
@@ -65,7 +68,7 @@ fn ix_init(vault: Pubkey, rent_payer: Pubkey, vault_ata: Pubkey, mint: Pubkey) -
             AccountMeta::new_readonly(token_program_id(), false),
             AccountMeta::new_readonly(ata_program_id(), false),
         ],
-        data: vec![0],
+        data: VaultIx::encode_vec(&VaultIxInit::InitVault).unwrap(),
     }
 }
 
@@ -77,16 +80,6 @@ fn ix_upsert(
     max_amount: u64,
     expires_at: Option<i64>,
 ) -> Instruction {
-    let mut data = vec![1];
-    data.extend_from_slice(beneficiary.as_ref());
-    data.extend_from_slice(&max_amount.to_le_bytes());
-    match expires_at {
-        Some(ts) => {
-            data.push(1);
-            data.extend_from_slice(&ts.to_le_bytes());
-        }
-        None => data.push(0),
-    }
     Instruction {
         program_id: PROGRAM,
         accounts: vec![
@@ -95,7 +88,12 @@ fn ix_upsert(
             AccountMeta::new(rent_payer, false),
             AccountMeta::new_readonly(SYSTEM, false),
         ],
-        data,
+        data: VaultIx::encode_vec(&VaultIxInit::UpsertQuota {
+            beneficiary: to_blubber_addr(beneficiary),
+            max_amount,
+            expires_at: FixedOption::from(expires_at),
+        })
+        .unwrap(),
     }
 }
 
@@ -107,8 +105,6 @@ fn ix_claim(
     token_prog: Pubkey,
     amount: u64,
 ) -> Instruction {
-    let mut data = vec![2];
-    data.extend_from_slice(&amount.to_le_bytes());
     Instruction {
         program_id: PROGRAM,
         accounts: vec![
@@ -118,7 +114,7 @@ fn ix_claim(
             AccountMeta::new(beneficiary_ata, false),
             AccountMeta::new_readonly(token_prog, false),
         ],
-        data,
+        data: VaultIx::encode_vec(&VaultIxInit::Claim { amount }).unwrap(),
     }
 }
 
@@ -128,8 +124,6 @@ fn ix_revoke(
     rent_payer: Pubkey,
     beneficiary: Pubkey,
 ) -> Instruction {
-    let mut data = vec![3];
-    data.extend_from_slice(beneficiary.as_ref());
     Instruction {
         program_id: PROGRAM,
         accounts: vec![
@@ -137,7 +131,10 @@ fn ix_revoke(
             AccountMeta::new_readonly(authority, true),
             AccountMeta::new(rent_payer, false),
         ],
-        data,
+        data: VaultIx::encode_vec(&VaultIxInit::RevokeQuota {
+            beneficiary: to_blubber_addr(beneficiary),
+        })
+        .unwrap(),
     }
 }
 
@@ -149,7 +146,7 @@ fn ix_purge_expired(vault: Pubkey, authority: Pubkey, rent_payer: Pubkey) -> Ins
             AccountMeta::new_readonly(authority, true),
             AccountMeta::new(rent_payer, false),
         ],
-        data: vec![4],
+        data: VaultIx::encode_vec(&VaultIxInit::PurgeExpired).unwrap(),
     }
 }
 
@@ -160,7 +157,7 @@ fn ix_set_paused(vault: Pubkey, authority: Pubkey, paused: bool) -> Instruction 
             AccountMeta::new(vault, false),
             AccountMeta::new_readonly(authority, true),
         ],
-        data: vec![5, u8::from(paused)],
+        data: VaultIx::encode_vec(&VaultIxInit::SetPaused { paused }).unwrap(),
     }
 }
 
@@ -184,7 +181,7 @@ fn ix_close(
             AccountMeta::new_readonly(token_program_id(), false),
             AccountMeta::new_readonly(SYSTEM, false),
         ],
-        data: vec![6],
+        data: VaultIx::encode_vec(&VaultIxInit::CloseVault).unwrap(),
     }
 }
 
@@ -785,7 +782,7 @@ mod exploits {
     }
 }
 
-/// Full 22-vector `Harness::audit` verification on `blubber 0.8.0`:
+/// Full 22-vector `Harness::audit` verification on `blubber 0.8.1`:
 /// `CloseVault` sweeps any remaining dust to `destination_ata` before closing
 /// `vault_ata`, passing `probe:close_1atom_dust` cleanly.
 #[test]

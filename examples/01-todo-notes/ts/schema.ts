@@ -3,23 +3,15 @@
 import { b, type Infer, type InferInput } from 'blubber-client';
 import { kitAccount, type AddressLike } from 'blubber-client/kit';
 
-export const TaskStatusBlockedSchema = b.fixedStruct({
-  reason_code: b.u16(),
-  blocked_by: b.address(),
-});
-export type TaskStatusBlocked = Infer<typeof TaskStatusBlockedSchema>;
-export type TaskStatusBlockedInput = InferInput<typeof TaskStatusBlockedSchema>;
-
-export const TaskStatusDoneSchema = b.fixedStruct({
-  completed_at: b.i64(),
-});
-export type TaskStatusDone = Infer<typeof TaskStatusDoneSchema>;
-export type TaskStatusDoneInput = InferInput<typeof TaskStatusDoneSchema>;
-
 export const TaskStatusSchema = b.fixedEnum([
   b.unit('Open', 0),
-  b.tuple('Blocked', 1, TaskStatusBlockedSchema),
-  b.tuple('Done', 2, TaskStatusDoneSchema),
+  b.variant('Blocked', 1, {
+    reason_code: b.u16(),
+    blocked_by: b.address(),
+  }),
+  b.variant('Done', 2, {
+    completed_at: b.i64(),
+  }),
 ], { padded: true });
 export type TaskStatus = Infer<typeof TaskStatusSchema>;
 export type TaskStatusInput = InferInput<typeof TaskStatusSchema>;
@@ -33,6 +25,44 @@ export const TaskSchema = b.struct({
 });
 export type Task = Infer<typeof TaskSchema>;
 export type TaskInput = InferInput<typeof TaskSchema>;
+
+export const TagActionSchema = b.enum([
+  b.unit('Keep', 0),
+  b.unit('Clear', 1),
+  b.variant('Set', 2, {
+    value: b.str(),
+  }),
+]);
+export type TagAction = Infer<typeof TagActionSchema>;
+export type TagActionInput = InferInput<typeof TagActionSchema>;
+
+export const UpdateTaskParamsSchema = b.struct({
+  index: b.u32(),
+  status: TaskStatusSchema,
+  body: b.option(b.str()),
+  tag: TagActionSchema,
+});
+export type UpdateTaskParams = Infer<typeof UpdateTaskParamsSchema>;
+export type UpdateTaskParamsInput = InferInput<typeof UpdateTaskParamsSchema>;
+
+export const TodoIxSchema = b.enum([
+  b.variant('CreateBoard', 0, {
+    title: b.str(),
+  }),
+  b.variant('AddTask', 1, {
+    due_at: b.fixedOption(b.i64()),
+    body: b.str(),
+    tag: b.option(b.str()),
+  }),
+  b.tuple('UpdateTask', 2, UpdateTaskParamsSchema),
+  b.unit('PruneCompleted', 3),
+  b.variant('SetArchived', 4, {
+    archived: b.bool(),
+  }),
+  b.unit('CloseBoard', 5),
+]);
+export type TodoIx = Infer<typeof TodoIxSchema>;
+export type TodoIxInput = InferInput<typeof TodoIxSchema>;
 
 /** Per-owner task board PDA (`seeds = [b"board", owner]`). */
 export const Board = b.account('Board', {

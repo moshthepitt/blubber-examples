@@ -7,16 +7,21 @@
 #![cfg_attr(target_os = "solana", no_std)]
 #![forbid(unsafe_code)]
 
+pub mod ix;
 pub mod logic;
 pub mod state;
 
+pub use ix::{
+    TagAction, TagActionInit, TagActionRef, TodoIx, TodoIxInit, TodoIxRef, UpdateTaskParams,
+    UpdateTaskParamsInit, UpdateTaskParamsRef,
+};
 pub use state::{
     Board, BoardInit, BoardMut, BoardRef, Task, TaskInit, TaskMut, TaskRef, TaskStatus,
 };
 
 use blubber::guard::{
-    require_authority, require_canonical_pda, require_distinct, require_pda, require_signer,
-    IxCursor,
+    decode_ix, require_authority, require_canonical_pda, require_distinct, require_pda,
+    require_signer,
 };
 use blubber::pinocchio::{self, Payer};
 use blubber::pinocchio_sdk::{error::ProgramError, AccountView, Address, ProgramResult};
@@ -42,18 +47,17 @@ impl From<TodoError> for ProgramError {
 }
 
 #[inline(always)]
-fn take_str_max<'a>(cursor: &mut IxCursor<'a>, max_bytes: usize) -> Result<&'a str, ProgramError> {
-    let s = cursor.take_str_u16()?;
+fn check_str_max(s: &str, max_bytes: usize) -> ProgramResult {
     if s.len() > max_bytes {
         return Err(ProgramError::InvalidInstructionData);
     }
-    Ok(s)
+    Ok(())
 }
 
 /// Entrypoint handling six instructions:
 /// - `0`: `CreateBoard { title }`
 /// - `1`: `AddTask { due_at, body, tag }`
-/// - `2`: `UpdateTask { index, status, body, tag_action }` (`0`=keep, `1`=clear, `2`=set)
+/// - `2`: `UpdateTask(UpdateTaskParams)`
 /// - `3`: `PruneCompleted` (drops `Done` tasks in place, shrinks and refunds rent to owner)
 /// - `4`: `SetArchived { archived }`
 /// - `5`: `CloseBoard` (returns rent to owner, writes close marker and closes account)
@@ -62,29 +66,24 @@ pub fn process_instruction(
     accounts: &mut [AccountView],
     data: &[u8],
 ) -> ProgramResult {
-    let mut cursor = IxCursor::new(data);
-    match cursor.take::<u8>()? {
-        0 => create_board(program_id, accounts, cursor),
-        1 => add_task(program_id, accounts, cursor),
-        2 => update_task(program_id, accounts, cursor),
-        3 => prune_completed(program_id, accounts, cursor),
-        4 => set_archived(program_id, accounts, cursor),
-        5 => close_board(program_id, accounts, cursor),
-        _ => Err(ProgramError::InvalidInstructionData),
+    match decode_ix::<TodoIx>(data)? {
+        TodoIxRef::CreateBoard { title } => create_board(program_id, accounts, title),
+        TodoIxRef::AddTask { due_at, body, tag } => {
+            add_task(program_id, accounts, due_at, body, tag)
+        }
+        TodoIxRef::UpdateTask(params) => update_task(program_id, accounts, params),
+        TodoIxRef::PruneCompleted => prune_completed(program_id, accounts),
+        TodoIxRef::SetArchived { archived } => set_archived(program_id, accounts, archived),
+        TodoIxRef::CloseBoard => close_board(program_id, accounts),
     }
 }
 
 #[inline(never)]
-fn create_board(
-    program_id: &Address,
-    accounts: &mut [AccountView],
-    mut cursor: IxCursor<'_>,
-) -> ProgramResult {
+fn create_board(program_id: &Address, accounts: &mut [AccountView], title: &str) -> ProgramResult {
     let [board, owner, payer, system_program] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
-    let title = take_str_max(&mut cursor, logic::MAX_TITLE_BYTES)?;
-    cursor.finish()?;
+    check_str_max(title, logic::MAX_TITLE_BYTES)?;
 
     let owner_addr = *require_signer(owner)?;
     require_distinct(&[board.address(), &owner_addr])?;
@@ -135,23 +134,17 @@ fn verify_board_access(
 fn add_task(
     program_id: &Address,
     accounts: &mut [AccountView],
-    mut cursor: IxCursor<'_>,
+    due_at: FixedOption<i64>,
+    body: &str,
+    tag: Option<&str>,
 ) -> ProgramResult {
     let [board, owner, payer, system_program] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
-    let due_at = if cursor.take::<bool>()? {
-        FixedOption::some(cursor.take::<i64>()?)
-    } else {
-        FixedOption::none()
-    };
-    let body = take_str_max(&mut cursor, logic::MAX_BODY_BYTES)?;
-    let tag = if cursor.take::<bool>()? {
-        Some(take_str_max(&mut cursor, logic::MAX_TAG_BYTES)?)
-    } else {
-        None
-    };
-    cursor.finish()?;
+    check_str_max(body, logic::MAX_BODY_BYTES)?;
+    if let Some(t) = tag {
+        check_str_max(t, logic::MAX_TAG_BYTES)?;
+    }
 
     let owner_addr = *require_signer(owner)?;
     let board_addr = *board.address();
@@ -194,43 +187,29 @@ fn add_task(
     Ok(())
 }
 
-fn parse_status(cursor: &mut IxCursor<'_>) -> Result<TaskStatus, ProgramError> {
-    match cursor.take::<u8>()? {
-        0 => Ok(TaskStatus::Open),
-        1 => Ok(TaskStatus::Blocked {
-            reason_code: cursor.take::<u16>()?,
-            blocked_by: cursor.take::<Address>()?,
-        }),
-        2 => Ok(TaskStatus::Done {
-            completed_at: cursor.take::<i64>()?,
-        }),
-        _ => Err(ProgramError::InvalidInstructionData),
-    }
-}
-
 #[inline(never)]
 fn update_task(
     program_id: &Address,
     accounts: &mut [AccountView],
-    mut cursor: IxCursor<'_>,
+    params: UpdateTaskParamsRef<'_>,
 ) -> ProgramResult {
     let [board, owner, payer, system_program] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
-    let index = cursor.take::<u32>()?;
-    let new_status = parse_status(&mut cursor)?;
-    let new_body = if cursor.take::<bool>()? {
-        Some(take_str_max(&mut cursor, logic::MAX_BODY_BYTES)?)
-    } else {
-        None
+    let index = params.index();
+    let new_status = params.status()?;
+    let new_body = params.body()?;
+    if let Some(body) = new_body {
+        check_str_max(body, logic::MAX_BODY_BYTES)?;
+    }
+    let new_tag_action = match params.tag()? {
+        TagActionRef::Keep => None,
+        TagActionRef::Clear => Some(None),
+        TagActionRef::Set { value } => {
+            check_str_max(value, logic::MAX_TAG_BYTES)?;
+            Some(Some(value))
+        }
     };
-    let new_tag_action = match cursor.take::<u8>()? {
-        0 => None,
-        1 => Some(None),
-        2 => Some(Some(take_str_max(&mut cursor, logic::MAX_TAG_BYTES)?)),
-        _ => return Err(ProgramError::InvalidInstructionData),
-    };
-    cursor.finish()?;
 
     let owner_addr = *require_signer(owner)?;
     let board_addr = *board.address();
@@ -283,15 +262,10 @@ fn update_task(
 }
 
 #[inline(never)]
-fn prune_completed(
-    program_id: &Address,
-    accounts: &mut [AccountView],
-    cursor: IxCursor<'_>,
-) -> ProgramResult {
+fn prune_completed(program_id: &Address, accounts: &mut [AccountView]) -> ProgramResult {
     let [board, owner] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
-    cursor.finish()?;
 
     let owner_addr = *require_signer(owner)?;
     let board_addr = *board.address();
@@ -335,13 +309,11 @@ fn prune_completed(
 fn set_archived(
     program_id: &Address,
     accounts: &mut [AccountView],
-    mut cursor: IxCursor<'_>,
+    archived: bool,
 ) -> ProgramResult {
     let [board, owner] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
-    let archived = cursor.take::<bool>()?;
-    cursor.finish()?;
 
     let owner_addr = *require_signer(owner)?;
     let board_addr = *board.address();
@@ -364,15 +336,10 @@ fn set_archived(
 }
 
 #[inline(never)]
-fn close_board(
-    program_id: &Address,
-    accounts: &mut [AccountView],
-    cursor: IxCursor<'_>,
-) -> ProgramResult {
+fn close_board(program_id: &Address, accounts: &mut [AccountView]) -> ProgramResult {
     let [board, owner, destination] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
-    cursor.finish()?;
 
     let owner_addr = *require_signer(owner)?;
     let board_addr = *board.address();

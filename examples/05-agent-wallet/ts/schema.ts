@@ -3,15 +3,11 @@
 import { b, type Infer, type InferInput } from 'blubber-client';
 import { kitAccount, type AddressLike } from 'blubber-client/kit';
 
-export const SessionStatusSuspendedSchema = b.fixedStruct({
-  suspended_at: b.i64(),
-});
-export type SessionStatusSuspended = Infer<typeof SessionStatusSuspendedSchema>;
-export type SessionStatusSuspendedInput = InferInput<typeof SessionStatusSuspendedSchema>;
-
 export const SessionStatusSchema = b.fixedEnum([
   b.unit('Active', 0),
-  b.tuple('Suspended', 1, SessionStatusSuspendedSchema),
+  b.variant('Suspended', 1, {
+    suspended_at: b.i64(),
+  }),
 ], { padded: true });
 export type SessionStatus = Infer<typeof SessionStatusSchema>;
 export type SessionStatusInput = InferInput<typeof SessionStatusSchema>;
@@ -36,22 +32,14 @@ export const AgentSessionSchema = b.struct({
 export type AgentSession = Infer<typeof AgentSessionSchema>;
 export type AgentSessionInput = InferInput<typeof AgentSessionSchema>;
 
-export const ProposalStatusExecutedSchema = b.fixedStruct({
-  executed_at: b.i64(),
-});
-export type ProposalStatusExecuted = Infer<typeof ProposalStatusExecutedSchema>;
-export type ProposalStatusExecutedInput = InferInput<typeof ProposalStatusExecutedSchema>;
-
-export const ProposalStatusRejectedSchema = b.fixedStruct({
-  rejected_at: b.i64(),
-});
-export type ProposalStatusRejected = Infer<typeof ProposalStatusRejectedSchema>;
-export type ProposalStatusRejectedInput = InferInput<typeof ProposalStatusRejectedSchema>;
-
 export const ProposalStatusSchema = b.fixedEnum([
   b.unit('Pending', 0),
-  b.tuple('Executed', 1, ProposalStatusExecutedSchema),
-  b.tuple('Rejected', 2, ProposalStatusRejectedSchema),
+  b.variant('Executed', 1, {
+    executed_at: b.i64(),
+  }),
+  b.variant('Rejected', 2, {
+    rejected_at: b.i64(),
+  }),
 ], { padded: true });
 export type ProposalStatus = Infer<typeof ProposalStatusSchema>;
 export type ProposalStatusInput = InferInput<typeof ProposalStatusSchema>;
@@ -70,6 +58,74 @@ export const ProposalSchema = b.struct({
 });
 export type Proposal = Infer<typeof ProposalSchema>;
 export type ProposalInput = InferInput<typeof ProposalSchema>;
+
+export const SpendLimitEntrySchema = b.fixedStruct({
+  mint: b.address(),
+  per_tx_cap: b.u64(),
+  window_cap: b.u64(),
+  window_secs: b.i64(),
+});
+export type SpendLimitEntry = Infer<typeof SpendLimitEntrySchema>;
+export type SpendLimitEntryInput = InferInput<typeof SpendLimitEntrySchema>;
+
+export const RegisterSessionParamsSchema = b.struct({
+  agent: b.address(),
+  expires_at: b.fixedOption(b.i64()),
+  active: b.bool(),
+  label: b.str(),
+  allowed_programs: b.list(b.address()),
+  mint_limits: b.list(SpendLimitEntrySchema),
+});
+export type RegisterSessionParams = Infer<typeof RegisterSessionParamsSchema>;
+export type RegisterSessionParamsInput = InferInput<typeof RegisterSessionParamsSchema>;
+
+export const ProposeEscalationParamsSchema = b.struct({
+  mint: b.address(),
+  destination: b.address(),
+  amount: b.u64(),
+  expires_at: b.i64(),
+  memo: b.str(),
+  calldata: b.list(b.u8()),
+});
+export type ProposeEscalationParams = Infer<typeof ProposeEscalationParamsSchema>;
+export type ProposeEscalationParamsInput = InferInput<typeof ProposeEscalationParamsSchema>;
+
+export const WalletIxSchema = b.enum([
+  b.variant('InitWallet', 0, {
+    salt: b.u64(),
+    threshold: b.u8(),
+    guardians: b.list(b.address()),
+  }),
+  b.tuple('RegisterSession', 1, RegisterSessionParamsSchema),
+  b.variant('RevokeSession', 2, {
+    agent: b.address(),
+  }),
+  b.variant('AgentSpend', 3, {
+    mint: b.address(),
+    amount: b.u64(),
+  }),
+  b.tuple('ProposeEscalation', 4, ProposeEscalationParamsSchema),
+  b.variant('ApproveEscalation', 5, {
+    proposal_id: b.u64(),
+  }),
+  b.variant('ExecuteEscalation', 6, {
+    proposal_id: b.u64(),
+  }),
+  b.variant('UpdateGuardians', 7, {
+    new_threshold: b.u8(),
+    guardians: b.list(b.address()),
+  }),
+  b.unit('PruneProposals', 8),
+  b.variant('SetPaused', 9, {
+    paused: b.bool(),
+  }),
+  b.unit('CloseWallet', 10),
+  b.variant('RejectEscalation', 11, {
+    proposal_id: b.u64(),
+  }),
+]);
+export type WalletIx = Infer<typeof WalletIxSchema>;
+export type WalletIxInput = InferInput<typeof WalletIxSchema>;
 
 /**
  * Single-PDA AI-agent smart account and guardian multisig

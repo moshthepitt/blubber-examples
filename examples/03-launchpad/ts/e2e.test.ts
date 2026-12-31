@@ -16,6 +16,7 @@ import {
   type TransactionSigner,
 } from '@solana/kit';
 import { litesvmConnection } from '@solana/kit-plugin-litesvm';
+import { BlubberError } from 'blubber-client';
 import {
   buyInstruction,
   findCurvePda,
@@ -62,7 +63,7 @@ describe('03-launchpad off-chain codec, variable enum & AccountsRegistry', () =>
       tags: ['defi'],
       fee_splits: [{ recipient: addr, share_bps: 5_000 }],
       presale_allowlist: [],
-      graduation_target: { __kind: 'CustomDex', value: { label: 'meteora-dlmm', pool: addr } },
+      graduation_target: { __kind: 'CustomDex', label: 'meteora-dlmm', pool: addr },
     });
 
     const dispatched = AccountsRegistry.decode(curveBytes);
@@ -70,10 +71,8 @@ describe('03-launchpad off-chain codec, variable enum & AccountsRegistry', () =>
     if (dispatched.namespace === Curve.namespace) {
       assert.deepEqual(dispatched.data.graduation_target, {
         __kind: 'CustomDex',
-        value: {
-          label: 'meteora-dlmm',
-          pool: addr,
-        },
+        label: 'meteora-dlmm',
+        pool: addr,
       });
     }
     assert.equal(AccountsRegistry.accounts.length, 2);
@@ -155,7 +154,7 @@ describe('03-launchpad live LiteSVM E2E', () => {
           buyer: buyer.address,
           maxSol: -1n,
         }),
-      RangeError,
+      (err: unknown) => err instanceof BlubberError && err.kind === 'ArithmeticOverflow',
     );
     assert.throws(
       () =>
@@ -166,7 +165,7 @@ describe('03-launchpad live LiteSVM E2E', () => {
           buyer: buyer.address,
           maxSol: 1n << 64n,
         }),
-      RangeError,
+      (err: unknown) => err instanceof BlubberError && err.kind === 'ArithmeticOverflow',
     );
     assert.throws(
       () =>
@@ -181,7 +180,7 @@ describe('03-launchpad live LiteSVM E2E', () => {
           graduationSolThreshold: 1n,
           protocolName: 'Bad',
         }),
-      RangeError,
+      (err: unknown) => err instanceof BlubberError && err.kind === 'ArithmeticOverflow',
     );
 
     await send(
@@ -391,10 +390,8 @@ describe('03-launchpad live LiteSVM E2E', () => {
     assert.equal(full.data.graduation_ts, 1_800_000_000n);
     assert.deepEqual(full.data.graduation_target, {
       __kind: 'CustomDex',
-      value: {
-        label: 'meteora-dlmm',
-        pool: pool.address,
-      },
+      label: 'meteora-dlmm',
+      pool: pool.address,
     });
 
     // 3. Launch a second curve, buy to threshold, and graduate to Raydium.
@@ -437,7 +434,7 @@ describe('03-launchpad live LiteSVM E2E', () => {
     const raydiumCurve = await curveKit.fetch(client, raydiumCurvePda);
     assert.deepEqual(raydiumCurve.data.graduation_target, {
       __kind: 'Raydium',
-      value: { pool: pool.address },
+      pool: pool.address,
     });
 
     // 4. Batch fixed-prefix fetch & raw-wire view across both Curves.

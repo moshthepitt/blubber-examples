@@ -3,11 +3,11 @@
 
 #![forbid(unsafe_code)]
 
-use blubber::WireAddress;
+use blubber::{Schema, WireAddress};
 use blubber_example_percolator::engine::{self, EngineError, ADL_SCALE, MAX_ORACLE_PRICE_CAP_BPS};
 use blubber_example_percolator::{
-    Clearinghouse, DomainId, DomainState, PositionLeg, TraderAccount, TraderAccountInit,
-    TraderAccountV1, TraderAccountV1Init,
+    Clearinghouse, DomainId, DomainState, PercolatorIx, PositionLeg, TraderAccount,
+    TraderAccountInit, TraderAccountV1, TraderAccountV1Init,
 };
 use proptest::prelude::*;
 
@@ -20,8 +20,14 @@ fn generated_ts_and_codama_match_rustc_contracts() {
         TraderAccountV1::EXPORT,
         TraderAccount::EXPORT,
     ];
-    test_support::assert_ts_contract_matches(ts, &exports);
-    test_support::assert_codama_contract_matches(codama, &exports, "./schema.ts");
+    let types = [PercolatorIx::WIRE_DESCRIPTOR];
+    test_support::assert_ts_contract_matches_with_types(ts, &exports, &types);
+    test_support::assert_codama_contract_matches_with_types(
+        codama,
+        &exports,
+        &types,
+        "./schema.ts",
+    );
 }
 
 #[test]

@@ -194,18 +194,16 @@ fn apply_portfolio_trade(
 pub(crate) fn ix_trade(
     program_id: &Address,
     accounts: &mut [AccountView],
-    mut cur: IxCursor<'_>,
+    side: TradeSide,
+    outcome: u8,
+    amount: u64,
+    limit: u64,
 ) -> ProgramResult {
     let [market, portfolio, vault_ata, trader_ata, trader, system_program, token_program] =
         accounts
     else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
-    let side = TradeSide::from_u8(cur.take::<u8>()?)?;
-    let outcome = cur.take::<u8>()?;
-    let amount = cur.take::<u64>()?;
-    let limit = cur.take::<u64>()?;
-    cur.finish()?;
 
     let trader_addr = *require_signer(trader)?;
     let (market_addr, portfolio_addr) = (*market.address(), *portfolio.address());
@@ -286,13 +284,11 @@ pub(crate) fn ix_trade(
 pub(crate) fn ix_release_collateral(
     program_id: &Address,
     accounts: &mut [AccountView],
-    mut cur: IxCursor<'_>,
+    requested: u64,
 ) -> ProgramResult {
     let [market, portfolio, vault_ata, owner_ata, owner, token_program] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
-    let requested = cur.take::<u64>()?;
-    cur.finish()?;
 
     let owner_addr = *require_signer(owner)?;
     let (market_addr, portfolio_addr) = (*market.address(), *portfolio.address());

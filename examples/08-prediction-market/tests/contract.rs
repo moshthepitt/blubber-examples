@@ -5,17 +5,17 @@
 
 use std::collections::BTreeMap;
 
-use blubber::{Address, FixedOption};
+use blubber::{Address, FixedOption, Schema};
 use blubber_example_prediction_market::logic::{
     self, MAX_FEE_BPS, MAX_RESERVE, MAX_TOTAL_SETS, MIN_RESERVE, SCALE,
 };
 use blubber_example_prediction_market::{
-    Market, MarketInit, MarketPositionInit, ResolutionStateInit, ResolutionStateRef, UserPortfolio,
-    UserPortfolioInit,
+    Market, MarketInit, MarketIx, MarketPositionInit, ResolutionStateInit, ResolutionStateRef,
+    UserPortfolio, UserPortfolioInit,
 };
 use borsh::{BorshDeserialize, BorshSerialize};
 use proptest::prelude::*;
-use test_support::assert_ts_contract_matches;
+use test_support::assert_ts_contract_matches_with_types;
 use test_support::bench::{mainnet_rent_lamports, RentTable};
 
 const HEADER_LEN: usize = 16;
@@ -29,9 +29,10 @@ fn addr(seed: u8) -> Address {
 
 #[test]
 fn generated_ts_matches_rustc_contract() {
-    assert_ts_contract_matches(
+    assert_ts_contract_matches_with_types(
         include_str!("../ts/schema.ts"),
         &[Market::EXPORT, UserPortfolio::EXPORT],
+        &[MarketIx::WIRE_DESCRIPTOR],
     );
 }
 

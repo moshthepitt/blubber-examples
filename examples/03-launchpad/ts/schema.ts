@@ -10,26 +10,70 @@ export const FeeShareSchema = b.fixedStruct({
 export type FeeShare = Infer<typeof FeeShareSchema>;
 export type FeeShareInput = InferInput<typeof FeeShareSchema>;
 
-export const GraduationTargetRaydiumSchema = b.fixedStruct({
-  pool: b.address(),
-});
-export type GraduationTargetRaydium = Infer<typeof GraduationTargetRaydiumSchema>;
-export type GraduationTargetRaydiumInput = InferInput<typeof GraduationTargetRaydiumSchema>;
-
-export const GraduationTargetCustomDexSchema = b.struct({
-  label: b.str(),
-  pool: b.address(),
-});
-export type GraduationTargetCustomDex = Infer<typeof GraduationTargetCustomDexSchema>;
-export type GraduationTargetCustomDexInput = InferInput<typeof GraduationTargetCustomDexSchema>;
-
 export const GraduationTargetSchema = b.enum([
   b.unit('Pending', 0),
-  b.tuple('Raydium', 1, GraduationTargetRaydiumSchema),
-  b.tuple('CustomDex', 2, GraduationTargetCustomDexSchema),
+  b.variant('Raydium', 1, {
+    pool: b.address(),
+  }),
+  b.variant('CustomDex', 2, {
+    label: b.str(),
+    pool: b.address(),
+  }),
 ]);
 export type GraduationTarget = Infer<typeof GraduationTargetSchema>;
 export type GraduationTargetInput = InferInput<typeof GraduationTargetSchema>;
+
+export const InitGlobalParamsSchema = b.struct({
+  fee_vault: b.address(),
+  default_fee_bps: b.u16(),
+  initial_virtual_sol: b.u64(),
+  initial_virtual_tokens: b.u64(),
+  graduation_sol_threshold: b.u64(),
+  protocol_name: b.str(),
+});
+export type InitGlobalParams = Infer<typeof InitGlobalParamsSchema>;
+export type InitGlobalParamsInput = InferInput<typeof InitGlobalParamsSchema>;
+
+export const LaunchCurveParamsSchema = b.struct({
+  name: b.str(),
+  symbol: b.str(),
+  uri: b.str(),
+  fee_splits: b.list(FeeShareSchema),
+});
+export type LaunchCurveParams = Infer<typeof LaunchCurveParamsSchema>;
+export type LaunchCurveParamsInput = InferInput<typeof LaunchCurveParamsSchema>;
+
+export const GraduateChoiceSchema = b.enum([
+  b.variant('Raydium', 0, {
+    pool: b.address(),
+  }),
+  b.variant('CustomDex', 1, {
+    label: b.str(),
+    pool: b.address(),
+  }),
+]);
+export type GraduateChoice = Infer<typeof GraduateChoiceSchema>;
+export type GraduateChoiceInput = InferInput<typeof GraduateChoiceSchema>;
+
+export const LaunchpadIxSchema = b.enum([
+  b.tuple('InitGlobal', 0, InitGlobalParamsSchema),
+  b.tuple('LaunchCurve', 1, LaunchCurveParamsSchema),
+  b.variant('SetPresaleCap', 2, {
+    buyer: b.address(),
+    max_sol: b.u64(),
+  }),
+  b.variant('Buy', 3, {
+    sol_in: b.u64(),
+    min_tokens_out: b.u64(),
+  }),
+  b.variant('UpdateMetadata', 4, {
+    uri: b.str(),
+    tag: b.option(b.str()),
+  }),
+  b.tuple('Graduate', 5, GraduateChoiceSchema),
+]);
+export type LaunchpadIx = Infer<typeof LaunchpadIxSchema>;
+export type LaunchpadIxInput = InferInput<typeof LaunchpadIxSchema>;
 
 /** Singleton launchpad settings PDA (`seeds = [b"global"]`). */
 export const GlobalConfig = b.account('GlobalConfig', {

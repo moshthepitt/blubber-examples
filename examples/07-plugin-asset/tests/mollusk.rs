@@ -3,9 +3,11 @@
 #![forbid(unsafe_code)]
 
 use blubber::pinocchio_sdk::error::ProgramError;
-use blubber::{Error, ErrorKind};
+use blubber::{Error, ErrorKind, FixedOption, Schema};
 use blubber_example_plugin_asset::{
-    Asset, AssetPluginRef, AttrValueRef, ItemStack, PluginAssetError, PluginId, ASSET_SEED,
+    Asset, AssetIx, AssetIxInit, AssetPluginInit, AssetPluginRef, AttrValueInit, AttrValueRef,
+    CreateAssetParamsInit, Creator, EditPluginOpInit, ItemStack, PluginAssetError, PluginId,
+    SetAttributeParamsInit, SetPluginParamsInit, TagOpInit, UpdateMetadataParamsInit, ASSET_SEED,
 };
 use mollusk_svm::result::Check;
 use mollusk_svm::Mollusk;
@@ -16,7 +18,7 @@ use solana_sdk_ids::system_program::ID as SYSTEM;
 use test_support::bench::CuTable;
 use test_support::{
     assert_rejected_atomically, assert_rejected_custom, find_non_canonical_pda, mollusk_for,
-    push_u16_bytes, push_u16_str, rent_exempt_minimum, system_account, to_blubber_addr,
+    rent_exempt_minimum, system_account, to_blubber_addr,
 };
 
 const PROGRAM: Pubkey = Pubkey::new_from_array([0x71; 32]);
@@ -42,14 +44,8 @@ fn asset_pda(update_authority: &Pubkey, asset_id: u64) -> (Pubkey, u8) {
     )
 }
 
-fn push_opt_u16(buf: &mut Vec<u8>, opt: Option<u16>) {
-    match opt {
-        Some(v) => {
-            buf.push(1);
-            buf.extend_from_slice(&v.to_le_bytes());
-        }
-        None => buf.push(0),
-    }
+fn encode_ix(ix: &AssetIxInit<'_>) -> Vec<u8> {
+    AssetIx::encode_vec(ix).expect("encode AssetIx")
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -64,19 +60,6 @@ fn ix_create_asset(
     uri: &str,
     spare_bytes: u32,
 ) -> Instruction {
-    let mut data = vec![0];
-    data.extend_from_slice(&asset_id.to_le_bytes());
-    data.extend_from_slice(owner.as_ref());
-    match collection {
-        Some(c) => {
-            data.push(1);
-            data.extend_from_slice(c.as_ref());
-        }
-        None => data.push(0),
-    }
-    push_u16_str(&mut data, name);
-    push_u16_str(&mut data, uri);
-    data.extend_from_slice(&spare_bytes.to_le_bytes());
     Instruction {
         program_id: PROGRAM,
         accounts: vec![
@@ -85,7 +68,14 @@ fn ix_create_asset(
             AccountMeta::new(payer, true),
             AccountMeta::new_readonly(SYSTEM, false),
         ],
-        data,
+        data: encode_ix(&AssetIxInit::CreateAsset(CreateAssetParamsInit {
+            asset_id,
+            owner: to_blubber_addr(owner),
+            collection: collection.map(to_blubber_addr).into(),
+            spare_bytes,
+            name,
+            uri,
+        })),
     }
 }
 
@@ -103,32 +93,11 @@ fn ix_update_metadata(
     uri: Option<&str>,
     tag: TagArg<'_>,
 ) -> Instruction {
-    let mut data = vec![1];
-    match name {
-        Some(n) => {
-            data.push(1);
-            push_u16_str(&mut data, n);
-        }
-        None => data.push(0),
-    }
-    match uri {
-        Some(u) => {
-            data.push(1);
-            push_u16_str(&mut data, u);
-        }
-        None => data.push(0),
-    }
-    match tag {
-        TagArg::None => data.push(0),
-        TagArg::Add(t) => {
-            data.push(1);
-            push_u16_str(&mut data, t);
-        }
-        TagArg::Remove(t) => {
-            data.push(2);
-            push_u16_str(&mut data, t);
-        }
-    }
+    let tag_op = match tag {
+        TagArg::None => TagOpInit::None,
+        TagArg::Add(t) => TagOpInit::Add(t),
+        TagArg::Remove(t) => TagOpInit::Remove(t),
+    };
     Instruction {
         program_id: PROGRAM,
         accounts: vec![
@@ -137,7 +106,11 @@ fn ix_update_metadata(
             AccountMeta::new(payer, true),
             AccountMeta::new_readonly(SYSTEM, false),
         ],
-        data,
+        data: encode_ix(&AssetIxInit::UpdateMetadata(UpdateMetadataParamsInit {
+            name,
+            uri,
+            tag_op,
+        })),
     }
 }
 
@@ -158,44 +131,14 @@ fn ix_set_attribute(
     value: Option<AttrArg<'_>>,
     expected_edit_gen: Option<u16>,
 ) -> Instruction {
-    let mut data = vec![2];
-    push_u16_str(&mut data, key);
-    match value {
-        None => data.push(0),
-        Some(v) => {
-            data.push(1);
-            match v {
-                AttrArg::Int(n) => {
-                    data.push(0);
-                    data.extend_from_slice(&n.to_le_bytes());
-                }
-                AttrArg::Uint(n) => {
-                    data.push(1);
-                    data.extend_from_slice(&n.to_le_bytes());
-                }
-                AttrArg::Bool(b) => {
-                    data.push(2);
-                    data.push(u8::from(b));
-                }
-                AttrArg::Text(s) => {
-                    data.push(3);
-                    push_u16_str(&mut data, s);
-                }
-                AttrArg::Address(a) => {
-                    data.push(4);
-                    data.extend_from_slice(a.as_ref());
-                }
-                AttrArg::Item(it) => {
-                    data.push(5);
-                    data.extend_from_slice(&it.item_id.to_le_bytes());
-                    data.extend_from_slice(&it.qty.to_le_bytes());
-                    data.extend_from_slice(&it.durability.to_le_bytes());
-                    data.extend_from_slice(&it.level.to_le_bytes());
-                }
-            }
-        }
-    }
-    push_opt_u16(&mut data, expected_edit_gen);
+    let value = value.map(|v| match v {
+        AttrArg::Int(n) => AttrValueInit::Int(n),
+        AttrArg::Uint(n) => AttrValueInit::Uint(n),
+        AttrArg::Bool(b) => AttrValueInit::Bool(b),
+        AttrArg::Text(s) => AttrValueInit::Text(s),
+        AttrArg::Address(a) => AttrValueInit::Address(to_blubber_addr(a)),
+        AttrArg::Item(it) => AttrValueInit::Item(it),
+    });
     Instruction {
         program_id: PROGRAM,
         accounts: vec![
@@ -204,7 +147,11 @@ fn ix_set_attribute(
             AccountMeta::new(payer, true),
             AccountMeta::new_readonly(SYSTEM, false),
         ],
-        data,
+        data: encode_ix(&AssetIxInit::SetAttribute(SetAttributeParamsInit {
+            expected_edit_gen: FixedOption::from(expected_edit_gen),
+            key,
+            value,
+        })),
     }
 }
 
@@ -226,6 +173,16 @@ enum PluginArg<'a> {
     },
 }
 
+fn to_creators(creators: &[(Pubkey, u8)]) -> Vec<Creator> {
+    creators
+        .iter()
+        .map(|&(addr, share)| Creator {
+            address: to_blubber_addr(addr),
+            share,
+        })
+        .collect()
+}
+
 fn ix_set_plugin(
     asset: Pubkey,
     authority: Pubkey,
@@ -233,46 +190,38 @@ fn ix_set_plugin(
     plugin_id: u16,
     action: PluginArg<'_>,
 ) -> Instruction {
-    let mut data = vec![3];
-    data.extend_from_slice(&plugin_id.to_le_bytes());
-    match action {
-        PluginArg::Remove => data.push(0),
+    let creators_vec;
+    let plugin = match action {
+        PluginArg::Remove => None,
         PluginArg::FreezeDelegate {
             delegate,
             frozen,
             permanent,
-        } => {
-            data.push(1);
-            data.push(0);
-            data.extend_from_slice(delegate.as_ref());
-            data.push(u8::from(frozen));
-            data.push(u8::from(permanent));
-        }
+        } => Some(AssetPluginInit::FreezeDelegate {
+            delegate: to_blubber_addr(delegate),
+            frozen,
+            permanent,
+        }),
         PluginArg::Royalties {
             basis_points,
             creators,
         } => {
-            data.push(1);
-            data.push(1);
-            data.extend_from_slice(&basis_points.to_le_bytes());
-            data.push(u8::try_from(creators.len()).unwrap());
-            for (addr, share) in creators {
-                data.extend_from_slice(addr.as_ref());
-                data.push(*share);
-            }
+            creators_vec = to_creators(creators);
+            Some(AssetPluginInit::Royalties {
+                basis_points,
+                creators: &creators_vec,
+            })
         }
         PluginArg::AppData {
             authority: app_auth,
             schema_id,
             payload,
-        } => {
-            data.push(1);
-            data.push(2);
-            data.extend_from_slice(app_auth.as_ref());
-            data.extend_from_slice(&schema_id.to_le_bytes());
-            push_u16_bytes(&mut data, payload);
-        }
-    }
+        } => Some(AssetPluginInit::AppData {
+            authority: to_blubber_addr(app_auth),
+            schema_id,
+            payload,
+        }),
+    };
     Instruction {
         program_id: PROGRAM,
         accounts: vec![
@@ -281,7 +230,10 @@ fn ix_set_plugin(
             AccountMeta::new(payer, true),
             AccountMeta::new_readonly(SYSTEM, false),
         ],
-        data,
+        data: encode_ix(&AssetIxInit::SetPlugin(SetPluginParamsInit {
+            plugin_id: PluginId(plugin_id),
+            plugin,
+        })),
     }
 }
 
@@ -292,7 +244,9 @@ fn ix_edit_set_frozen(asset: Pubkey, delegate: Pubkey, frozen: bool) -> Instruct
             AccountMeta::new(asset, false),
             AccountMeta::new_readonly(delegate, true),
         ],
-        data: vec![4, 0, u8::from(frozen)],
+        data: encode_ix(&AssetIxInit::EditPlugin(EditPluginOpInit::SetFrozen {
+            frozen,
+        })),
     }
 }
 
@@ -303,13 +257,7 @@ fn ix_edit_royalties(
     basis_points: u16,
     creators: &[(Pubkey, u8)],
 ) -> Instruction {
-    let mut data = vec![4, 1];
-    data.extend_from_slice(&basis_points.to_le_bytes());
-    data.push(u8::try_from(creators.len()).unwrap());
-    for (addr, share) in creators {
-        data.extend_from_slice(addr.as_ref());
-        data.push(*share);
-    }
+    let creators = to_creators(creators);
     Instruction {
         program_id: PROGRAM,
         accounts: vec![
@@ -318,7 +266,10 @@ fn ix_edit_royalties(
             AccountMeta::new(payer, true),
             AccountMeta::new_readonly(SYSTEM, false),
         ],
-        data,
+        data: encode_ix(&AssetIxInit::EditPlugin(EditPluginOpInit::EditRoyalties {
+            basis_points,
+            creators: &creators,
+        })),
     }
 }
 
@@ -329,9 +280,6 @@ fn ix_edit_write_app_data(
     plugin_id: u16,
     payload: &[u8],
 ) -> Instruction {
-    let mut data = vec![4, 2];
-    data.extend_from_slice(&plugin_id.to_le_bytes());
-    push_u16_bytes(&mut data, payload);
     Instruction {
         program_id: PROGRAM,
         accounts: vec![
@@ -340,7 +288,10 @@ fn ix_edit_write_app_data(
             AccountMeta::new(payer, true),
             AccountMeta::new_readonly(SYSTEM, false),
         ],
-        data,
+        data: encode_ix(&AssetIxInit::EditPlugin(EditPluginOpInit::WriteAppData {
+            plugin_id: PluginId(plugin_id),
+            payload,
+        })),
     }
 }
 
@@ -356,11 +307,6 @@ fn ix_transfer_item(
     expected_src_gen: Option<u16>,
     expected_dst_gen: Option<u16>,
 ) -> Instruction {
-    let mut data = vec![5];
-    push_u16_str(&mut data, key);
-    data.extend_from_slice(&qty.to_le_bytes());
-    push_opt_u16(&mut data, expected_src_gen);
-    push_opt_u16(&mut data, expected_dst_gen);
     Instruction {
         program_id: PROGRAM,
         accounts: vec![
@@ -371,20 +317,25 @@ fn ix_transfer_item(
             AccountMeta::new(payer, true),
             AccountMeta::new_readonly(SYSTEM, false),
         ],
-        data,
+        data: encode_ix(&AssetIxInit::TransferItem {
+            key,
+            qty,
+            expected_src_gen: FixedOption::from(expected_src_gen),
+            expected_dst_gen: FixedOption::from(expected_dst_gen),
+        }),
     }
 }
 
 fn ix_transfer_owner(asset: Pubkey, owner: Pubkey, new_owner: Pubkey) -> Instruction {
-    let mut data = vec![6];
-    data.extend_from_slice(new_owner.as_ref());
     Instruction {
         program_id: PROGRAM,
         accounts: vec![
             AccountMeta::new(asset, false),
             AccountMeta::new_readonly(owner, true),
         ],
-        data,
+        data: encode_ix(&AssetIxInit::TransferOwner {
+            new_owner: to_blubber_addr(new_owner),
+        }),
     }
 }
 
@@ -396,7 +347,7 @@ fn ix_close_asset(asset: Pubkey, owner: Pubkey, destination: Pubkey) -> Instruct
             AccountMeta::new_readonly(owner, true),
             AccountMeta::new(destination, false),
         ],
-        data: vec![7],
+        data: encode_ix(&AssetIxInit::CloseAsset),
     }
 }
 
@@ -2563,6 +2514,8 @@ fn harness_audit_create_and_set_attribute_passes() {
             Hint::Pda(0, &[ASSET_SEED, AUTHORITY.as_ref(), &77u64.to_le_bytes()]),
             Hint::AnySigner(2),
             Hint::AllowAlias(1, 2),
+            // 1 B enum tag + 77 B fixed params + 4 B `name` dir + 5 B `"Sword"` = 87 B before parent-delimited `uri` tail.
+            Hint::ParentDelimitedTail(87),
         ],
     );
 

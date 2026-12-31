@@ -17,7 +17,6 @@ pinocchio-system.workspace = true
 
 [dev-dependencies]
 blubber = { workspace = true, features = ["alloc"] }
-blubber-codegen.workspace = true
 mollusk-svm.workspace = true
 proptest.workspace = true
 solana-account.workspace = true

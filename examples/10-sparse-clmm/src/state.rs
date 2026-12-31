@@ -1,6 +1,6 @@
 //! On-chain Blubber account and record schemas for `10-sparse-clmm`.
 //!
-//! All four types (`BinId`, `BinState`, `Pool`, `Position`) use Blubber `0.8.0`'s
+//! All four types (`BinId`, `BinState`, `Pool`, `Position`) use Blubber `0.8.1`'s
 //! stateless `verus` mode directly (**zero** manual mirror structs).
 //!
 //! Layout sizes (100% Wire Format v2 compatible):

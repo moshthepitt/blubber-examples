@@ -21,6 +21,113 @@ export const SeatBalanceSchema = b.fixedStruct({
 export type SeatBalance = Infer<typeof SeatBalanceSchema>;
 export type SeatBalanceInput = InferInput<typeof SeatBalanceSchema>;
 
+export const CreateMarketParamsSchema = b.struct({
+  base_lot_size: b.u64(),
+  quote_lot_size: b.u64(),
+  tick_size: b.u64(),
+  taker_fee_bps: b.u16(),
+  label: b.str(),
+});
+export type CreateMarketParams = Infer<typeof CreateMarketParamsSchema>;
+export type CreateMarketParamsInput = InferInput<typeof CreateMarketParamsSchema>;
+
+export const OrderSideSchema = b.fixedEnum([
+  b.unit('Bid', 0),
+  b.unit('Ask', 1),
+]);
+export type OrderSide = Infer<typeof OrderSideSchema>;
+export type OrderSideInput = InferInput<typeof OrderSideSchema>;
+
+export const OrderTypeSchema = b.fixedEnum([
+  b.unit('Limit', 0),
+  b.unit('PostOnly', 1),
+  b.unit('ImmediateOrCancel', 2),
+  b.unit('FillOrKill', 3),
+]);
+export type OrderType = Infer<typeof OrderTypeSchema>;
+export type OrderTypeInput = InferInput<typeof OrderTypeSchema>;
+
+export const SelfTradeBehaviorSchema = b.fixedEnum([
+  b.unit('CancelMaker', 0),
+  b.unit('Abort', 1),
+]);
+export type SelfTradeBehavior = Infer<typeof SelfTradeBehaviorSchema>;
+export type SelfTradeBehaviorInput = InferInput<typeof SelfTradeBehaviorSchema>;
+
+export const PostOrderSchema = b.fixedStruct({
+  price_ticks: b.u64(),
+  base_lots: b.u64(),
+  client_order_id: b.u64(),
+});
+export type PostOrder = Infer<typeof PostOrderSchema>;
+export type PostOrderInput = InferInput<typeof PostOrderSchema>;
+
+export const BatchUpdateParamsSchema = b.struct({
+  side: OrderSideSchema,
+  cancel_keys: b.list(b.u128()),
+  post_orders: b.list(PostOrderSchema),
+});
+export type BatchUpdateParams = Infer<typeof BatchUpdateParamsSchema>;
+export type BatchUpdateParamsInput = InferInput<typeof BatchUpdateParamsSchema>;
+
+export const ReclaimTargetSchema = b.fixedEnum([
+  b.unit('Bids', 0),
+  b.unit('Asks', 1),
+  b.unit('Seats', 2),
+]);
+export type ReclaimTarget = Infer<typeof ReclaimTargetSchema>;
+export type ReclaimTargetInput = InferInput<typeof ReclaimTargetSchema>;
+
+export const ClobIxSchema = b.enum([
+  b.tuple('CreateMarket', 0, CreateMarketParamsSchema),
+  b.unit('OpenSeat', 1),
+  b.variant('Deposit', 2, {
+    base_amount: b.u64(),
+    quote_amount: b.u64(),
+  }),
+  b.variant('Withdraw', 3, {
+    base_amount: b.u64(),
+    quote_amount: b.u64(),
+  }),
+  b.variant('PlaceOrder', 4, {
+    side: OrderSideSchema,
+    order_type: OrderTypeSchema,
+    price_ticks: b.u64(),
+    base_lots: b.u64(),
+    client_order_id: b.u64(),
+    max_fills: b.u8(),
+    stp: SelfTradeBehaviorSchema,
+  }),
+  b.variant('CancelOrder', 5, {
+    side: OrderSideSchema,
+    order_key: b.u128(),
+  }),
+  b.tuple('BatchUpdate', 6, BatchUpdateParamsSchema),
+  b.variant('Swap', 7, {
+    side: OrderSideSchema,
+    limit_price_ticks: b.u64(),
+    base_lots: b.u64(),
+    max_in_atoms: b.u64(),
+    min_out_atoms: b.u64(),
+    max_fills: b.u8(),
+  }),
+  b.variant('ReclaimRent', 8, {
+    target: ReclaimTargetSchema,
+  }),
+  b.variant('CloseSeat', 9, {
+    seat_owner: b.address(),
+  }),
+  b.variant('WithdrawFees', 10, {
+    amount: b.u64(),
+  }),
+  b.variant('SetPaused', 11, {
+    paused: b.bool(),
+  }),
+  b.unit('CloseMarket', 12),
+]);
+export type ClobIx = Infer<typeof ClobIxSchema>;
+export type ClobIxInput = InferInput<typeof ClobIxSchema>;
+
 /**
  * Market configuration, SPL vault pointers, monotonic sequence counter, and
  * accounting totals. Fixed fields sit at the front so off-chain indexers can

@@ -8,7 +8,7 @@ This single-PDA (program-owned address) sparse CLMM (concentrated liquidity mark
 
 Measured in [`tests/contract.rs`](tests/contract.rs) at Solana's `6,960` lamports/byte rent rate:
 
-| Dimension | `10-sparse-clmm` (Blubber `0.8.0`) | Meteora DLMM | Orca Whirlpools (Legacy / 2025 Dynamic) | Raydium CLMM |
+| Dimension | `10-sparse-clmm` (Blubber `0.8.1`) | Meteora DLMM | Orca Whirlpools (Legacy / 2025 Dynamic) | Raydium CLMM |
 | --- | --- | --- | --- | --- |
 | Bytes per active bin / tick | **36 B/bin** (`price_q64` derived) | 144 B/bin (**4.0x larger**) | 113 B/tick | ~170 B/tick |
 | Pool: 10 sparse bins across 10 bands | **916 B (`0.00905 SOL`)** | 102,594 B (`0.72564 SOL`, **98.8% saved**) | Bins only: `0.704 SOL` (**99.3%**) / `0.027 SOL` (**81.6%**) | 10 arrays (`~0.72 SOL`) |
@@ -27,9 +27,9 @@ Measured live in Mollusk (`tests/mollusk.rs`) on one `Pool` PDA with 7 accounts 
 
 | Operation | `N = 10` bins | `N = 70` bins | `N = 300` bins |
 | --- | ---: | ---: | ---: |
-| `Swap` (1 bin) | `7,657 CU` | `11,991 CU` | `27,079 CU` |
-| `Swap` (5-bin sparse teleport, 200-bin span) | `24,442 CU` | `29,213 CU` | `44,621 CU` |
-| `AddLiquidity` (last batch) | `46,042 CU` | `36,265 CU` | `82,003 CU` |
+| `Swap` (1 bin) | `7,104 CU` | `7,598 CU` | `7,956 CU` |
+| `Swap` (5-bin sparse teleport, 200-bin span) | `23,817 CU` | `24,748 CU` | `25,426 CU` |
+| `AddLiquidity` (last batch) | `48,775 CU` | `34,857 CU` | `66,593 CU` |
 
 Peak SBF stack frame (`v0` & `v3`): `1,792 B` (`<= 3,840 B` gate). Verus (`--no-cheating --rlimit 60` via `cargo verus verify -p blubber-example-sparse-clmm`): `233` verified, `0` errors.
 

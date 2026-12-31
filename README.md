@@ -1,23 +1,23 @@
 # blubber-examples
 
-Eleven Solana programs built with [Pinocchio](https://github.com/anza-xyz/pinocchio) (`0.12`) and [`blubber`](https://crates.io/crates/blubber) (`0.8.0`), plus a drop-in library & `.so` for existing Anchor codebases. Calling them "examples" is a bit polite: across rent, `unsafe` code, heap survival, and formal proofs, they beat the storage layouts of most Solana mainnet protocols.
+Eleven Solana programs built with [Pinocchio](https://github.com/anza-xyz/pinocchio) (`0.12`) and [`blubber`](https://crates.io/crates/blubber) (`0.8.1`), plus a drop-in library & `.so` for existing Anchor codebases. Calling them "examples" is a bit polite: across rent, `unsafe` code, heap survival, and formal proofs, they beat the storage layouts of most Solana mainnet protocols.
 
 Solana teams have spent five years picking their poison: lock huge upfront rent in fixed `#[account(zero_copy)]` slabs full of zeroes, deserialize whole Borsh accounts onto Solana's 32 KiB heap until they crash out of memory, or spawn one PDA (program-owned address) per record and pay 128 bytes of account-header tax on every single item. Or, if you're feeling brave, write hundreds of `unsafe` pointer casts by hand and hope the audit catches the off-by-one.
 
-Every program in this repo does none of that. Accounts hold growable lists, maps, sets, and strings straight on raw `&mut [u8]` bytes, grow when they need space, and refund rent when they shrink. Every crate forbids `unsafe` (`#![forbid(unsafe_code)]`), runs with `0 B` heap (`#![no_std]`), stays under `2,496 B` peak SBF stack (Solana's limit is 4 KiB), generates its `@solana/kit` TypeScript client straight from Rust, and runs 22-vector compiled-`.so` adversarial audits plus live LiteSVM tests. Nine of them verify their core maths and custody rules straight on the compiled Rust with [Verus](https://github.com/verus-lang/verus) (`888` proofs total, `--no-cheating`), with `10-sparse-clmm` and `12-percolator` proving stateless `&mut [u8]` transitions directly via `#[blubber::account(verus)]` (`0` mirror structs).
+Every program in this repo does none of that. Accounts hold growable lists, maps, sets, and strings straight on raw `&mut [u8]` bytes, grow when they need space, and refund rent when they shrink. Every crate forbids `unsafe` (`#![forbid(unsafe_code)]`), runs with `0 B` heap (`#![no_std]`), stays at or under `2,496 B` peak SBF stack (Solana's limit is 4 KiB), generates its `@solana/kit` TypeScript client straight from Rust, and runs 22-vector compiled-`.so` adversarial audits plus live LiteSVM tests. Nine of them verify their core maths and custody rules straight on the compiled Rust with [Verus](https://github.com/verus-lang/verus) (`888` proofs total, `--no-cheating`), with `10-sparse-clmm` and `12-percolator` proving stateless `&mut [u8]` transitions directly via `#[blubber::account(verus)]` (`0` mirror structs).
 
 ## The scoreboard
 
-Every number below comes straight from `tests/contract.rs`, `tests/mollusk.rs`, and commit-pinned source counts in this repo:
+Every number below comes straight from `tests/contract.rs`, `tests/mollusk.rs`, and commit-pinned source counts in this repo. Shorthand used below: **CU** (compute units), **CPI** (cross-program call), **ATA** (standard token account), **ECS** (entity-component-system), **CLMM** (concentrated liquidity market maker), **PnL** (profit and loss), **ADL** (auto-deleveraging), and **TLV** (Token-2022 type-length-value extension).
 
 | Example | Mainnet incumbent(s) | Headline win | `unsafe` | Verus proofs |
 | --- | --- | --- | ---: | ---: |
 | [`04-clob`](examples/04-clob/README.md) | Phoenix v1, Manifest | Lower mature-book rent (`1.90 SOL` at 2,048/side), `O(1)` live tail shrink without `1M CU` tree defrags | **0** vs 18-30 | **63** |
-| [`05-agent-wallet`](examples/05-agent-wallet/README.md) | Squads v4 split PDAs, Swig Wallet | `1 PDA` (`0.154 SOL`) vs `105-129 PDAs` (`0.25-0.31 SOL`), `8,428 CU` spend incl. SPL CPI | **0** vs 396 | **25** |
+| [`05-agent-wallet`](examples/05-agent-wallet/README.md) | Squads v4 split PDAs, Swig Wallet | `1 PDA` (`0.154 SOL`) vs `105-129 PDAs` (`0.25-0.31 SOL`), `7,441 CU` spend incl. SPL CPI | **0** vs 396 | **25** |
 | [`06-anchor-dropin`](examples/06-anchor-dropin/README.md) | Anchor `#[account(zero_copy)]` | `90.5%` less rent at 20 entries; live same-PDA migration refunds `0.065 SOL` without leaving Anchor | **0** | - |
-| [`07-plugin-asset`](examples/07-plugin-asset/README.md) | Metaplex Core, fixed ECS, 1-PDA/item | Constant `27 B` attr update past 100 attrs (Core hits the `1,232 B` tx wall at 34), `0` burn leak vs `897,840` lamports | **0** vs 15 | **45** |
+| [`07-plugin-asset`](examples/07-plugin-asset/README.md) | Metaplex Core, fixed ECS, 1-PDA/item | Constant `29 B` attr update past 100 attrs (Core hits the `1,232 B` tx wall at 34), `0` burn leak vs `897,840` lamports | **0** vs 15 | **45** |
 | [`08-prediction-market`](examples/08-prediction-market/README.md) | `N`-mint + `N`-ATA markets, NegRisk | **19x** cheaper 100-outcome setup, **113x** cheaper for 1,000 `NO` traders (`1.78` vs `201.9 SOL`), `< 1 KiB` live odds | **0** | **81** |
-| [`09-margin-account`](examples/09-margin-account/README.md) | Drift, Kamino, Marginfi, Mango v4, Jupiter | `107 B` empty vs Drift's `4,376 B` (**94.8%** less), no 16-pos cap, live same-PDA `V1 -> V2` upgrade in `4,542 CU` | **0** vs 9-16 | **90** |
+| [`09-margin-account`](examples/09-margin-account/README.md) | Drift, Kamino, Marginfi, Mango v4, Jupiter | `107 B` empty vs Drift's `4,376 B` (**94.8%** less), no 16-pos cap, live same-PDA `V1 -> V2` upgrade in `4,339 CU` | **0** vs 9-16 | **90** |
 | [`10-sparse-clmm`](examples/10-sparse-clmm/README.md) | Meteora DLMM, Orca, Raydium CLMM | `36 B/bin` (**4x** denser than Meteora), **98.8%** less rent on 10 sparse bins, **97.2%** smaller positions, `#[blubber::account(verus)]` (`0` mirror structs) | **0** | **233** |
 | [`11-ore-clone`](examples/11-ore-clone/README.md) | ORE v4 (Steel) | Full ORE v4 rules in **1** miner PDA (`78.9%` less) + **1** rolling archive (`93.8%` less, `0` vs `525,600` PDAs/yr) | **0** vs 6 | **87** |
 | [`12-percolator`](examples/12-percolator/README.md) | Percolator-lean (`976 B` slab) | `136 B` empty trader PDA (**86.1%** smaller), dual SPL + Token-2022 vaults, `O(1)` ADL + lossless `wiped_epochs`, upstream `percolator-lean` Bug C-1 `V1 -> V2` `Handle::migrate`, `#[blubber::account(verus)]` (`0` mirror structs) | **0** | **256** |
@@ -34,19 +34,19 @@ Jump straight in:
 Limit, post-only, immediate-or-cancel, fill-or-kill, 16-op batch requotes, and crankless wallet-to-wallet swaps across 4 static PDAs with zero `unsafe` and no heap. At `64 B/order` and `72 B/seat` (zero tree pointers), it beats both Phoenix and Manifest once a book fills up (`1.90 SOL` at 2,048 orders/side; `9.42 SOL` at 10,000/side), pops 10 fills in one `pop_last_n` call, reclaims idle tail rent without Manifest's `1M CU` tree defrag, and proves 63 matching and custody rules in Verus.
 
 ### [`05-agent-wallet`](examples/05-agent-wallet/README.md) - Single-PDA AI-agent wallet: 0 `unsafe` vs Swig's 396
-Per-tx caps, rolling per-mint spend windows, program allowlists, and a guardian multisig nested 3 levels deep inside **one PDA**. Holds 20 agent sessions (80 mint limits) and 24 proposals for `0.154 SOL` instead of `0.25-0.31 SOL` across 105-129 split PDAs, runs `AgentSpend` incl. SPL Token CPI (cross-program call) in `8,428 CU`, edits spend windows in place with `0 B` heap where Borsh OOMs at `37.8 KiB`, and ships `0` `unsafe` (Swig Wallet uses `396` across `program/` and `state/`). Verified with 25 Verus proofs.
+Per-tx caps, rolling per-mint spend windows, program allowlists, and a guardian multisig nested 3 levels deep inside **one PDA**. Holds 20 agent sessions (80 mint limits) and 24 proposals for `0.154 SOL` instead of `0.25-0.31 SOL` across 105-129 split PDAs, runs `AgentSpend` incl. SPL Token CPI (cross-program call) in `7,441 CU`, edits spend windows in place with `0 B` heap where Borsh OOMs at `37.8 KiB`, and ships `0` `unsafe` (Swig Wallet uses `396` across `program/` and `state/`). Verified with 25 Verus proofs.
 
 ### [`06-anchor-dropin`](examples/06-anchor-dropin/README.md) - Cut Anchor rent 80-90% without leaving Anchor
 Fixed 256-slot `#[account(zero_copy)]` arrays lock `0.072 SOL` even when you only have 20 entries. Drop Blubber into your existing Anchor handler via `try_borrow_mut_data()?`, migrate live Borsh or zero-copy accounts at the exact same PDA address (`10,280 B -> 876 B`, refunding `0.065 SOL` on the spot), and generate `@solana/kit` and Codama clients.
 
 ### [`07-plugin-asset`](examples/07-plugin-asset/README.md) - Plugin NFT & RPG character that skips Metaplex Core's tx cliff and burn leak
-Metaplex Core re-sends the whole attribute list on every edit (hitting Solana's `1,232 B` tx cliff around 34 attributes) and leaves a 1-byte tombstone on burn that leaks `897,840` lamports forever. `07-plugin-asset` updates one attribute in a constant `27 B` past 100 attributes, drains `100%` of rent on close, runs `25.6 KiB` live edits with `0 B` heap where Borsh dies, cuts spawn rent `86.6%` vs fixed ECS arrays, ships `@solana/kit`, Codama, and `blubber-client/json`, and proves 45 rules in Verus.
+Metaplex Core re-sends the whole attribute list on every edit (hitting Solana's `1,232 B` tx cliff around 34 attributes) and leaves a 1-byte tombstone on burn that leaks `897,840` lamports forever. `07-plugin-asset` updates one attribute in a constant `29 B` past 100 attributes, drains `100%` of rent on close, runs `25.6 KiB` live edits with `0 B` heap where Borsh dies, cuts spawn rent `86.6%` vs fixed ECS arrays, ships `@solana/kit`, Codama, and `blubber-client/json`, and proves 45 rules in Verus.
 
 ### [`08-prediction-market`](examples/08-prediction-market/README.md) - 100-outcome prediction markets without 100 mints or 99 ATAs per `NO` bet
 Standard SPL-mint prediction markets burn `0.355 SOL` to open 100 outcomes and `201.9 SOL` across 1,000 `NO` traders (99 token accounts each) unless you bolt on a separate NegRisk adapter. This program runs `2` to `128` outcomes in one `Market` PDA (`19x` cheaper setup) and one global `UserPortfolio` PDA per trader (`113x` cheaper for `NO` traders), streams all 100 live odds in a `1,001 B` (`< 1 KiB`) RPC `dataSlice`, batches setup inside `1,232 B` txs, runs optimistic + arbiter disputes, and proves 81 rules in Verus.
 
 ### [`09-margin-account`](examples/09-margin-account/README.md) - Cross-margin perps starting at `107 B` instead of Drift's `4,376 B`
-Drift locks `0.03135 SOL` on every empty wallet and caps it at 16 positions; Kamino locks `3,344 B`; Marginfi locks `2,312 B`; Mango v4 wrote 16 `unsafe` blocks and dropped v1/v2 IDL compatibility. `09-margin-account` starts at `107 B` (`0.00164 SOL`, `94.8%` cheaper than Drift), grows at `10 B/spot` and `26 B/perp` with no 16-position cap, upgrades live `V1 -> V2` accounts at the exact same PDA in `4,542 CU`, isolates bad debt per market via `perp_surplus_e6`, and backs its risk engine with 90 Verus proofs.
+Drift locks `0.03135 SOL` on every empty wallet and caps it at 16 positions; Kamino locks `3,344 B`; Marginfi locks `2,312 B`; Mango v4 wrote 16 `unsafe` blocks and dropped v1/v2 IDL compatibility. `09-margin-account` starts at `107 B` (`0.00164 SOL`, `94.8%` cheaper than Drift), grows at `10 B/spot` and `26 B/perp` with no 16-position cap, upgrades live `V1 -> V2` accounts at the exact same PDA in `4,339 CU`, isolates bad debt per market via `perp_surplus_e6`, and backs its risk engine with 90 Verus proofs.
 
 ### [`10-sparse-clmm`](examples/10-sparse-clmm/README.md) - Single-PDA sparse CLMM: `4x` denser than Meteora, `98.8%` less rent
 Meteora DLMM locks `0.071 SOL` per 70-bin `BinArray` (non-refundable) and `0.057 SOL` per 70-bin `PositionV2`. Spread 10 active bins across 10 bands and you burn `0.726 SOL` on mostly zeroes. `10-sparse-clmm` derives `price_q64` on demand (`36 B/bin` vs Meteora's `144 B/bin`), runs 10 sparse bins in one `916 B` PDA (`0.00905 SOL`, `98.8%` cheaper), cuts 1-bin LP positions `97.2%` with no 70-bin cap, teleports swaps across 200 empty bins in 7 accounts, proves 0-atom share-inflation immunity in Verus (`233` proofs on stateless `#[blubber::account(verus)]`, `0` mirror structs), and ships a Carbon/Vixen Rust indexer.
@@ -68,18 +68,18 @@ Packs a board title and an unbounded list of variable-length tasks into one PDA 
 
 ## Security and verification
 
-Safety splits cleanly between Blubber `0.8.0`'s persistent `Handle` / `cpi_locked` / `rent_math` / `transform` guarantees and each handler's `blubber::guard::*` + Anza `pinocchio-token` / `pinocchio-token-2022` checks. Every Pinocchio example runs a Mollusk exploit suite, 22-vector compiled-`.so` adversarial audits, and live LiteSVM tests, stays well below Solana's 4 KiB stack limit (`<= 3,840 B` gate on both `v0` and `v3`), passes `cargo run -p xtask -- check-handlers` (`0` auth bypasses, `0` unlocked CPIs) and `check-docs`, and proves its core maths in Verus on `02`, `04`, `05`, `07`, `08`, `09`, `10`, `11`, and `12` (`888` verified items total). Read [`SECURITY.md`](SECURITY.md) for the exact threat model and Verus scope.
+Safety splits cleanly between Blubber `0.8.1`'s persistent `Handle` / `cpi_locked` / `rent_math` / `transform` / `decode_ix` guarantees and each handler's `blubber::guard::*` + Anza `pinocchio-token` / `pinocchio-token-2022` checks. Every Pinocchio example runs a Mollusk exploit suite, 22-vector compiled-`.so` adversarial audits, and live LiteSVM tests, stays well below Solana's 4 KiB stack limit (`<= 3,840 B` gate on both `v0` and `v3`), passes `cargo run -p xtask -- check-handlers` (`0` auth bypasses, `0` unlocked CPIs) and `check-docs`, and proves its core maths in Verus on `02`, `04`, `05`, `07`, `08`, `09`, `10`, `11`, and `12` (`888` verified items total). Read [`SECURITY.md`](SECURITY.md) for the exact threat model and Verus scope.
 
 | Example | Peak SBF stack (`<= 3,840 B` gate) | Verus proofs (`--no-cheating`) |
 | --- | ---: | ---: |
 | `01-todo-notes` | 1,600 B | - |
 | `02-allowlist-vault` | 1,280 B | 8 |
-| `03-launchpad` | 896 B | - |
+| `03-launchpad` | 960 B | - |
 | `04-clob` | 2,496 B | 63 |
 | `05-agent-wallet` | 1,600 B | 25 |
 | `06-anchor-dropin` | 2,048 B | - |
-| `07-plugin-asset` | 1,600 B | 45 |
-| `08-prediction-market` | 1,600 B | 81 |
+| `07-plugin-asset` | 1,664 B | 45 |
+| `08-prediction-market` | 2,048 B | 81 |
 | `09-margin-account` | 1,536 B | 90 |
 | `10-sparse-clmm` | 1,792 B | 233 |
 | `11-ore-clone` | 2,112 B | 87 |

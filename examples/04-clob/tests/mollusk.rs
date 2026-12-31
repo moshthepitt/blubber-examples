@@ -4,15 +4,16 @@
 #![forbid(unsafe_code)]
 
 use blubber::pinocchio_sdk::error::ProgramError;
-use blubber::{Error, ErrorKind};
+use blubber::{Error, ErrorKind, Schema};
 use blubber_example_clob::logic::{
     self, MarketParams, Side, BOOK_SPARE_BYTES, MAX_OPEN_ORDERS_PER_SEAT, RECLAIM_SPARE_THRESHOLD,
     SEAT_SPARE_BYTES,
 };
 use blubber_example_clob::{
-    market_params_seed, AsksBook, AsksBookInit, BidsBook, BidsBookInit, ClobError, MarketHeader,
-    MarketHeaderInit, OrderSlot, OrderType, SeatBalance, Seats, SeatsInit, SelfTradeBehavior,
-    ASKS_SEED, BIDS_SEED, MARKET_SEED, SEATS_SEED,
+    market_params_seed, AsksBook, AsksBookInit, BatchUpdateParamsInit, BidsBook, BidsBookInit,
+    ClobError, ClobIx, ClobIxInit, CreateMarketParamsInit, MarketHeader, MarketHeaderInit,
+    OrderSlot, OrderType, PostOrder, ReclaimTarget, SeatBalance, Seats, SeatsInit,
+    SelfTradeBehavior, ASKS_SEED, BIDS_SEED, MARKET_SEED, SEATS_SEED,
 };
 use mollusk_svm::result::Check;
 use mollusk_svm::Mollusk;
@@ -27,7 +28,7 @@ use test_support::spl::{
     spl_token_account, spl_token_account_with_state, token_balance, token_program_id,
 };
 use test_support::{
-    assert_rejected_atomically, find_non_canonical_pda, mollusk_for, push_u16_str, system_account,
+    assert_rejected_atomically, find_non_canonical_pda, mollusk_for, system_account,
     to_blubber_addr,
 };
 
@@ -172,11 +173,8 @@ fn setup_mollusk() -> Mollusk {
     mollusk
 }
 
-fn side_u8(side: Side) -> u8 {
-    match side {
-        Side::Bid => 0,
-        Side::Ask => 1,
-    }
+fn encode_ix(ix: &ClobIxInit<'_>) -> Vec<u8> {
+    ClobIx::encode_vec(ix).expect("encode ClobIx")
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -192,12 +190,6 @@ fn ix_create_market(
     taker_fee_bps: u16,
     label: &str,
 ) -> Instruction {
-    let mut data = vec![0];
-    data.extend_from_slice(&base_lot_size.to_le_bytes());
-    data.extend_from_slice(&quote_lot_size.to_le_bytes());
-    data.extend_from_slice(&tick_size.to_le_bytes());
-    data.extend_from_slice(&taker_fee_bps.to_le_bytes());
-    push_u16_str(&mut data, label);
     Instruction {
         program_id: PROGRAM,
         accounts: vec![
@@ -215,7 +207,13 @@ fn ix_create_market(
             AccountMeta::new_readonly(token_program_id(), false),
             AccountMeta::new_readonly(ata_program_id(), false),
         ],
-        data,
+        data: encode_ix(&ClobIxInit::CreateMarket(CreateMarketParamsInit {
+            base_lot_size,
+            quote_lot_size,
+            tick_size,
+            taker_fee_bps,
+            label,
+        })),
     }
 }
 
@@ -250,13 +248,13 @@ fn ix_open_seat(market: Pubkey, seats: Pubkey, trader: Pubkey) -> Instruction {
             AccountMeta::new(trader, true),
             AccountMeta::new_readonly(SYSTEM, false),
         ],
-        data: vec![1],
+        data: encode_ix(&ClobIxInit::OpenSeat),
     }
 }
 
 #[allow(clippy::too_many_arguments)]
 fn ix_seat_vault_transfer(
-    opcode: u8,
+    ix: ClobIxInit<'_>,
     market: Pubkey,
     seats: Pubkey,
     trader: Pubkey,
@@ -264,12 +262,7 @@ fn ix_seat_vault_transfer(
     trader_quote_ata: Pubkey,
     base_vault: Pubkey,
     quote_vault: Pubkey,
-    base_amount: u64,
-    quote_amount: u64,
 ) -> Instruction {
-    let mut data = vec![opcode];
-    data.extend_from_slice(&base_amount.to_le_bytes());
-    data.extend_from_slice(&quote_amount.to_le_bytes());
     Instruction {
         program_id: PROGRAM,
         accounts: vec![
@@ -282,7 +275,7 @@ fn ix_seat_vault_transfer(
             AccountMeta::new(quote_vault, false),
             AccountMeta::new_readonly(token_program_id(), false),
         ],
-        data,
+        data: encode_ix(&ix),
     }
 }
 
@@ -299,7 +292,10 @@ fn ix_deposit(
     quote_amount: u64,
 ) -> Instruction {
     ix_seat_vault_transfer(
-        2,
+        ClobIxInit::Deposit {
+            base_amount,
+            quote_amount,
+        },
         market,
         seats,
         trader,
@@ -307,8 +303,6 @@ fn ix_deposit(
         trader_quote_ata,
         base_vault,
         quote_vault,
-        base_amount,
-        quote_amount,
     )
 }
 
@@ -325,7 +319,10 @@ fn ix_withdraw(
     quote_amount: u64,
 ) -> Instruction {
     ix_seat_vault_transfer(
-        3,
+        ClobIxInit::Withdraw {
+            base_amount,
+            quote_amount,
+        },
         market,
         seats,
         trader,
@@ -333,8 +330,6 @@ fn ix_withdraw(
         trader_quote_ata,
         base_vault,
         quote_vault,
-        base_amount,
-        quote_amount,
     )
 }
 
@@ -353,12 +348,6 @@ fn ix_place_order(
     max_fills: u8,
     stp: SelfTradeBehavior,
 ) -> Instruction {
-    let mut data = vec![4, side_u8(side), order_type as u8];
-    data.extend_from_slice(&price_ticks.to_le_bytes());
-    data.extend_from_slice(&base_lots.to_le_bytes());
-    data.extend_from_slice(&client_order_id.to_le_bytes());
-    data.push(max_fills);
-    data.push(stp as u8);
     Instruction {
         program_id: PROGRAM,
         accounts: vec![
@@ -369,7 +358,15 @@ fn ix_place_order(
             AccountMeta::new(trader, true),
             AccountMeta::new_readonly(SYSTEM, false),
         ],
-        data,
+        data: encode_ix(&ClobIxInit::PlaceOrder {
+            side: side.into(),
+            order_type,
+            price_ticks,
+            base_lots,
+            client_order_id,
+            max_fills,
+            stp,
+        }),
     }
 }
 
@@ -381,8 +378,6 @@ fn ix_cancel_order(
     side: Side,
     order_key: u128,
 ) -> Instruction {
-    let mut data = vec![5, side_u8(side)];
-    data.extend_from_slice(&order_key.to_le_bytes());
     Instruction {
         program_id: PROGRAM,
         accounts: vec![
@@ -391,7 +386,10 @@ fn ix_cancel_order(
             AccountMeta::new(seats, false),
             AccountMeta::new_readonly(trader, true),
         ],
-        data,
+        data: encode_ix(&ClobIxInit::CancelOrder {
+            side: side.into(),
+            order_key,
+        }),
     }
 }
 
@@ -406,16 +404,14 @@ fn ix_batch_update(
     cancel_keys: &[u128],
     posts: &[(u64, u64, u64)],
 ) -> Instruction {
-    let mut data = vec![6, side_u8(side), u8::try_from(cancel_keys.len()).unwrap()];
-    for &k in cancel_keys {
-        data.extend_from_slice(&k.to_le_bytes());
-    }
-    data.push(u8::try_from(posts.len()).unwrap());
-    for &(price, lots, cid) in posts {
-        data.extend_from_slice(&price.to_le_bytes());
-        data.extend_from_slice(&lots.to_le_bytes());
-        data.extend_from_slice(&cid.to_le_bytes());
-    }
+    let post_orders: Vec<PostOrder> = posts
+        .iter()
+        .map(|&(price_ticks, base_lots, client_order_id)| PostOrder {
+            price_ticks,
+            base_lots,
+            client_order_id,
+        })
+        .collect();
     Instruction {
         program_id: PROGRAM,
         accounts: vec![
@@ -426,7 +422,11 @@ fn ix_batch_update(
             AccountMeta::new(trader, true),
             AccountMeta::new_readonly(SYSTEM, false),
         ],
-        data,
+        data: encode_ix(&ClobIxInit::BatchUpdate(BatchUpdateParamsInit {
+            side: side.into(),
+            cancel_keys,
+            post_orders: &post_orders,
+        })),
     }
 }
 
@@ -447,12 +447,6 @@ fn ix_swap(
     min_out_atoms: u64,
     max_fills: u8,
 ) -> Instruction {
-    let mut data = vec![7, side_u8(taker_side)];
-    data.extend_from_slice(&limit_price_ticks.to_le_bytes());
-    data.extend_from_slice(&base_lots.to_le_bytes());
-    data.extend_from_slice(&max_in_atoms.to_le_bytes());
-    data.extend_from_slice(&min_out_atoms.to_le_bytes());
-    data.push(max_fills);
     Instruction {
         program_id: PROGRAM,
         accounts: vec![
@@ -466,7 +460,14 @@ fn ix_swap(
             AccountMeta::new(quote_vault, false),
             AccountMeta::new_readonly(token_program_id(), false),
         ],
-        data,
+        data: encode_ix(&ClobIxInit::Swap {
+            side: taker_side.into(),
+            limit_price_ticks,
+            base_lots,
+            max_in_atoms,
+            min_out_atoms,
+            max_fills,
+        }),
     }
 }
 
@@ -475,8 +476,11 @@ fn ix_reclaim_rent(
     target: Pubkey,
     authority: Pubkey,
     recipient: Pubkey,
-    target_kind: u8,
+    target_kind: ReclaimTarget,
 ) -> Instruction {
+    let data = encode_ix(&ClobIxInit::ReclaimRent {
+        target: target_kind,
+    });
     Instruction {
         program_id: PROGRAM,
         accounts: vec![
@@ -485,7 +489,7 @@ fn ix_reclaim_rent(
             AccountMeta::new_readonly(authority, true),
             AccountMeta::new(recipient, false),
         ],
-        data: vec![8, target_kind],
+        data,
     }
 }
 
@@ -495,8 +499,6 @@ fn ix_close_seat_for(
     signer: Pubkey,
     seat_owner: Pubkey,
 ) -> Instruction {
-    let mut data = vec![9];
-    data.extend_from_slice(seat_owner.as_ref());
     Instruction {
         program_id: PROGRAM,
         accounts: vec![
@@ -504,7 +506,9 @@ fn ix_close_seat_for(
             AccountMeta::new(seats, false),
             AccountMeta::new_readonly(signer, true),
         ],
-        data,
+        data: encode_ix(&ClobIxInit::CloseSeat {
+            seat_owner: to_blubber_addr(seat_owner),
+        }),
     }
 }
 
@@ -519,8 +523,6 @@ fn ix_withdraw_fees(
     fee_destination_ata: Pubkey,
     amount: u64,
 ) -> Instruction {
-    let mut data = vec![10];
-    data.extend_from_slice(&amount.to_le_bytes());
     Instruction {
         program_id: PROGRAM,
         accounts: vec![
@@ -530,7 +532,7 @@ fn ix_withdraw_fees(
             AccountMeta::new(fee_destination_ata, false),
             AccountMeta::new_readonly(token_program_id(), false),
         ],
-        data,
+        data: encode_ix(&ClobIxInit::WithdrawFees { amount }),
     }
 }
 
@@ -541,7 +543,7 @@ fn ix_set_paused(market: Pubkey, authority: Pubkey, paused: bool) -> Instruction
             AccountMeta::new(market, false),
             AccountMeta::new_readonly(authority, true),
         ],
-        data: vec![11, u8::from(paused)],
+        data: encode_ix(&ClobIxInit::SetPaused { paused }),
     }
 }
 
@@ -573,7 +575,7 @@ fn ix_close_market(
             AccountMeta::new(recipient, false),
             AccountMeta::new_readonly(token_program_id(), false),
         ],
-        data: vec![12],
+        data: encode_ix(&ClobIxInit::CloseMarket),
     }
 }
 
@@ -767,7 +769,7 @@ impl LiveMarket {
     #[allow(clippy::too_many_arguments)]
     fn seat_vault_transfer(
         &mut self,
-        opcode: u8,
+        is_withdraw: bool,
         trader: Pubkey,
         trader_base_ata: Pubkey,
         trader_base_acct: &mut Account,
@@ -776,8 +778,19 @@ impl LiveMarket {
         base_amount: u64,
         quote_amount: u64,
     ) {
+        let ix_payload = if is_withdraw {
+            ClobIxInit::Withdraw {
+                base_amount,
+                quote_amount,
+            }
+        } else {
+            ClobIxInit::Deposit {
+                base_amount,
+                quote_amount,
+            }
+        };
         let ix = ix_seat_vault_transfer(
-            opcode,
+            ix_payload,
             self.market,
             self.seats,
             trader,
@@ -785,8 +798,6 @@ impl LiveMarket {
             trader_quote_ata,
             self.base_vault,
             self.quote_vault,
-            base_amount,
-            quote_amount,
         );
         let accts = vec![
             (self.market, self.market_acct.clone()),
@@ -822,7 +833,7 @@ impl LiveMarket {
         quote_amount: u64,
     ) {
         self.seat_vault_transfer(
-            2,
+            false,
             trader,
             trader_base_ata,
             trader_base_acct,
@@ -845,7 +856,7 @@ impl LiveMarket {
         quote_amount: u64,
     ) {
         self.seat_vault_transfer(
-            3,
+            true,
             trader,
             trader_base_ata,
             trader_base_acct,
@@ -1427,7 +1438,7 @@ fn full_13_instruction_clob_sbf_lifecycle() {
     let mut recipient_acct = system_account(1_000_000);
     let bids_lamports_before = m.bids_acct.lamports;
     let res = m.mollusk.process_and_validate_instruction(
-        &ix_reclaim_rent(m.market, m.bids, AUTHORITY, RECIPIENT, 0),
+        &ix_reclaim_rent(m.market, m.bids, AUTHORITY, RECIPIENT, ReclaimTarget::Bids),
         &[
             (m.market, m.market_acct.clone()),
             (m.bids, m.bids_acct.clone()),
@@ -1446,7 +1457,7 @@ fn full_13_instruction_clob_sbf_lifecycle() {
     // AsksBook has spare == BOOK_SPARE_BYTES (2,048 < 4,096), so the 4 KiB minimum spare threshold strictly rejects it.
     assert_rejected_atomically(
         &m.mollusk,
-        &ix_reclaim_rent(m.market, m.asks, AUTHORITY, RECIPIENT, 1),
+        &ix_reclaim_rent(m.market, m.asks, AUTHORITY, RECIPIENT, ReclaimTarget::Asks),
         &[
             (m.market, m.market_acct.clone()),
             (m.asks, m.asks_acct.clone()),
@@ -2368,7 +2379,7 @@ fn adversarial_exploit_suite_rejects_every_attack_atomically() {
     );
     assert_rejected_atomically(
         &m.mollusk,
-        &ix_reclaim_rent(m.market, m.bids, ATTACKER, ATTACKER, 0),
+        &ix_reclaim_rent(m.market, m.bids, ATTACKER, ATTACKER, ReclaimTarget::Bids),
         &[
             (m.market, m.market_acct.clone()),
             (m.bids, m.bids_acct.clone()),
@@ -2713,7 +2724,7 @@ fn adversarial_exploit_suite_rejects_every_attack_atomically() {
     // -------------------------------------------------------------------------
     assert_rejected_atomically(
         &m.mollusk,
-        &ix_reclaim_rent(m.market, m.bids, AUTHORITY, RECIPIENT, 0),
+        &ix_reclaim_rent(m.market, m.bids, AUTHORITY, RECIPIENT, ReclaimTarget::Bids),
         &[
             (m.market, m.market_acct.clone()),
             (m.bids, m.bids_acct.clone()),
@@ -2762,7 +2773,7 @@ fn adversarial_exploit_suite_rejects_every_attack_atomically() {
         );
     }
 
-    // Trailing instruction bytes rejected (IxCursor::finish).
+    // Trailing instruction bytes rejected (`guard::decode_ix`).
     let mut trailing_pause = ix_set_paused(m.market, AUTHORITY, true);
     trailing_pause.data.push(0);
     assert_rejected_atomically(
@@ -2775,7 +2786,8 @@ fn adversarial_exploit_suite_rejects_every_attack_atomically() {
         ProgramError::InvalidInstructionData,
         0,
     );
-    let mut trailing_reclaim = ix_reclaim_rent(m.market, m.bids, AUTHORITY, RECIPIENT, 0);
+    let mut trailing_reclaim =
+        ix_reclaim_rent(m.market, m.bids, AUTHORITY, RECIPIENT, ReclaimTarget::Bids);
     trailing_reclaim.data.push(1); // old 3-byte force payload now rejected as trailing garbage
     assert_rejected_atomically(
         &m.mollusk,
@@ -2815,9 +2827,12 @@ fn adversarial_exploit_suite_rejects_every_attack_atomically() {
         ProgramError::InvalidInstructionData,
         0,
     );
+    let mut bad_reclaim =
+        ix_reclaim_rent(m.market, m.bids, AUTHORITY, RECIPIENT, ReclaimTarget::Bids);
+    bad_reclaim.data[1] = 3;
     assert_rejected_atomically(
         &m.mollusk,
-        &ix_reclaim_rent(m.market, m.bids, AUTHORITY, RECIPIENT, 3),
+        &bad_reclaim,
         &[
             (m.market, m.market_acct.clone()),
             (m.bids, m.bids_acct.clone()),
@@ -4331,7 +4346,7 @@ fn reclaim_rent_asks_seats_and_rejects_recipient_equals_market() {
     // recipient == market must be rejected atomically!
     assert_rejected_atomically(
         &m.mollusk,
-        &ix_reclaim_rent(m.market, m.asks, AUTHORITY, m.market, 1),
+        &ix_reclaim_rent(m.market, m.asks, AUTHORITY, m.market, ReclaimTarget::Asks),
         &[
             (m.market, m.market_acct.clone()),
             (m.asks, inflated_asks.clone()),
@@ -4341,9 +4356,9 @@ fn reclaim_rent_asks_seats_and_rejects_recipient_equals_market() {
         0,
     );
 
-    // Valid ReclaimRent on AsksBook (target_kind = 1).
+    // Valid ReclaimRent on AsksBook.
     let res = m.mollusk.process_and_validate_instruction(
-        &ix_reclaim_rent(m.market, m.asks, AUTHORITY, RECIPIENT, 1),
+        &ix_reclaim_rent(m.market, m.asks, AUTHORITY, RECIPIENT, ReclaimTarget::Asks),
         &[
             (m.market, m.market_acct.clone()),
             (m.asks, inflated_asks),
@@ -4378,7 +4393,13 @@ fn reclaim_rent_asks_seats_and_rejects_recipient_equals_market() {
         inflated_seats.lamports - m.mollusk.sysvars().rent.minimum_balance(seats_used);
 
     let res = m.mollusk.process_and_validate_instruction(
-        &ix_reclaim_rent(m.market, m.seats, AUTHORITY, RECIPIENT, 2),
+        &ix_reclaim_rent(
+            m.market,
+            m.seats,
+            AUTHORITY,
+            RECIPIENT,
+            ReclaimTarget::Seats,
+        ),
         &[
             (m.market, m.market_acct.clone()),
             (m.seats, inflated_seats),
@@ -5647,7 +5668,13 @@ fn sbf_v3_clob_cu_benchmarks() {
             let expected_refund = inflated.lamports - mollusk.sysvars().rent.minimum_balance(used);
 
             let res = mollusk.process_and_validate_instruction(
-                &ix_reclaim_rent(fx.market, fx.bids, AUTHORITY, RECIPIENT, 0),
+                &ix_reclaim_rent(
+                    fx.market,
+                    fx.bids,
+                    AUTHORITY,
+                    RECIPIENT,
+                    ReclaimTarget::Bids,
+                ),
                 &[
                     (fx.market, fx.market_acct.clone()),
                     (fx.bids, inflated),

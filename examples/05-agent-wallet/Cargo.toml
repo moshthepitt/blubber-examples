@@ -19,7 +19,6 @@ vstd.workspace = true
 
 [dev-dependencies]
 blubber = { workspace = true, features = ["alloc"] }
-blubber-codegen.workspace = true
 borsh = { version = "1.9.0", features = ["derive"] }
 mollusk-svm.workspace = true
 mollusk-svm-programs-token.workspace = true

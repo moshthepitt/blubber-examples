@@ -15,7 +15,7 @@ use blubber_example_ore_clone::logic::{
     NUM_SQUARES, ONE_ORE,
 };
 use blubber_example_ore_clone::{
-    AutomationConfig, AutomationStrategy, BetKey, MinerAccount, MinerAccountInit, Protocol,
+    AutomationConfig, AutomationStrategy, BetKey, MinerAccount, MinerAccountInit, OreIx, Protocol,
     ProtocolInit, RoundArchive, RoundArchiveInit, RoundId, RoundResult, SquareBet, SquareSlot,
     FLAG_MOTHERLODE, FLAG_SOLO,
 };
@@ -34,9 +34,10 @@ fn hex(bytes: &[u8]) -> String {
 #[test]
 fn generated_ts_matches_rustc_contract() {
     let ts = include_str!("../ts/schema.ts");
-    test_support::assert_ts_contract_matches(
+    test_support::assert_ts_contract_matches_with_types(
         ts,
         &[Protocol::EXPORT, RoundArchive::EXPORT, MinerAccount::EXPORT],
+        &[OreIx::WIRE_DESCRIPTOR],
     );
 }
 

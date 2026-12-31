@@ -3,15 +3,18 @@
 #![forbid(unsafe_code)]
 
 use blubber::pinocchio_sdk::error::ProgramError;
-use blubber::{Error, ErrorKind};
-use blubber_example_todo_notes::{Board, TaskStatus, TodoError, BOARD_SEED};
+use blubber::{Error, ErrorKind, FixedOption, Schema};
+use blubber_example_todo_notes::{
+    Board, TagActionInit, TaskStatus, TodoError, TodoIx, TodoIxInit, UpdateTaskParamsInit,
+    BOARD_SEED,
+};
 use mollusk_svm::result::Check;
 use solana_account::Account;
 use solana_instruction::{AccountMeta, Instruction};
 use solana_pubkey::Pubkey;
 use solana_sdk_ids::system_program::ID as SYSTEM;
 use test_support::{
-    assert_rejected_atomically, find_non_canonical_pda, mollusk_for, push_u16_str, system_account,
+    assert_rejected_atomically, find_non_canonical_pda, mollusk_for, system_account,
 };
 
 const PROGRAM: Pubkey = Pubkey::new_from_array([0x11; 32]);
@@ -25,8 +28,6 @@ fn board_pda(owner: &Pubkey) -> (Pubkey, u8) {
 }
 
 fn ix_create(board: Pubkey, owner: Pubkey, payer: Pubkey, sys: Pubkey, title: &str) -> Instruction {
-    let mut data = vec![0];
-    push_u16_str(&mut data, title);
     Instruction {
         program_id: PROGRAM,
         accounts: vec![
@@ -35,7 +36,7 @@ fn ix_create(board: Pubkey, owner: Pubkey, payer: Pubkey, sys: Pubkey, title: &s
             AccountMeta::new(payer, true),
             AccountMeta::new_readonly(sys, false),
         ],
-        data,
+        data: TodoIx::encode_vec(&TodoIxInit::CreateBoard { title }).unwrap(),
     }
 }
 
@@ -47,22 +48,6 @@ fn ix_add_task(
     body: &str,
     tag: Option<&str>,
 ) -> Instruction {
-    let mut data = vec![1];
-    match due_at {
-        Some(ts) => {
-            data.push(1);
-            data.extend_from_slice(&ts.to_le_bytes());
-        }
-        None => data.push(0),
-    }
-    push_u16_str(&mut data, body);
-    match tag {
-        Some(t) => {
-            data.push(1);
-            push_u16_str(&mut data, t);
-        }
-        None => data.push(0),
-    }
     Instruction {
         program_id: PROGRAM,
         accounts: vec![
@@ -71,7 +56,12 @@ fn ix_add_task(
             AccountMeta::new(payer, true),
             AccountMeta::new_readonly(SYSTEM, false),
         ],
-        data,
+        data: TodoIx::encode_vec(&TodoIxInit::AddTask {
+            due_at: FixedOption::from(due_at),
+            body,
+            tag,
+        })
+        .unwrap(),
     }
 }
 
@@ -84,38 +74,11 @@ fn ix_update_task(
     body: Option<&str>,
     tag_action: Option<Option<&str>>,
 ) -> Instruction {
-    let mut data = vec![2];
-    data.extend_from_slice(&index.to_le_bytes());
-    match status {
-        TaskStatus::Open => data.push(0),
-        TaskStatus::Blocked {
-            reason_code,
-            blocked_by,
-        } => {
-            data.push(1);
-            data.extend_from_slice(&reason_code.to_le_bytes());
-            data.extend_from_slice(&blocked_by.to_bytes());
-        }
-        TaskStatus::Done { completed_at } => {
-            data.push(2);
-            data.extend_from_slice(&completed_at.to_le_bytes());
-        }
-    }
-    match body {
-        Some(b) => {
-            data.push(1);
-            push_u16_str(&mut data, b);
-        }
-        None => data.push(0),
-    }
-    match tag_action {
-        None => data.push(0),
-        Some(None) => data.push(1),
-        Some(Some(t)) => {
-            data.push(2);
-            push_u16_str(&mut data, t);
-        }
-    }
+    let tag = match tag_action {
+        None => TagActionInit::Keep,
+        Some(None) => TagActionInit::Clear,
+        Some(Some(value)) => TagActionInit::Set { value },
+    };
     Instruction {
         program_id: PROGRAM,
         accounts: vec![
@@ -124,7 +87,13 @@ fn ix_update_task(
             AccountMeta::new(payer, true),
             AccountMeta::new_readonly(SYSTEM, false),
         ],
-        data,
+        data: TodoIx::encode_vec(&TodoIxInit::UpdateTask(UpdateTaskParamsInit {
+            index,
+            status,
+            body,
+            tag,
+        }))
+        .unwrap(),
     }
 }
 
@@ -135,7 +104,7 @@ fn ix_prune(board: Pubkey, owner: Pubkey) -> Instruction {
             AccountMeta::new(board, false),
             AccountMeta::new(owner, true),
         ],
-        data: vec![3],
+        data: TodoIx::encode_vec(&TodoIxInit::PruneCompleted).unwrap(),
     }
 }
 
@@ -146,7 +115,7 @@ fn ix_set_archived(board: Pubkey, owner: Pubkey, archived: bool) -> Instruction 
             AccountMeta::new(board, false),
             AccountMeta::new_readonly(owner, true),
         ],
-        data: vec![4, u8::from(archived)],
+        data: TodoIx::encode_vec(&TodoIxInit::SetArchived { archived }).unwrap(),
     }
 }
 
@@ -158,7 +127,7 @@ fn ix_close(board: Pubkey, owner: Pubkey, dest: Pubkey) -> Instruction {
             AccountMeta::new_readonly(owner, true),
             AccountMeta::new(dest, false),
         ],
-        data: vec![5],
+        data: TodoIx::encode_vec(&TodoIxInit::CloseBoard).unwrap(),
     }
 }
 
@@ -546,7 +515,7 @@ mod exploits {
     }
 }
 
-/// Full 22-vector `Harness::audit` verification on `blubber 0.8.0`:
+/// Full 22-vector `Harness::audit` verification on `blubber 0.8.1`:
 /// `create_board` and `add_task` pass cleanly (surplus-SOL rent siphon
 /// and spare-hit fake `system_program` bypass are eliminated).
 #[test]
@@ -562,19 +531,26 @@ fn harness_audit_create_and_add_task_passes() {
     h.fund(OWNER, 10_000_000);
     h.fund(PAYER, 100_000_000);
 
-    // 1. `create_board` passes the full 22-vector audit clean.
+    // 1. `create_board` passes the full 22-vector audit clean (`CreateBoard { title: Str }` ends
+    //    with a parent-delimited UTF-8 tail after the 1-byte variant tag).
     h.audit_with(
         &ix_create(board_key, OWNER, PAYER, SYSTEM, "Q1"),
         &[
             Hint::Pda(0, &[BOARD_SEED, OWNER.as_ref()]),
             Hint::AnySigner(2),
             Hint::AllowAlias(1, 2),
+            Hint::ParentDelimitedTail(1),
         ],
     );
 
-    // 2. `add_task` passes the full 22-vector audit clean (no surplus siphon, no spare-hit bypass).
+    // 2. `add_task` passes the full 22-vector audit clean (`AddTask` ends with a parent-delimited
+    //    `Option<Str>` tag after the 1 B variant tag + 9 B `FixedOption<i64>` + 4 B `body` dir + 5 B `"audit"` + 1 B `Some` tag = 20 B).
     h.audit_with(
         &ix_add_task(board_key, OWNER, PAYER, None, "audit", Some("p0")),
-        &[Hint::AnySigner(2), Hint::AllowAlias(1, 2)],
+        &[
+            Hint::AnySigner(2),
+            Hint::AllowAlias(1, 2),
+            Hint::ParentDelimitedTail(20),
+        ],
     );
 }

@@ -65,17 +65,15 @@ fn preflight_trade_party_health(
 pub(crate) fn ix_trade_perp(
     program_id: &Address,
     accounts: &mut [AccountView],
-    mut cur: IxCursor<'_>,
+    market_id: MarketId,
+    base_qty: u64,
+    trade_price_e6: u64,
 ) -> ProgramResult {
     let [registry, long_margin, short_margin, long_owner, short_owner, payer, system_program] =
         accounts
     else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
-    let market_id = MarketId(cur.take::<u16>()?);
-    let base_qty = cur.take::<u64>()?;
-    let trade_price_e6 = cur.take::<u64>()?;
-    cur.finish()?;
     if market_id == QUOTE_MARKET_ID {
         return Err(MarginError::PerpDisabled.into());
     }
@@ -409,12 +407,9 @@ fn ix_settle_flat_perp(
 pub(crate) fn ix_settle_pnl(
     program_id: &Address,
     accounts: &mut [AccountView],
-    mut cur: IxCursor<'_>,
+    market_id: MarketId,
+    amount_arg: u64,
 ) -> ProgramResult {
-    let market_id = MarketId(cur.take::<u16>()?);
-    let amount_arg = cur.take::<u64>()?;
-    cur.finish()?;
-
     let (registry, loser_margin, winner_margin, payer) = match accounts {
         [registry, loser, winner] => (registry, loser, winner, Payer::Prepaid),
         [registry, margin, caller, quote_vault_ata] => {

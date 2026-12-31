@@ -5,7 +5,7 @@
 
 #![forbid(unsafe_code)]
 
-use blubber::{Account as BlubberAccount, ErrorKind};
+use blubber::{Account as BlubberAccount, ErrorKind, Schema};
 
 fn open_verified<A: BlubberAccount>(bytes: &[u8]) -> blubber::Result<A::Ref<'_>> {
     A::verify(bytes)?;
@@ -16,8 +16,10 @@ use blubber_example_ore_clone::logic::{
     DEFAULT_SOLO_MASK, MAX_ARCHIVE_RETENTION, ONE_ORE, TOKEN_DECIMALS,
 };
 use blubber_example_ore_clone::{
-    BetKey, MinerAccount, OreError, Protocol, RoundArchive, RoundId, ARCHIVE_SEED,
-    FLAG_FALLBACK_ENTROPY, FLAG_MOTHERLODE, FLAG_SOLO, MINER_SEED, PROTOCOL_SEED, SOL_VAULT_SEED,
+    AutomationParamsInit, AutomationStrategy, BetKey, ClaimOreMode, DeployModeInit,
+    InitializeParamsInit, MinerAccount, OreError, OreIx, OreIxInit, Protocol, ResetParamsInit,
+    RoundArchive, RoundId, StakeAction, ARCHIVE_SEED, FLAG_FALLBACK_ENTROPY, FLAG_MOTHERLODE,
+    FLAG_SOLO, MINER_SEED, PROTOCOL_SEED, SOL_VAULT_SEED,
 };
 use mollusk_svm::result::Check;
 use mollusk_svm::Mollusk;
@@ -32,7 +34,7 @@ use test_support::spl::{
 };
 use test_support::{
     assert_rejected_atomically, assert_rejected_custom, rent_exempt_minimum, set_clock,
-    system_account,
+    system_account, to_blubber_addr,
 };
 
 const PROGRAM_ID: Pubkey = Pubkey::new_from_array([0x11; 32]);
@@ -77,15 +79,16 @@ fn ix_init(
     solo_mask: u32,
     commit: [u8; 32],
 ) -> Instruction {
-    let mut data = Vec::with_capacity(121);
-    data.push(0);
-    data.extend_from_slice(fee_recipient.as_ref());
-    data.extend_from_slice(entropy_auth.as_ref());
-    data.extend_from_slice(&round_duration_slots.to_le_bytes());
-    data.extend_from_slice(&entropy_grace_slots.to_le_bytes());
-    data.extend_from_slice(&archive_retention.to_le_bytes());
-    data.extend_from_slice(&solo_mask.to_le_bytes());
-    data.extend_from_slice(&commit);
+    let data = OreIx::encode_vec(&OreIxInit::Initialize(InitializeParamsInit {
+        fee_recipient: to_blubber_addr(fee_recipient),
+        entropy_authority: to_blubber_addr(entropy_auth),
+        round_duration_slots,
+        entropy_grace_slots,
+        archive_retention,
+        solo_mask,
+        entropy_commit: commit,
+    }))
+    .unwrap();
     Instruction::new_with_bytes(
         PROGRAM_ID,
         &data,
@@ -105,9 +108,10 @@ fn ix_init(
 }
 
 fn ix_create_miner(miner: Pubkey, authority: Pubkey) -> Instruction {
+    let data = OreIx::encode_vec(&OreIxInit::CreateMiner).unwrap();
     Instruction::new_with_bytes(
         PROGRAM_ID,
-        &[1],
+        &data,
         vec![
             AccountMeta::new(miner, false),
             AccountMeta::new_readonly(authority, true),
@@ -125,11 +129,11 @@ fn ix_deploy_manual(
     amount_per_square: u64,
     square_mask: u32,
 ) -> Instruction {
-    let mut data = Vec::with_capacity(14);
-    data.push(2);
-    data.push(0);
-    data.extend_from_slice(&amount_per_square.to_le_bytes());
-    data.extend_from_slice(&square_mask.to_le_bytes());
+    let data = OreIx::encode_vec(&OreIxInit::Deploy(DeployModeInit::Manual {
+        amount_per_square,
+        square_mask,
+    }))
+    .unwrap();
     Instruction::new_with_bytes(
         PROGRAM_ID,
         &data,
@@ -150,9 +154,10 @@ fn ix_deploy_automated(
     miner: Pubkey,
     executor: Pubkey,
 ) -> Instruction {
+    let data = OreIx::encode_vec(&OreIxInit::Deploy(DeployModeInit::Automated)).unwrap();
     Instruction::new_with_bytes(
         PROGRAM_ID,
-        &[2, 1],
+        &data,
         vec![
             AccountMeta::new(protocol, false),
             AccountMeta::new(sol_vault, false),
@@ -175,24 +180,22 @@ fn ix_configure_automation(
     amount_per_square: u64,
     fee_per_deploy: u64,
     mask: u32,
-    strategy: u8,
+    strategy: AutomationStrategy,
     reload: bool,
     deposit_sol: u64,
     withdraw_sol: u64,
 ) -> Instruction {
-    let mut data = Vec::new();
-    data.push(3);
-    data.push(u8::from(enabled));
-    if enabled {
-        data.extend_from_slice(executor.as_ref());
-        data.extend_from_slice(&amount_per_square.to_le_bytes());
-        data.extend_from_slice(&fee_per_deploy.to_le_bytes());
-        data.extend_from_slice(&mask.to_le_bytes());
-        data.push(strategy);
-        data.push(u8::from(reload));
-        data.extend_from_slice(&deposit_sol.to_le_bytes());
-        data.extend_from_slice(&withdraw_sol.to_le_bytes());
-    }
+    let config = enabled.then(|| AutomationParamsInit {
+        executor: to_blubber_addr(executor),
+        amount_per_square,
+        fee_per_deploy,
+        mask,
+        strategy,
+        reload,
+        deposit_sol,
+        withdraw_sol,
+    });
+    let data = OreIx::encode_vec(&OreIxInit::ConfigureAutomation { config }).unwrap();
     Instruction::new_with_bytes(
         PROGRAM_ID,
         &data,
@@ -218,11 +221,12 @@ fn ix_reset(
     reveal_seed: [u8; 32],
     next_commit: [u8; 32],
 ) -> Instruction {
-    let mut data = Vec::with_capacity(66);
-    data.push(4);
-    data.push(u8::from(use_fallback));
-    data.extend_from_slice(&reveal_seed);
-    data.extend_from_slice(&next_commit);
+    let data = OreIx::encode_vec(&OreIxInit::Reset(ResetParamsInit {
+        use_fallback,
+        reveal_seed,
+        next_commit,
+    }))
+    .unwrap();
     Instruction::new_with_bytes(
         PROGRAM_ID,
         &data,
@@ -246,9 +250,10 @@ fn ix_checkpoint(
     authority: Pubkey,
     max_bets: u8,
 ) -> Instruction {
+    let data = OreIx::encode_vec(&OreIxInit::Checkpoint { max_bets }).unwrap();
     Instruction::new_with_bytes(
         PROGRAM_ID,
-        &[5, max_bets],
+        &data,
         vec![
             AccountMeta::new(protocol, false),
             AccountMeta::new_readonly(archive, false),
@@ -265,9 +270,7 @@ fn ix_claim_sol(
     authority: Pubkey,
     amount: u64,
 ) -> Instruction {
-    let mut data = Vec::with_capacity(9);
-    data.push(6);
-    data.extend_from_slice(&amount.to_le_bytes());
+    let data = OreIx::encode_vec(&OreIxInit::ClaimSol { amount }).unwrap();
     Instruction::new_with_bytes(
         PROGRAM_ID,
         &data,
@@ -287,11 +290,12 @@ fn ix_claim_ore(
     miner: Pubkey,
     authority: Pubkey,
     miner_ore_ata: Pubkey,
-    mode: u8,
+    mode: ClaimOreMode,
 ) -> Instruction {
+    let data = OreIx::encode_vec(&OreIxInit::ClaimOre { mode }).unwrap();
     Instruction::new_with_bytes(
         PROGRAM_ID,
-        &[7, mode],
+        &data,
         vec![
             AccountMeta::new(protocol, false),
             AccountMeta::new(ore_vault, false),
@@ -309,13 +313,10 @@ fn ix_manage_stake(
     miner: Pubkey,
     authority: Pubkey,
     miner_ore_ata: Pubkey,
-    action: u8,
+    action: StakeAction,
     amount: u64,
 ) -> Instruction {
-    let mut data = Vec::with_capacity(10);
-    data.push(8);
-    data.push(action);
-    data.extend_from_slice(&amount.to_le_bytes());
+    let data = OreIx::encode_vec(&OreIxInit::ManageStake { action, amount }).unwrap();
     Instruction::new_with_bytes(
         PROGRAM_ID,
         &data,
@@ -343,11 +344,12 @@ fn ix_bury(
     ore_bought: u64,
     sweep_admin_fees: bool,
 ) -> Instruction {
-    let mut data = Vec::with_capacity(18);
-    data.push(9);
-    data.extend_from_slice(&sol_spent.to_le_bytes());
-    data.extend_from_slice(&ore_bought.to_le_bytes());
-    data.push(u8::from(sweep_admin_fees));
+    let data = OreIx::encode_vec(&OreIxInit::Bury {
+        sol_spent,
+        ore_bought,
+        sweep_admin_fees,
+    })
+    .unwrap();
     Instruction::new_with_bytes(
         PROGRAM_ID,
         &data,
@@ -366,9 +368,10 @@ fn ix_bury(
 }
 
 fn ix_close_miner(miner: Pubkey, authority: Pubkey, destination: Pubkey) -> Instruction {
+    let data = OreIx::encode_vec(&OreIxInit::CloseMiner).unwrap();
     Instruction::new_with_bytes(
         PROGRAM_ID,
-        &[10],
+        &data,
         vec![
             AccountMeta::new(miner, false),
             AccountMeta::new_readonly(authority, true),
@@ -652,7 +655,7 @@ fn full_lifecycle_and_sbf_v3_cu_benchmarks() {
         100_000,
         2_000,
         (1 << 4) | (1 << 5),
-        0,
+        AutomationStrategy::Preferred,
         true,
         500_000,
         0,
@@ -689,7 +692,7 @@ fn full_lifecycle_and_sbf_v3_cu_benchmarks() {
         0,
         0,
         0,
-        0,
+        AutomationStrategy::Preferred,
         false,
         0,
         0,
@@ -723,7 +726,7 @@ fn full_lifecycle_and_sbf_v3_cu_benchmarks() {
         env.alice_miner,
         env.alice,
         env.alice_ore_ata,
-        0,
+        ClaimOreMode::All,
     ));
     assert_eq!(
         token_balance(env.acc(&env.alice_ore_ata)),
@@ -736,7 +739,7 @@ fn full_lifecycle_and_sbf_v3_cu_benchmarks() {
         env.bob_miner,
         env.bob,
         env.bob_ore_ata,
-        1, // RefinedOnly (0% tax)
+        ClaimOreMode::RefinedOnly, // 0% tax
     ));
     let bob_refined = token_balance(env.acc(&env.bob_ore_ata));
     assert!(bob_refined + 1 >= alice_ore_before / 10 && bob_refined <= alice_ore_before / 10);
@@ -748,7 +751,7 @@ fn full_lifecycle_and_sbf_v3_cu_benchmarks() {
         env.bob_miner,
         env.bob,
         env.bob_ore_ata,
-        2, // UnrefinedOnly
+        ClaimOreMode::UnrefinedOnly,
     ));
     {
         let p = open_verified::<Protocol>(&env.acc(&env.protocol).data).unwrap();
@@ -786,7 +789,7 @@ fn full_lifecycle_and_sbf_v3_cu_benchmarks() {
         env.alice_miner,
         env.alice,
         env.alice_ore_ata,
-        0,
+        StakeAction::Deposit,
         50_000_000_000,
     ));
     let vaulted_rem = open_verified::<Protocol>(&env.acc(&env.protocol).data)
@@ -810,7 +813,7 @@ fn full_lifecycle_and_sbf_v3_cu_benchmarks() {
         env.alice_miner,
         env.alice,
         env.alice_ore_ata,
-        2,
+        StakeAction::ClaimYield,
         0,
     ));
     env.run_ok(&ix_manage_stake(
@@ -819,7 +822,7 @@ fn full_lifecycle_and_sbf_v3_cu_benchmarks() {
         env.alice_miner,
         env.alice,
         env.alice_ore_ata,
-        1,
+        StakeAction::Withdraw,
         50_000_000_000,
     ));
 
@@ -878,7 +881,7 @@ fn full_lifecycle_and_sbf_v3_cu_benchmarks() {
             env.bob_miner,
             env.bob,
             env.bob_ore_ata,
-            0,
+            ClaimOreMode::All,
         ));
     }
     let close_miner_cu = env.run_ok(&ix_close_miner(env.bob_miner, env.bob, env.bob));
@@ -1125,7 +1128,7 @@ fn exploit_matrix_and_edge_cases() {
             10_000,
             0,
             1,
-            0,
+            AutomationStrategy::Preferred,
             false,
             10_000,
             0,
@@ -1143,7 +1146,7 @@ fn exploit_matrix_and_edge_cases() {
             env.alice_miner,
             env.bob,
             env.bob_ore_ata,
-            0,
+            ClaimOreMode::All,
         ),
         ErrorKind::Unauthorized,
     );
@@ -1423,7 +1426,7 @@ fn security_regression_suite() {
         let (mut env, _) = Env::new(4, fallback_commit);
         env.run_ok(&ix_create_miner(env.alice_miner, env.alice));
         env.run_ok(&ix_create_miner(env.bob_miner, env.bob));
-        // Alice bets on tile 0, Bob bets on tile 7 (different squares — both must get 100% net SOL back).
+        // Alice bets on tile 0, Bob bets on tile 7 (different squares; both must get 100% net SOL back).
         env.run_ok(&ix_deploy_manual(
             env.protocol,
             env.sol_vault,
@@ -1614,7 +1617,7 @@ fn security_regression_suite() {
             1 << 1,
         ));
 
-        // Settle Round 1 at slot 114 (4 slots AFTER end_slot=110) — verifies end_slot hashing!
+        // Settle Round 1 at slot 114 (4 slots AFTER end_slot=110) - verifies end_slot hashing!
         set_clock(&mut env.mollusk, 1_700_000_008, 114);
         env.run_ok(&ix_reset(
             env.protocol,
@@ -1695,7 +1698,7 @@ fn security_regression_suite() {
             10_000,
             1_000,
             0,
-            1,
+            AutomationStrategy::AllSquares,
             false,
             5_000_000,
             0,
@@ -1710,7 +1713,7 @@ fn security_regression_suite() {
             10_000,
             1_000,
             5,
-            2,
+            AutomationStrategy::Random,
             false,
             5_000_000,
             0,
@@ -1825,7 +1828,7 @@ fn security_regression_suite() {
             env.bob_miner,
             env.bob,
             env.bob_ore_ata,
-            0,
+            ClaimOreMode::All,
         ));
         let global_factor = open_verified::<Protocol>(&env.acc(&env.protocol).data)
             .unwrap()
@@ -1865,7 +1868,7 @@ fn security_regression_suite() {
             10_000,
             1_000,
             (1 << 0) | (1 << 1),
-            0,
+            AutomationStrategy::Preferred,
             false,
             1_000_000,
             0,
@@ -1955,7 +1958,7 @@ fn security_regression_suite() {
             0,
             0,
             0,
-            0,
+            AutomationStrategy::Preferred,
             false,
             0,
             0,

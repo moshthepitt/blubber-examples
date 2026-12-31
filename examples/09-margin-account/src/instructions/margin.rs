@@ -4,12 +4,10 @@ use crate::*;
 pub(crate) fn ix_init_margin_v1(
     program_id: &Address,
     accounts: &mut [AccountView],
-    mut cur: IxCursor<'_>,
+    subaccount_id: u16,
+    initial_deposit: u64,
+    label: &str,
 ) -> ProgramResult {
-    let subaccount_id = cur.take::<u16>()?;
-    let initial_deposit = cur.take::<u64>()?;
-    let label = cur.take_str_u16()?;
-    cur.finish()?;
     if label.len() > MAX_LABEL_LEN {
         return Err(MarginError::LabelTooLong.into());
     }
@@ -108,9 +106,7 @@ pub(crate) fn ix_init_margin_v1(
 pub(crate) fn ix_upgrade_v1_to_v2(
     program_id: &Address,
     accounts: &mut [AccountView],
-    cur: IxCursor<'_>,
 ) -> ProgramResult {
-    cur.finish()?;
     let (margin, payer) = match accounts {
         [margin] => (margin, Payer::Prepaid),
         [margin, payer, system_program] => (
@@ -141,14 +137,11 @@ pub(crate) fn ix_upgrade_v1_to_v2(
 pub(crate) fn ix_init_margin(
     program_id: &Address,
     accounts: &mut [AccountView],
-    mut cur: IxCursor<'_>,
+    subaccount_id: u16,
+    margin_mode: MarginMode,
+    max_margin_ratio_bps: u16,
+    label: &str,
 ) -> ProgramResult {
-    let subaccount_id = cur.take::<u16>()?;
-    let margin_mode = parse_margin_mode(&mut cur)?;
-    let max_margin_ratio_bps = cur.take::<u16>()?;
-    let label = cur.take_str_u16()?;
-    cur.finish()?;
-
     if max_margin_ratio_bps > BPS_DENOM as u16 {
         return Err(MarginError::InvalidMarketParams.into());
     }
@@ -217,7 +210,8 @@ pub(crate) fn ix_init_margin(
 pub(crate) fn spot_transfer_ix(
     program_id: &Address,
     accounts: &mut [AccountView],
-    mut cur: IxCursor<'_>,
+    market_id: MarketId,
+    amount: u64,
     is_withdraw: bool,
 ) -> ProgramResult {
     let [registry, margin, owner, owner_ata, vault_ata, payer, system_program, token_program] =
@@ -225,9 +219,6 @@ pub(crate) fn spot_transfer_ix(
     else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
-    let market_id = MarketId(cur.take::<u16>()?);
-    let amount = cur.take::<u64>()?;
-    cur.finish()?;
     if !is_withdraw && amount == 0 {
         return Err(MarginError::ZeroAmount.into());
     }
@@ -337,16 +328,14 @@ pub(crate) fn spot_transfer_ix(
 pub(crate) fn ix_update_config(
     program_id: &Address,
     accounts: &mut [AccountView],
-    mut cur: IxCursor<'_>,
+    margin_mode: MarginMode,
+    max_margin_ratio_bps: u16,
+    reduce_only: bool,
+    label: &str,
 ) -> ProgramResult {
     let [registry, margin, owner, payer, system_program] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
-    let margin_mode = parse_margin_mode(&mut cur)?;
-    let max_margin_ratio_bps = cur.take::<u16>()?;
-    let reduce_only = cur.take::<bool>()?;
-    let label = cur.take_str_u16()?;
-    cur.finish()?;
     if max_margin_ratio_bps > BPS_DENOM as u16 {
         return Err(MarginError::InvalidMarketParams.into());
     }
@@ -412,15 +401,10 @@ pub(crate) fn ix_update_config(
 }
 
 #[inline(never)]
-pub(crate) fn ix_close_margin(
-    program_id: &Address,
-    accounts: &mut [AccountView],
-    cur: IxCursor<'_>,
-) -> ProgramResult {
+pub(crate) fn ix_close_margin(program_id: &Address, accounts: &mut [AccountView]) -> ProgramResult {
     let [margin, owner, destination] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
-    cur.finish()?;
 
     let owner_addr = *require_signer(owner)?;
     let margin_addr = *margin.address();

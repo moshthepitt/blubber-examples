@@ -458,7 +458,7 @@ describe('04-clob live LiteSVM E2E', () => {
           baseAmount: -1n,
           quoteAmount: 0n,
         }),
-      RangeError,
+      (err: unknown) => err instanceof BlubberError && err.kind === 'ArithmeticOverflow',
     );
 
     // 2. SetPaused: pause blocks OpenSeat (ClobError.Paused), then unpause.

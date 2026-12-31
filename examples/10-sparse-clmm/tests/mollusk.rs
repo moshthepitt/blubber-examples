@@ -5,9 +5,10 @@
 #![allow(clippy::too_many_arguments)]
 
 use blubber::pinocchio_sdk::error::ProgramError;
-use blubber::{Error, ErrorKind};
+use blubber::{Error, ErrorKind, Schema};
 use blubber_example_sparse_clmm::{
-    BinId, ClmmError, Pool, Position, POOL_SEED, POSITION_SEED, VAULT_X_SEED, VAULT_Y_SEED,
+    AddBinEntry, BinId, ClmmError, ClmmIx, ClmmIxInit, Pool, Position, RemoveBinEntry, POOL_SEED,
+    POSITION_SEED, VAULT_X_SEED, VAULT_Y_SEED,
 };
 use mollusk_svm::program::keyed_account_for_system_program;
 use mollusk_svm::result::Check;
@@ -84,11 +85,6 @@ fn ix_init_pool(
     protocol_share_bps: u16,
     active_id: i32,
 ) -> Instruction {
-    let mut data = vec![0];
-    data.extend_from_slice(&bin_step_bps.to_le_bytes());
-    data.extend_from_slice(&base_fee_bps.to_le_bytes());
-    data.extend_from_slice(&protocol_share_bps.to_le_bytes());
-    data.extend_from_slice(&active_id.to_le_bytes());
     Instruction {
         program_id: PROGRAM,
         accounts: vec![
@@ -101,7 +97,13 @@ fn ix_init_pool(
             AccountMeta::new_readonly(SYSTEM, false),
             AccountMeta::new_readonly(token_program_id(), false),
         ],
-        data,
+        data: ClmmIx::encode_vec(&ClmmIxInit::InitializePool {
+            bin_step_bps,
+            base_fee_bps,
+            protocol_share_bps,
+            active_id: BinId(active_id),
+        })
+        .unwrap(),
     }
 }
 
@@ -114,7 +116,7 @@ fn ix_open_position(pool: Pubkey, position: Pubkey, owner: Pubkey) -> Instructio
             AccountMeta::new(owner, true),
             AccountMeta::new_readonly(SYSTEM, false),
         ],
-        data: vec![1],
+        data: ClmmIx::encode_vec(&ClmmIxInit::OpenPosition).unwrap(),
     }
 }
 
@@ -128,12 +130,14 @@ fn ix_add_liquidity(
     vault_y: Pubkey,
     entries: &[(i32, u64, u64)],
 ) -> Instruction {
-    let mut data = vec![2, entries.len() as u8];
-    for &(id, ax, ay) in entries {
-        data.extend_from_slice(&id.to_le_bytes());
-        data.extend_from_slice(&ax.to_le_bytes());
-        data.extend_from_slice(&ay.to_le_bytes());
-    }
+    let entries: Vec<AddBinEntry> = entries
+        .iter()
+        .map(|&(bin_id, amount_x, amount_y)| AddBinEntry {
+            bin_id: BinId(bin_id),
+            amount_x,
+            amount_y,
+        })
+        .collect();
     Instruction {
         program_id: PROGRAM,
         accounts: vec![
@@ -147,7 +151,7 @@ fn ix_add_liquidity(
             AccountMeta::new_readonly(SYSTEM, false),
             AccountMeta::new_readonly(token_program_id(), false),
         ],
-        data,
+        data: ClmmIx::encode_vec(&ClmmIxInit::AddLiquidity { entries: &entries }).unwrap(),
     }
 }
 
@@ -163,13 +167,13 @@ fn ix_remove_liquidity(
     min_out_y: u64,
     entries: &[(i32, u128)],
 ) -> Instruction {
-    let mut data = vec![3, entries.len() as u8];
-    data.extend_from_slice(&min_out_x.to_le_bytes());
-    data.extend_from_slice(&min_out_y.to_le_bytes());
-    for &(id, shares) in entries {
-        data.extend_from_slice(&id.to_le_bytes());
-        data.extend_from_slice(&shares.to_le_bytes());
-    }
+    let entries: Vec<RemoveBinEntry> = entries
+        .iter()
+        .map(|&(bin_id, burn_shares)| RemoveBinEntry {
+            bin_id: BinId(bin_id),
+            burn_shares,
+        })
+        .collect();
     Instruction {
         program_id: PROGRAM,
         accounts: vec![
@@ -182,7 +186,12 @@ fn ix_remove_liquidity(
             AccountMeta::new(vault_y, false),
             AccountMeta::new_readonly(token_program_id(), false),
         ],
-        data,
+        data: ClmmIx::encode_vec(&ClmmIxInit::RemoveLiquidity {
+            min_out_x,
+            min_out_y,
+            entries: &entries,
+        })
+        .unwrap(),
     }
 }
 
@@ -193,7 +202,7 @@ fn ix_close_position(position: Pubkey, owner: Pubkey) -> Instruction {
             AccountMeta::new(position, false),
             AccountMeta::new(owner, true),
         ],
-        data: vec![4],
+        data: ClmmIx::encode_vec(&ClmmIxInit::ClosePosition).unwrap(),
     }
 }
 
@@ -208,9 +217,6 @@ fn ix_swap(
     amount_in: u64,
     min_amount_out: u64,
 ) -> Instruction {
-    let mut data = vec![5, u8::from(x_for_y)];
-    data.extend_from_slice(&amount_in.to_le_bytes());
-    data.extend_from_slice(&min_amount_out.to_le_bytes());
     Instruction {
         program_id: PROGRAM,
         accounts: vec![
@@ -222,7 +228,12 @@ fn ix_swap(
             AccountMeta::new(vault_y, false),
             AccountMeta::new_readonly(token_program_id(), false),
         ],
-        data,
+        data: ClmmIx::encode_vec(&ClmmIxInit::Swap {
+            x_for_y,
+            amount_in,
+            min_amount_out,
+        })
+        .unwrap(),
     }
 }
 
@@ -233,7 +244,7 @@ fn ix_set_paused(pool: Pubkey, authority: Pubkey, paused: bool) -> Instruction {
             AccountMeta::new(pool, false),
             AccountMeta::new_readonly(authority, true),
         ],
-        data: vec![6, u8::from(paused)],
+        data: ClmmIx::encode_vec(&ClmmIxInit::SetPaused { paused }).unwrap(),
     }
 }
 
@@ -256,7 +267,7 @@ fn ix_collect_fees(
             AccountMeta::new(vault_y, false),
             AccountMeta::new_readonly(token_program_id(), false),
         ],
-        data: vec![7],
+        data: ClmmIx::encode_vec(&ClmmIxInit::CollectProtocolFees).unwrap(),
     }
 }
 
@@ -270,7 +281,7 @@ fn ix_close_pool(pool: Pubkey, authority: Pubkey, vault_x: Pubkey, vault_y: Pubk
             AccountMeta::new(vault_y, false),
             AccountMeta::new_readonly(token_program_id(), false),
         ],
-        data: vec![8],
+        data: ClmmIx::encode_vec(&ClmmIxInit::ClosePool).unwrap(),
     }
 }
 

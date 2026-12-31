@@ -4,15 +4,16 @@
 #![forbid(unsafe_code)]
 
 use blubber::pinocchio_sdk::error::ProgramError;
-use blubber::{Account as BlubberAccount, Error, ErrorKind};
+use blubber::{Account as BlubberAccount, Error, ErrorKind, Schema};
 
 fn open_verified<A: BlubberAccount>(bytes: &[u8]) -> blubber::Result<A::Ref<'_>> {
     A::verify(bytes)?;
     A::open(bytes)
 }
 use blubber_example_margin_account::{
-    MarginAccountV1, MarginAccountV2, MarginError, MarginMode, MarketId, MarketRegistry,
-    FLAG_PAUSED, FLAG_PERP, FLAG_SPOT, MARGIN_SEED, QUOTE_MARKET_ID, REGISTRY_SEED,
+    LiqAction, MarginAccountV1, MarginAccountV2, MarginError, MarginIx, MarginIxInit, MarginMode,
+    MarketId, MarketRegistry, UpsertMarketParamsInit, FLAG_PAUSED, FLAG_PERP, FLAG_SPOT,
+    MARGIN_SEED, QUOTE_MARKET_ID, REGISTRY_SEED,
 };
 use mollusk_svm::result::Check;
 use mollusk_svm::Mollusk;
@@ -28,8 +29,8 @@ use test_support::spl::{
     token_balance, token_program_id,
 };
 use test_support::{
-    assert_rejected_atomically, assert_rejected_custom, find_non_canonical_pda, push_u16_str,
-    system_account,
+    assert_rejected_atomically, assert_rejected_custom, find_non_canonical_pda, system_account,
+    to_blubber_addr,
 };
 
 const PROGRAM: Pubkey = Pubkey::new_from_array([0x90; 32]);
@@ -91,7 +92,7 @@ fn ix_init_registry(registry: Pubkey, quote_vault_ata: Pubkey, quote_mint: Pubke
             AccountMeta::new_readonly(token_program_id(), false),
             AccountMeta::new_readonly(ata_program_id(), false),
         ],
-        data: vec![0],
+        data: MarginIx::encode_vec(&MarginIxInit::InitRegistry).unwrap(),
     }
 }
 
@@ -111,18 +112,6 @@ fn ix_upsert_market(
     flags: u8,
     vault_ata: Option<Pubkey>,
 ) -> Instruction {
-    let mut data = vec![1];
-    data.extend_from_slice(&market_id.to_le_bytes());
-    data.extend_from_slice(mint.as_ref());
-    data.extend_from_slice(&price_e6.to_le_bytes());
-    data.extend_from_slice(&cum_funding_e6.to_le_bytes());
-    data.extend_from_slice(&init_asset_w.to_le_bytes());
-    data.extend_from_slice(&maint_asset_w.to_le_bytes());
-    data.extend_from_slice(&init_liab_w.to_le_bytes());
-    data.extend_from_slice(&maint_liab_w.to_le_bytes());
-    data.extend_from_slice(&liq_bonus_bps.to_le_bytes());
-    data.push(flags);
-
     let mut accounts = vec![
         AccountMeta::new(registry, false),
         AccountMeta::new_readonly(admin, true),
@@ -140,7 +129,19 @@ fn ix_upsert_market(
     Instruction {
         program_id: PROGRAM,
         accounts,
-        data,
+        data: MarginIx::encode_vec(&MarginIxInit::UpsertMarket(UpsertMarketParamsInit {
+            market_id: MarketId(market_id),
+            mint: to_blubber_addr(mint),
+            price_e6,
+            cum_funding_e6,
+            init_asset_weight_bps: init_asset_w,
+            maint_asset_weight_bps: maint_asset_w,
+            init_liab_weight_bps: init_liab_w,
+            maint_liab_weight_bps: maint_liab_w,
+            liq_bonus_bps,
+            flags,
+        }))
+        .unwrap(),
     }
 }
 
@@ -154,10 +155,6 @@ fn ix_init_margin_v1(
     label: &str,
     spl_pair: Option<(Pubkey, Pubkey)>,
 ) -> Instruction {
-    let mut data = vec![2];
-    data.extend_from_slice(&subaccount_id.to_le_bytes());
-    data.extend_from_slice(&initial_deposit.to_le_bytes());
-    push_u16_str(&mut data, label);
     let reg_meta = if initial_deposit > 0 {
         AccountMeta::new(registry, false)
     } else {
@@ -180,7 +177,12 @@ fn ix_init_margin_v1(
     Instruction {
         program_id: PROGRAM,
         accounts,
-        data,
+        data: MarginIx::encode_vec(&MarginIxInit::InitMarginV1 {
+            subaccount_id,
+            initial_deposit,
+            label,
+        })
+        .unwrap(),
     }
 }
 
@@ -195,17 +197,7 @@ fn ix_upgrade_v1_to_v2(margin: Pubkey, payer: Option<Pubkey>) -> Instruction {
     Instruction {
         program_id: PROGRAM,
         accounts,
-        data: vec![3],
-    }
-}
-
-fn encode_mode(data: &mut Vec<u8>, mode: MarginMode) {
-    match mode {
-        MarginMode::Cross => data.push(0),
-        MarginMode::Isolated { market } => {
-            data.push(1);
-            data.extend_from_slice(&market.0.to_le_bytes());
-        }
+        data: MarginIx::encode_vec(&MarginIxInit::UpgradeV1ToV2).unwrap(),
     }
 }
 
@@ -220,11 +212,6 @@ fn ix_init_margin(
     max_margin_ratio_bps: u16,
     label: &str,
 ) -> Instruction {
-    let mut data = vec![4];
-    data.extend_from_slice(&subaccount_id.to_le_bytes());
-    encode_mode(&mut data, mode);
-    data.extend_from_slice(&max_margin_ratio_bps.to_le_bytes());
-    push_u16_str(&mut data, label);
     let mut accounts = vec![
         AccountMeta::new_readonly(registry, false),
         AccountMeta::new(margin, false),
@@ -237,7 +224,13 @@ fn ix_init_margin(
     Instruction {
         program_id: PROGRAM,
         accounts,
-        data,
+        data: MarginIx::encode_vec(&MarginIxInit::InitMargin {
+            subaccount_id,
+            margin_mode: mode,
+            max_margin_ratio_bps,
+            label,
+        })
+        .unwrap(),
     }
 }
 
@@ -251,9 +244,6 @@ fn ix_deposit(
     market_id: u16,
     amount: u64,
 ) -> Instruction {
-    let mut data = vec![5];
-    data.extend_from_slice(&market_id.to_le_bytes());
-    data.extend_from_slice(&amount.to_le_bytes());
     Instruction {
         program_id: PROGRAM,
         accounts: vec![
@@ -266,7 +256,11 @@ fn ix_deposit(
             AccountMeta::new_readonly(SYSTEM, false),
             AccountMeta::new_readonly(token_program_id(), false),
         ],
-        data,
+        data: MarginIx::encode_vec(&MarginIxInit::Deposit {
+            market_id: MarketId(market_id),
+            amount,
+        })
+        .unwrap(),
     }
 }
 
@@ -280,9 +274,6 @@ fn ix_withdraw(
     market_id: u16,
     amount: u64,
 ) -> Instruction {
-    let mut data = vec![6];
-    data.extend_from_slice(&market_id.to_le_bytes());
-    data.extend_from_slice(&amount.to_le_bytes());
     Instruction {
         program_id: PROGRAM,
         accounts: vec![
@@ -295,7 +286,11 @@ fn ix_withdraw(
             AccountMeta::new_readonly(SYSTEM, false),
             AccountMeta::new_readonly(token_program_id(), false),
         ],
-        data,
+        data: MarginIx::encode_vec(&MarginIxInit::Withdraw {
+            market_id: MarketId(market_id),
+            amount,
+        })
+        .unwrap(),
     }
 }
 
@@ -310,10 +305,6 @@ fn ix_trade_perp(
     base_qty: u64,
     trade_price_e6: u64,
 ) -> Instruction {
-    let mut data = vec![7];
-    data.extend_from_slice(&market_id.to_le_bytes());
-    data.extend_from_slice(&base_qty.to_le_bytes());
-    data.extend_from_slice(&trade_price_e6.to_le_bytes());
     Instruction {
         program_id: PROGRAM,
         accounts: vec![
@@ -325,7 +316,12 @@ fn ix_trade_perp(
             AccountMeta::new(PAYER, true),
             AccountMeta::new_readonly(SYSTEM, false),
         ],
-        data,
+        data: MarginIx::encode_vec(&MarginIxInit::TradePerp {
+            market_id: MarketId(market_id),
+            base_qty,
+            trade_price_e6,
+        })
+        .unwrap(),
     }
 }
 
@@ -337,9 +333,6 @@ fn ix_settle_pnl(
     market_id: u16,
     max_amount: u64,
 ) -> Instruction {
-    let mut data = vec![8];
-    data.extend_from_slice(&market_id.to_le_bytes());
-    data.extend_from_slice(&max_amount.to_le_bytes());
     let mut accounts = vec![
         AccountMeta::new_readonly(registry, false),
         AccountMeta::new(loser, false),
@@ -354,7 +347,11 @@ fn ix_settle_pnl(
     Instruction {
         program_id: PROGRAM,
         accounts,
-        data,
+        data: MarginIx::encode_vec(&MarginIxInit::SettlePnl {
+            market_id: MarketId(market_id),
+            amount_arg: max_amount,
+        })
+        .unwrap(),
     }
 }
 
@@ -367,9 +364,6 @@ fn ix_settle_flat_perp(
     amount_arg: u64,
     payer: Option<Pubkey>,
 ) -> Instruction {
-    let mut data = vec![8];
-    data.extend_from_slice(&market_id.to_le_bytes());
-    data.extend_from_slice(&amount_arg.to_le_bytes());
     let mut accounts = vec![
         AccountMeta::new(registry, false),
         AccountMeta::new(margin, false),
@@ -385,7 +379,11 @@ fn ix_settle_flat_perp(
     Instruction {
         program_id: PROGRAM,
         accounts,
-        data,
+        data: MarginIx::encode_vec(&MarginIxInit::SettlePnl {
+            market_id: MarketId(market_id),
+            amount_arg,
+        })
+        .unwrap(),
     }
 }
 
@@ -399,10 +397,6 @@ fn ix_liquidate_spot(
     coll_market: u16,
     max_repay: u64,
 ) -> Instruction {
-    let mut data = vec![9, 0];
-    data.extend_from_slice(&debt_market.to_le_bytes());
-    data.extend_from_slice(&coll_market.to_le_bytes());
-    data.extend_from_slice(&max_repay.to_le_bytes());
     Instruction {
         program_id: PROGRAM,
         accounts: vec![
@@ -413,7 +407,12 @@ fn ix_liquidate_spot(
             AccountMeta::new(PAYER, true),
             AccountMeta::new_readonly(SYSTEM, false),
         ],
-        data,
+        data: MarginIx::encode_vec(&MarginIxInit::Liquidate(LiqAction::Spot {
+            debt: MarketId(debt_market),
+            coll: MarketId(coll_market),
+            max_repay,
+        }))
+        .unwrap(),
     }
 }
 
@@ -425,9 +424,6 @@ fn ix_liquidate_perp(
     perp_market: u16,
     max_base_qty: u64,
 ) -> Instruction {
-    let mut data = vec![9, 1];
-    data.extend_from_slice(&perp_market.to_le_bytes());
-    data.extend_from_slice(&max_base_qty.to_le_bytes());
     Instruction {
         program_id: PROGRAM,
         accounts: vec![
@@ -438,7 +434,11 @@ fn ix_liquidate_perp(
             AccountMeta::new(PAYER, true),
             AccountMeta::new_readonly(SYSTEM, false),
         ],
-        data,
+        data: MarginIx::encode_vec(&MarginIxInit::Liquidate(LiqAction::Perp {
+            market: MarketId(perp_market),
+            max_base: max_base_qty,
+        }))
+        .unwrap(),
     }
 }
 
@@ -452,11 +452,6 @@ fn ix_update_config(
     reduce_only: bool,
     label: &str,
 ) -> Instruction {
-    let mut data = vec![10];
-    encode_mode(&mut data, mode);
-    data.extend_from_slice(&max_margin_ratio_bps.to_le_bytes());
-    data.push(u8::from(reduce_only));
-    push_u16_str(&mut data, label);
     Instruction {
         program_id: PROGRAM,
         accounts: vec![
@@ -466,7 +461,13 @@ fn ix_update_config(
             AccountMeta::new(PAYER, true),
             AccountMeta::new_readonly(SYSTEM, false),
         ],
-        data,
+        data: MarginIx::encode_vec(&MarginIxInit::UpdateConfig {
+            margin_mode: mode,
+            max_margin_ratio_bps,
+            reduce_only,
+            label,
+        })
+        .unwrap(),
     }
 }
 
@@ -478,7 +479,7 @@ fn ix_close_margin(margin: Pubkey, owner: Pubkey, destination: Pubkey) -> Instru
             AccountMeta::new_readonly(owner, true),
             AccountMeta::new(destination, false),
         ],
-        data: vec![11],
+        data: MarginIx::encode_vec(&MarginIxInit::CloseMargin).unwrap(),
     }
 }
 
@@ -4445,7 +4446,7 @@ fn flat_perp_shield_and_fair_spot_conversion_regressions() {
     );
 
     // 4. 0%-weight collateral (1 atom @ $1.00/atom, 20% bonus, -1 micro-USDC):
-    // Liquidate with max_repay = 1 REJECTED (0x9012, 0 inner ix — NO 1,000,000x over-seizure!),
+    // Liquidate with max_repay = 1 REJECTED (0x9012, 0 inner ix - NO 1,000,000x over-seizure!),
     // succeeds ONLY at fair repay = 833,334 micro-USDC!
     let (zw_m, _) = margin_pda(&reg, &CHARLIE, 93);
     let mut zw_acc = init_v2(zw_m, CHARLIE, 93, &reg_acc);
@@ -4472,7 +4473,7 @@ fn flat_perp_shield_and_fair_spot_conversion_regressions() {
     let _ = &zero_w_vault_acc;
 
     // Deposit 10 micro-USDC, open 1 micro-SOL perp @ $100, drop SOL to $1 -> -99 perp loss -> underwater!
-    // Wait: simpler — borrow 1 micro-USDC against 1 micro-SOL, then drop SOL to $1 -> maint = 0 - 1 = -1 < 0!
+    // Wait: simpler: borrow 1 micro-USDC against 1 micro-SOL, then drop SOL to $1 -> maint = 0 - 1 = -1 < 0!
     // Even simpler: deposit 1 micro-SOL ($100, init = 80), borrow 1 micro-USDC, drop SOL to $1 (maint = 0 - 1 = -1 < 0)!
     let r_zws = mollusk.process_and_validate_instruction(
         &ix_deposit(reg, zw_m, CHARLIE, ch_sol, sol_vault, SOL_MARKET, 1),
@@ -4716,7 +4717,7 @@ fn flat_perp_shield_and_fair_spot_conversion_regressions() {
     reg_acc = find_acc(&r_c90.resulting_accounts, &reg).clone();
 
     // Leg 1 Liquidate(QUOTE, COLL20, max_repay = $2.00) converts 2 atoms at exact $0.90/atom
-    // (1,800,000 micro-USDC = 0% bonus, $0 equity loss — ZERO double-bonus ping-pong!)
+    // (1,800,000 micro-USDC = 0% bonus, $0 equity loss - ZERO double-bonus ping-pong!)
     let r_pp_leg1 = mollusk.process_and_validate_instruction(
         &ix_liquidate_spot(reg, pp_m, liq_m, BOB, 0, 4, 2_000_000),
         &[
@@ -4740,7 +4741,7 @@ fn flat_perp_shield_and_fair_spot_conversion_regressions() {
             .unwrap()
             .unwrap()
             .balance,
-        1_800_000 // exact 2 * $0.90 oracle price (0% bonus — ZERO double-bonus ping-pong!)
+        1_800_000 // exact 2 * $0.90 oracle price (0% bonus - ZERO double-bonus ping-pong!)
     );
     assert_eq!(
         pp_after

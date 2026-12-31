@@ -1,4 +1,4 @@
-//! On-chain Blubber `0.8.0` stateless-Verus account and record schemas for
+//! On-chain Blubber `0.8.1` stateless-Verus account and record schemas for
 //! `12-percolator` (`#[blubber::account(verus)]`, **zero mirror structs**).
 //!
 //! Exact wire sizes (verified in `tests/contract.rs`):

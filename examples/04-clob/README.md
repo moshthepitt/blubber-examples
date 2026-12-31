@@ -6,7 +6,7 @@ A central limit order book built across 4 static PDAs (program-owned addresses) 
 
 Rent uses Solana's standard formula `((bytes + 128) * 6,960) / 1e9` SOL including two 165-byte SPL Token vaults ([Phoenix](https://github.com/Ellipsis-Labs/phoenix-v1) `6ae54af`, [Manifest](https://github.com/CKS-Systems/manifest) `5f4272e`):
 
-| Dimension | `04-clob` (Blubber `0.8.0`) | Phoenix v1 (`sokoban`) | Manifest (`hypertree`) |
+| Dimension | `04-clob` (Blubber `0.8.1`) | Phoenix v1 (`sokoban`) | Manifest (`hypertree`) |
 | --- | --- | --- | --- |
 | Core data structure | Three flat sorted `Map` arrays across separate PDAs, best price at tail | Three fixed-size array red-black trees in one account | Three interleaved red-black trees + free list in one dynamic account |
 | Bytes per order / seat | **64 B** order · **72 B** seat | 64 B order · 144 B + 128 B PDA seat | 80 B order · 80 B seat |

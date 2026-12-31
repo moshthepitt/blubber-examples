@@ -9,7 +9,11 @@ import {
   type Instruction,
   type TransactionSigner,
 } from '@solana/kit';
-import { Market } from './schema.ts';
+import { b } from 'blubber-client';
+import { kitInstruction } from 'blubber-client/kit';
+import { Market, MarketIxSchema, type TradeSideInput } from './schema.ts';
+
+export { MarketIxSchema };
 
 export type SignedInstruction = Instruction<Address, readonly (AccountMeta | AccountSignerMeta)[]>;
 
@@ -26,66 +30,18 @@ export const BPS_DENOM = 10_000n;
 export const MARKET_RESERVES_OFFSET = 197;
 
 export const TradeSide = {
-  BuyYes: 0,
-  SellYes: 1,
-  BuyNo: 2,
-} as const;
+  BuyYes: { __kind: 'BuyYes' },
+  SellYes: { __kind: 'SellYes' },
+  BuyNo: { __kind: 'BuyNo' },
+} as const satisfies Record<string, TradeSideInput>;
 export type TradeSideValue = (typeof TradeSide)[keyof typeof TradeSide];
 
 const enc = new TextEncoder();
 const addrEnc = getAddressEncoder();
-const U64_MAX = 0xffff_ffff_ffff_ffffn;
-const I64_MIN = -(1n << 63n);
-const I64_MAX = (1n << 63n) - 1n;
-
-function assertU64(v: bigint, name: string): bigint {
-  if (v < 0n || v > U64_MAX) throw new RangeError(`${name} out of u64 range: ${v}`);
-  return v;
-}
-
-function assertI64(v: bigint, name: string): bigint {
-  if (v < I64_MIN || v > I64_MAX) throw new RangeError(`${name} out of i64 range: ${v}`);
-  return v;
-}
 
 function assertU8(v: number, name: string): number {
   if (!Number.isInteger(v) || v < 0 || v > 255) throw new RangeError(`${name} out of u8 range: ${v}`);
   return v;
-}
-
-function assertU16(v: number, name: string): number {
-  if (!Number.isInteger(v) || v < 0 || v > 65535) throw new RangeError(`${name} out of u16 range: ${v}`);
-  return v;
-}
-
-function assertU32(v: number, name: string): number {
-  if (!Number.isInteger(v) || v < 0 || v > 0xffff_ffff) throw new RangeError(`${name} out of u32 range: ${v}`);
-  return v;
-}
-
-function encodeU16Str(s: string): Uint8Array {
-  const raw = enc.encode(s);
-  assertU16(raw.length, 'string length');
-  const out = new Uint8Array(2 + raw.length);
-  new DataView(out.buffer).setUint16(0, raw.length, true);
-  out.set(raw, 2);
-  return out;
-}
-
-function concatBytes(parts: readonly Uint8Array[]): Uint8Array {
-  let total = 0;
-  for (const p of parts) total += p.length;
-  const out = new Uint8Array(total);
-  let off = 0;
-  for (const p of parts) {
-    out.set(p, off);
-    off += p.length;
-  }
-  return out;
-}
-
-function encodeOptU8(v: number | null): Uint8Array {
-  return v === null ? new Uint8Array([0]) : new Uint8Array([1, assertU8(v, 'outcome')]);
 }
 
 export async function findMarketPda(
@@ -93,11 +49,9 @@ export async function findMarketPda(
   marketId: bigint,
   programAddress: Address,
 ): Promise<readonly [Address, number]> {
-  const idBuf = new Uint8Array(8);
-  new DataView(idBuf.buffer).setBigUint64(0, assertU64(marketId, 'marketId'), true);
   const [pda, bump] = await getProgramDerivedAddress({
     programAddress,
-    seeds: [enc.encode('market'), addrEnc.encode(authority), idBuf],
+    seeds: [enc.encode('market'), addrEnc.encode(authority), b.u64().encode(marketId)],
   });
   return [pda, bump];
 }
@@ -405,25 +359,8 @@ export function createMarketInstruction(params: {
   question: string;
   labels: readonly string[];
 }): SignedInstruction {
-  const head = new Uint8Array(1 + 8 + 32 + 8 + 4 + 2 + 8 + 8);
-  const dv = new DataView(head.buffer);
-  head[0] = 0;
-  dv.setBigUint64(1, assertU64(params.marketId, 'marketId'), true);
-  head.set(addrEnc.encode(params.arbiter), 9);
-  dv.setBigInt64(41, assertI64(params.closeTs, 'closeTs'), true);
-  dv.setUint32(49, assertU32(params.livenessSecs, 'livenessSecs'), true);
-  dv.setUint16(53, assertU16(params.feeBps, 'feeBps'), true);
-  dv.setBigUint64(55, assertU64(params.bondAmount, 'bondAmount'), true);
-  dv.setBigUint64(63, assertU64(params.initialLiquidity, 'initialLiquidity'), true);
-  const parts: Uint8Array[] = [
-    head,
-    encodeU16Str(params.question),
-    new Uint8Array([assertU8(params.labels.length, 'labels.length')]),
-    ...params.labels.map(encodeU16Str),
-  ];
-  return {
-    programAddress: params.programAddress,
-    accounts: [
+  return kitInstruction(MarketIxSchema, params.programAddress).build(
+    [
       w(params.market),
       w(params.vaultAta),
       r(params.collateralMint),
@@ -433,8 +370,21 @@ export function createMarketInstruction(params: {
       r(TOKEN_PROGRAM_ADDRESS),
       r(ATA_PROGRAM_ADDRESS),
     ],
-    data: concatBytes(parts),
-  };
+    {
+      __kind: 'CreateMarket',
+      value: {
+        market_id: params.marketId,
+        arbiter: params.arbiter,
+        close_ts: params.closeTs,
+        liveness_secs: params.livenessSecs,
+        fee_bps: params.feeBps,
+        bond_amount: params.bondAmount,
+        initial_liquidity: params.initialLiquidity,
+        question: params.question,
+        labels: params.labels,
+      },
+    },
+  );
 }
 
 export function addOutcomesInstruction(params: {
@@ -446,13 +396,8 @@ export function addOutcomesInstruction(params: {
   initialLiquidity: bigint;
   labels: readonly string[];
 }): SignedInstruction {
-  const head = new Uint8Array(10);
-  head[0] = 1;
-  new DataView(head.buffer).setBigUint64(1, assertU64(params.initialLiquidity, 'initialLiquidity'), true);
-  head[9] = assertU8(params.labels.length, 'labels.length');
-  return {
-    programAddress: params.programAddress,
-    accounts: [
+  return kitInstruction(MarketIxSchema, params.programAddress).build(
+    [
       w(params.market),
       w(params.vaultAta),
       ws(params.authority),
@@ -460,8 +405,12 @@ export function addOutcomesInstruction(params: {
       r(SYSTEM_PROGRAM_ADDRESS),
       r(TOKEN_PROGRAM_ADDRESS),
     ],
-    data: concatBytes([head, ...params.labels.map(encodeU16Str)]),
-  };
+    {
+      __kind: 'AddOutcomes',
+      initial_liquidity: params.initialLiquidity,
+      labels: params.labels,
+    },
+  );
 }
 
 export function initPortfolioInstruction(params: {
@@ -469,11 +418,10 @@ export function initPortfolioInstruction(params: {
   portfolio: Address;
   owner: TransactionSigner;
 }): SignedInstruction {
-  return {
-    programAddress: params.programAddress,
-    accounts: [w(params.portfolio), ws(params.owner), r(SYSTEM_PROGRAM_ADDRESS)],
-    data: new Uint8Array([2]),
-  };
+  return kitInstruction(MarketIxSchema, params.programAddress).build(
+    [w(params.portfolio), ws(params.owner), r(SYSTEM_PROGRAM_ADDRESS)],
+    { __kind: 'InitPortfolio' },
+  );
 }
 
 export function tradeInstruction(params: {
@@ -488,16 +436,8 @@ export function tradeInstruction(params: {
   amount: bigint;
   limit: bigint;
 }): SignedInstruction {
-  const data = new Uint8Array(1 + 1 + 1 + 8 + 8);
-  const dv = new DataView(data.buffer);
-  data[0] = 3;
-  data[1] = params.side;
-  data[2] = assertU8(params.outcome, 'outcome');
-  dv.setBigUint64(3, assertU64(params.amount, 'amount'), true);
-  dv.setBigUint64(11, assertU64(params.limit, 'limit'), true);
-  return {
-    programAddress: params.programAddress,
-    accounts: [
+  return kitInstruction(MarketIxSchema, params.programAddress).build(
+    [
       w(params.market),
       w(params.portfolio),
       w(params.vaultAta),
@@ -506,8 +446,14 @@ export function tradeInstruction(params: {
       r(SYSTEM_PROGRAM_ADDRESS),
       r(TOKEN_PROGRAM_ADDRESS),
     ],
-    data,
-  };
+    {
+      __kind: 'Trade',
+      side: params.side,
+      outcome: params.outcome,
+      amount: params.amount,
+      limit: params.limit,
+    },
+  );
 }
 
 export function releaseCollateralInstruction(params: {
@@ -519,12 +465,8 @@ export function releaseCollateralInstruction(params: {
   owner: TransactionSigner;
   amount?: bigint;
 }): SignedInstruction {
-  const data = new Uint8Array(9);
-  data[0] = 4;
-  new DataView(data.buffer).setBigUint64(1, assertU64(params.amount ?? 0n, 'amount'), true);
-  return {
-    programAddress: params.programAddress,
-    accounts: [
+  return kitInstruction(MarketIxSchema, params.programAddress).build(
+    [
       w(params.market),
       w(params.portfolio),
       w(params.vaultAta),
@@ -532,8 +474,8 @@ export function releaseCollateralInstruction(params: {
       ws(params.owner),
       r(TOKEN_PROGRAM_ADDRESS),
     ],
-    data,
-  };
+    { __kind: 'ReleaseCollateral', amount: params.amount ?? 0n },
+  );
 }
 
 export function proposeOutcomeInstruction(params: {
@@ -545,9 +487,8 @@ export function proposeOutcomeInstruction(params: {
   outcome: number | null;
   evidenceUri: string;
 }): SignedInstruction {
-  return {
-    programAddress: params.programAddress,
-    accounts: [
+  return kitInstruction(MarketIxSchema, params.programAddress).build(
+    [
       w(params.market),
       w(params.vaultAta),
       w(params.proposerAta),
@@ -555,8 +496,8 @@ export function proposeOutcomeInstruction(params: {
       r(SYSTEM_PROGRAM_ADDRESS),
       r(TOKEN_PROGRAM_ADDRESS),
     ],
-    data: concatBytes([new Uint8Array([5]), encodeOptU8(params.outcome), encodeU16Str(params.evidenceUri)]),
-  };
+    { __kind: 'ProposeOutcome', outcome: params.outcome, evidence_uri: params.evidenceUri },
+  );
 }
 
 export function updateEvidenceInstruction(params: {
@@ -565,11 +506,10 @@ export function updateEvidenceInstruction(params: {
   proposer: TransactionSigner;
   evidenceUri: string;
 }): SignedInstruction {
-  return {
-    programAddress: params.programAddress,
-    accounts: [w(params.market), ws(params.proposer), r(SYSTEM_PROGRAM_ADDRESS)],
-    data: concatBytes([new Uint8Array([6]), encodeU16Str(params.evidenceUri)]),
-  };
+  return kitInstruction(MarketIxSchema, params.programAddress).build(
+    [w(params.market), ws(params.proposer), r(SYSTEM_PROGRAM_ADDRESS)],
+    { __kind: 'UpdateEvidence', evidence_uri: params.evidenceUri },
+  );
 }
 
 export function disputeOutcomeInstruction(params: {
@@ -580,9 +520,8 @@ export function disputeOutcomeInstruction(params: {
   disputer: TransactionSigner;
   disputeReason: string;
 }): SignedInstruction {
-  return {
-    programAddress: params.programAddress,
-    accounts: [
+  return kitInstruction(MarketIxSchema, params.programAddress).build(
+    [
       w(params.market),
       w(params.vaultAta),
       w(params.disputerAta),
@@ -590,8 +529,8 @@ export function disputeOutcomeInstruction(params: {
       r(SYSTEM_PROGRAM_ADDRESS),
       r(TOKEN_PROGRAM_ADDRESS),
     ],
-    data: concatBytes([new Uint8Array([7]), encodeU16Str(params.disputeReason)]),
-  };
+    { __kind: 'DisputeOutcome', dispute_reason: params.disputeReason },
+  );
 }
 
 export function resolveMarketInstruction(params: {
@@ -603,9 +542,8 @@ export function resolveMarketInstruction(params: {
   caller: TransactionSigner;
   outcome: number | null;
 }): SignedInstruction {
-  return {
-    programAddress: params.programAddress,
-    accounts: [
+  return kitInstruction(MarketIxSchema, params.programAddress).build(
+    [
       w(params.market),
       w(params.vaultAta),
       w(params.bondRecipientAta),
@@ -613,8 +551,8 @@ export function resolveMarketInstruction(params: {
       rs(params.caller),
       r(TOKEN_PROGRAM_ADDRESS),
     ],
-    data: concatBytes([new Uint8Array([8]), encodeOptU8(params.outcome)]),
-  };
+    { __kind: 'ResolveMarket', outcome: params.outcome },
+  );
 }
 
 export function redeemInstruction(params: {
@@ -625,9 +563,8 @@ export function redeemInstruction(params: {
   ownerAta: Address;
   owner: TransactionSigner;
 }): SignedInstruction {
-  return {
-    programAddress: params.programAddress,
-    accounts: [
+  return kitInstruction(MarketIxSchema, params.programAddress).build(
+    [
       w(params.market),
       w(params.portfolio),
       w(params.vaultAta),
@@ -635,8 +572,8 @@ export function redeemInstruction(params: {
       ws(params.owner),
       r(TOKEN_PROGRAM_ADDRESS),
     ],
-    data: new Uint8Array([9]),
-  };
+    { __kind: 'Redeem' },
+  );
 }
 
 export function withdrawLpAndFeesInstruction(params: {
@@ -646,17 +583,16 @@ export function withdrawLpAndFeesInstruction(params: {
   authorityAta: Address;
   authority: TransactionSigner;
 }): SignedInstruction {
-  return {
-    programAddress: params.programAddress,
-    accounts: [
+  return kitInstruction(MarketIxSchema, params.programAddress).build(
+    [
       w(params.market),
       w(params.vaultAta),
       w(params.authorityAta),
       rs(params.authority),
       r(TOKEN_PROGRAM_ADDRESS),
     ],
-    data: new Uint8Array([10]),
-  };
+    { __kind: 'WithdrawLpAndFees' },
+  );
 }
 
 export function closeMarketInstruction(params: {
@@ -666,17 +602,16 @@ export function closeMarketInstruction(params: {
   authorityAta: Address;
   authority: TransactionSigner;
 }): SignedInstruction {
-  return {
-    programAddress: params.programAddress,
-    accounts: [
+  return kitInstruction(MarketIxSchema, params.programAddress).build(
+    [
       w(params.market),
       w(params.vaultAta),
       w(params.authorityAta),
       ws(params.authority),
       r(TOKEN_PROGRAM_ADDRESS),
     ],
-    data: new Uint8Array([11]),
-  };
+    { __kind: 'CloseMarket' },
+  );
 }
 
 export function closePortfolioInstruction(params: {
@@ -684,9 +619,8 @@ export function closePortfolioInstruction(params: {
   portfolio: Address;
   owner: TransactionSigner;
 }): SignedInstruction {
-  return {
-    programAddress: params.programAddress,
-    accounts: [w(params.portfolio), ws(params.owner)],
-    data: new Uint8Array([12]),
-  };
+  return kitInstruction(MarketIxSchema, params.programAddress).build(
+    [w(params.portfolio), ws(params.owner)],
+    { __kind: 'ClosePortfolio' },
+  );
 }

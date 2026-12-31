@@ -9,14 +9,20 @@ use blubber_example_sparse_clmm::logic::{
     self, LogicError, BPS_DENOM, MAX_BIN_ID, MAX_BIN_STEP_BPS, MAX_FEE_BPS, MAX_INITIAL_SHARES,
     MAX_PRICE_Q64, MAX_PROTOCOL_SHARE_BPS, MIN_PRICE_Q64, ONE_Q64,
 };
-use blubber_example_sparse_clmm::{BinId, BinState, Pool, PoolInit, Position, PositionInit};
+use blubber_example_sparse_clmm::{
+    BinId, BinState, ClmmIx, Pool, PoolInit, Position, PositionInit,
+};
 use proptest::prelude::*;
 use test_support::bench::{mainnet_rent_lamports, RentTable};
 
 #[test]
 fn generated_ts_matches_rustc_contracts() {
     let ts = include_str!("../ts/schema.ts");
-    test_support::assert_ts_contract_matches(ts, &[Pool::EXPORT, Position::EXPORT]);
+    test_support::assert_ts_contract_matches_with_types(
+        ts,
+        &[Pool::EXPORT, Position::EXPORT],
+        &[ClmmIx::WIRE_DESCRIPTOR],
+    );
 }
 
 #[test]
@@ -319,7 +325,7 @@ fn add_liquidity_oversized_non_limiting_input_succeeds_in_high_share_bin() {
     let rem_a = logic::plan_remove_liquidity(plan_a.next_bin, high_shares, high_shares).unwrap();
     assert_eq!((rem_a.out_x, rem_a.out_y), (1_000, 2_000));
 
-    // Case B: symmetric — finite `amount_x = 100` (limiting), oversized `amount_y = u64::MAX`.
+    // Case B: symmetric: finite `amount_x = 100` (limiting), oversized `amount_y = u64::MAX`.
     assert_eq!(
         logic::mul_u128_u64_div_u64_floor(high_shares, u64::MAX, 2_000),
         Err(LogicError::Overflow)

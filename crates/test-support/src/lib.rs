@@ -12,8 +12,9 @@ pub use audit::{Harness, Hint};
 pub use chaos::Chaos;
 pub use oracle::SchemaSpec;
 
+use blubber::identity::WireDescriptor;
 use blubber::pinocchio_sdk::error::ProgramError;
-use blubber::{export_schema_json, AccountExport};
+use blubber::{export_schema_json, export_schema_json_with_types, AccountExport};
 use blubber_codegen::{emit_codama_adapter, emit_typescript, load_schema_json, TsEmitOptions};
 use mollusk_svm::{result::Check, Mollusk};
 use solana_account::Account;
@@ -132,7 +133,21 @@ pub fn push_u16_bytes(buf: &mut Vec<u8>, bytes: &[u8]) {
 
 /// Verify that a checked-in `ts/schema.ts` matches `blubber-codegen` output for `accounts`.
 pub fn assert_ts_contract_matches(actual_ts: &str, accounts: &[AccountExport]) {
-    let json = export_schema_json(accounts).expect("schema JSON export");
+    assert_ts_contract_matches_with_types(actual_ts, accounts, &[]);
+}
+
+/// Verify that a checked-in `ts/schema.ts` matches `blubber-codegen` output for `accounts` and standalone `types`.
+pub fn assert_ts_contract_matches_with_types(
+    actual_ts: &str,
+    accounts: &[AccountExport],
+    types: &[&'static WireDescriptor],
+) {
+    let json = if types.is_empty() {
+        export_schema_json(accounts)
+    } else {
+        export_schema_json_with_types(accounts, types)
+    }
+    .expect("schema JSON export");
     let doc = load_schema_json(&json).expect("codegen load schema JSON");
     let expected = emit_typescript(
         &doc,
@@ -153,7 +168,22 @@ pub fn assert_codama_contract_matches(
     accounts: &[AccountExport],
     schema_import: &str,
 ) {
-    let json = export_schema_json(accounts).expect("schema JSON export");
+    assert_codama_contract_matches_with_types(actual_codama, accounts, &[], schema_import);
+}
+
+/// Verify that a checked-in `ts/codama-accounts.ts` matches `blubber-codegen` output for `accounts` and standalone `types`.
+pub fn assert_codama_contract_matches_with_types(
+    actual_codama: &str,
+    accounts: &[AccountExport],
+    types: &[&'static WireDescriptor],
+    schema_import: &str,
+) {
+    let json = if types.is_empty() {
+        export_schema_json(accounts)
+    } else {
+        export_schema_json_with_types(accounts, types)
+    }
+    .expect("schema JSON export");
     let doc = load_schema_json(&json).expect("codegen load schema JSON");
     let expected = emit_codama_adapter(&doc, schema_import);
     assert_eq!(

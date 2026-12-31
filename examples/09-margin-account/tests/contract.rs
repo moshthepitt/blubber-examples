@@ -11,22 +11,23 @@ use blubber_example_margin_account::logic::{
 };
 use blubber_example_margin_account::{
     migrate_v1_to_v2_bytes, MarginAccountV1, MarginAccountV1Init, MarginAccountV2,
-    MarginAccountV2Init, MarginMode, MarketConfig, MarketId, MarketRegistry, PerpPos, SpotPos,
-    V1_TO_V2_PREFIX_DELTA,
+    MarginAccountV2Init, MarginIx, MarginMode, MarketConfig, MarketId, MarketRegistry, PerpPos,
+    SpotPos, V1_TO_V2_PREFIX_DELTA,
 };
 use proptest::prelude::*;
-use test_support::assert_ts_contract_matches;
+use test_support::assert_ts_contract_matches_with_types;
 use test_support::bench::{mainnet_rent_lamports, RentTable};
 
 #[test]
 fn generated_ts_matches_rustc_contract() {
-    assert_ts_contract_matches(
+    assert_ts_contract_matches_with_types(
         include_str!("../ts/schema.ts"),
         &[
             MarketRegistry::EXPORT,
             MarginAccountV1::EXPORT,
             MarginAccountV2::EXPORT,
         ],
+        &[MarginIx::WIRE_DESCRIPTOR],
     );
 }
 

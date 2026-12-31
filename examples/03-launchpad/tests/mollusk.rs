@@ -3,9 +3,10 @@
 #![forbid(unsafe_code)]
 
 use blubber::pinocchio_sdk::error::ProgramError;
-use blubber::{Error, ErrorKind};
+use blubber::{Error, ErrorKind, Schema};
 use blubber_example_launchpad::{
-    Curve, GlobalConfig, GraduationTargetRef, LaunchpadError, CURVE_SEED, GLOBAL_SEED,
+    Curve, FeeShare, GlobalConfig, GraduateChoiceInit, GraduationTargetRef, InitGlobalParamsInit,
+    LaunchCurveParamsInit, LaunchpadError, LaunchpadIx, LaunchpadIxInit, CURVE_SEED, GLOBAL_SEED,
     SOL_VAULT_SEED,
 };
 use mollusk_svm::result::Check;
@@ -14,7 +15,8 @@ use solana_instruction::{AccountMeta, Instruction};
 use solana_pubkey::Pubkey;
 use solana_sdk_ids::system_program::ID as SYSTEM;
 use test_support::{
-    assert_rejected_atomically, find_non_canonical_pda, mollusk_for, push_u16_str, system_account,
+    assert_rejected_atomically, find_non_canonical_pda, mollusk_for, system_account,
+    to_blubber_addr,
 };
 
 const PROGRAM: Pubkey = Pubkey::new_from_array([0x31; 32]);
@@ -39,13 +41,6 @@ fn sol_vault_pda(mint: &Pubkey) -> (Pubkey, u8) {
 }
 
 fn ix_init_global(global: Pubkey, admin: Pubkey, payer: Pubkey) -> Instruction {
-    let mut data = vec![0];
-    data.extend_from_slice(FEE_VAULT.as_ref());
-    data.extend_from_slice(&100u16.to_le_bytes()); // 1% fee
-    data.extend_from_slice(&30_000_000_000u64.to_le_bytes()); // 30 SOL virtual
-    data.extend_from_slice(&1_000_000_000_000u64.to_le_bytes()); // 1T virtual tokens
-    data.extend_from_slice(&1_000_000_000u64.to_le_bytes()); // 1 SOL graduation threshold for tests
-    push_u16_str(&mut data, "BlubberPump");
     Instruction {
         program_id: PROGRAM,
         accounts: vec![
@@ -54,7 +49,15 @@ fn ix_init_global(global: Pubkey, admin: Pubkey, payer: Pubkey) -> Instruction {
             AccountMeta::new(payer, true),
             AccountMeta::new_readonly(SYSTEM, false),
         ],
-        data,
+        data: LaunchpadIx::encode_vec(&LaunchpadIxInit::InitGlobal(InitGlobalParamsInit {
+            fee_vault: to_blubber_addr(FEE_VAULT),
+            default_fee_bps: 100,                      // 1% fee
+            initial_virtual_sol: 30_000_000_000,       // 30 SOL virtual
+            initial_virtual_tokens: 1_000_000_000_000, // 1T virtual tokens
+            graduation_sol_threshold: 1_000_000_000,   // 1 SOL graduation threshold for tests
+            protocol_name: "BlubberPump",
+        }))
+        .unwrap(),
     }
 }
 
@@ -67,15 +70,13 @@ fn ix_launch_curve(
     payer: Pubkey,
     splits: &[(Pubkey, u16)],
 ) -> Instruction {
-    let mut data = vec![1];
-    push_u16_str(&mut data, "Blubber Cat");
-    push_u16_str(&mut data, "BCAT");
-    push_u16_str(&mut data, "https://example.com/bcat.json");
-    data.push(splits.len() as u8);
-    for (rec, bps) in splits {
-        data.extend_from_slice(rec.as_ref());
-        data.extend_from_slice(&bps.to_le_bytes());
-    }
+    let fee_splits: Vec<FeeShare> = splits
+        .iter()
+        .map(|&(recipient, share_bps)| FeeShare {
+            recipient: to_blubber_addr(recipient),
+            share_bps,
+        })
+        .collect();
     Instruction {
         program_id: PROGRAM,
         accounts: vec![
@@ -87,7 +88,13 @@ fn ix_launch_curve(
             AccountMeta::new(payer, true),
             AccountMeta::new_readonly(SYSTEM, false),
         ],
-        data,
+        data: LaunchpadIx::encode_vec(&LaunchpadIxInit::LaunchCurve(LaunchCurveParamsInit {
+            name: "Blubber Cat",
+            symbol: "BCAT",
+            uri: "https://example.com/bcat.json",
+            fee_splits: &fee_splits,
+        }))
+        .unwrap(),
     }
 }
 
@@ -98,9 +105,6 @@ fn ix_set_presale_cap(
     buyer: Pubkey,
     max_sol: u64,
 ) -> Instruction {
-    let mut data = vec![2];
-    data.extend_from_slice(buyer.as_ref());
-    data.extend_from_slice(&max_sol.to_le_bytes());
     Instruction {
         program_id: PROGRAM,
         accounts: vec![
@@ -109,7 +113,11 @@ fn ix_set_presale_cap(
             AccountMeta::new(payer, true),
             AccountMeta::new_readonly(SYSTEM, false),
         ],
-        data,
+        data: LaunchpadIx::encode_vec(&LaunchpadIxInit::SetPresaleCap {
+            buyer: to_blubber_addr(buyer),
+            max_sol,
+        })
+        .unwrap(),
     }
 }
 
@@ -122,9 +130,6 @@ fn ix_buy(
     sol_in: u64,
     min_tokens_out: u64,
 ) -> Instruction {
-    let mut data = vec![3];
-    data.extend_from_slice(&sol_in.to_le_bytes());
-    data.extend_from_slice(&min_tokens_out.to_le_bytes());
     Instruction {
         program_id: PROGRAM,
         accounts: vec![
@@ -135,7 +140,11 @@ fn ix_buy(
             AccountMeta::new(fee_vault, false),
             AccountMeta::new_readonly(SYSTEM, false),
         ],
-        data,
+        data: LaunchpadIx::encode_vec(&LaunchpadIxInit::Buy {
+            sol_in,
+            min_tokens_out,
+        })
+        .unwrap(),
     }
 }
 
@@ -146,15 +155,6 @@ fn ix_update_metadata(
     uri: &str,
     tag: Option<&str>,
 ) -> Instruction {
-    let mut data = vec![4];
-    push_u16_str(&mut data, uri);
-    match tag {
-        Some(t) => {
-            data.push(1);
-            push_u16_str(&mut data, t);
-        }
-        None => data.push(0),
-    }
     Instruction {
         program_id: PROGRAM,
         accounts: vec![
@@ -163,13 +163,11 @@ fn ix_update_metadata(
             AccountMeta::new(payer, true),
             AccountMeta::new_readonly(SYSTEM, false),
         ],
-        data,
+        data: LaunchpadIx::encode_vec(&LaunchpadIxInit::UpdateMetadata { uri, tag }).unwrap(),
     }
 }
 
 fn ix_graduate_raydium(curve: Pubkey, creator: Pubkey, payer: Pubkey, pool: Pubkey) -> Instruction {
-    let mut data = vec![5, 1];
-    data.extend_from_slice(pool.as_ref());
     Instruction {
         program_id: PROGRAM,
         accounts: vec![
@@ -178,7 +176,10 @@ fn ix_graduate_raydium(curve: Pubkey, creator: Pubkey, payer: Pubkey, pool: Pubk
             AccountMeta::new(payer, true),
             AccountMeta::new_readonly(SYSTEM, false),
         ],
-        data,
+        data: LaunchpadIx::encode_vec(&LaunchpadIxInit::Graduate(GraduateChoiceInit::Raydium {
+            pool: to_blubber_addr(pool),
+        }))
+        .unwrap(),
     }
 }
 
@@ -189,9 +190,6 @@ fn ix_graduate_custom(
     label: &str,
     pool: Pubkey,
 ) -> Instruction {
-    let mut data = vec![5, 2];
-    push_u16_str(&mut data, label);
-    data.extend_from_slice(pool.as_ref());
     Instruction {
         program_id: PROGRAM,
         accounts: vec![
@@ -200,7 +198,11 @@ fn ix_graduate_custom(
             AccountMeta::new(payer, true),
             AccountMeta::new_readonly(SYSTEM, false),
         ],
-        data,
+        data: LaunchpadIx::encode_vec(&LaunchpadIxInit::Graduate(GraduateChoiceInit::CustomDex {
+            label,
+            pool: to_blubber_addr(pool),
+        }))
+        .unwrap(),
     }
 }
 

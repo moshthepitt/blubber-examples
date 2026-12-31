@@ -1,5 +1,5 @@
 //! Percolator-class perpetual clearinghouse (`12-percolator`) built on
-//! Blubber `0.8.0` (`#![forbid(unsafe_code)]`, `#![no_std]`, zero heap).
+//! Blubber `0.8.1` (`#![forbid(unsafe_code)]`, `#![no_std]`, zero heap).
 //!
 //! Independent of `09-margin-account` (which stays a Drift-mirror):
 //! - Stateless Verus schemas (`#[blubber::account(verus)]`, **0 mirror structs**):
@@ -15,6 +15,8 @@
 #![forbid(unsafe_code)]
 
 pub mod engine;
+#[cfg(not(verus_only))]
+pub mod ix;
 pub mod state;
 #[cfg(not(verus_only))]
 pub mod token;
@@ -24,6 +26,8 @@ pub use state::{
     TraderAccount, TraderAccountV1, WipedEpochState, WipedKey,
 };
 
+#[cfg(not(verus_only))]
+pub use ix::{PercolatorIx, PercolatorIxInit, PercolatorIxRef};
 #[cfg(not(verus_only))]
 pub use state::{
     ClearinghouseInit, ClearinghouseMut, ClearinghouseRef, TraderAccountInit, TraderAccountMut,
@@ -35,8 +39,8 @@ pub use state::{
 mod runtime {
     use blubber::collections::MapRef;
     use blubber::guard::{
-        require_authority, require_canonical_pda, require_distinct, require_pda, require_program,
-        require_signer, require_writable, IxCursor,
+        decode_ix, require_authority, require_canonical_pda, require_distinct, require_pda,
+        require_program, require_signer, require_writable,
     };
     use blubber::pinocchio::{self, Handle, Payer};
     use blubber::pinocchio_sdk::{
@@ -53,6 +57,7 @@ mod runtime {
         LIQ_BONUS_BPS, MAX_FEE_BPS, MAX_IMR_BPS, MAX_ORACLE_PRICE_CAP_BPS, MAX_ORACLE_PRICE_E6,
         MAX_ORACLE_STALENESS_SLOTS, MIN_LEG_SIZE_E6, PRICE_SCALE,
     };
+    use crate::ix::{PercolatorIx, PercolatorIxRef};
     use crate::state::{
         AdlSide, Clearinghouse, ClearinghouseInit, DomainId, DomainState, MarketId, MarketState,
         PositionLeg, TraderAccount, TraderAccountInit, TraderAccountPrefix, TraderAccountV1,
@@ -1066,25 +1071,77 @@ mod runtime {
         accounts: &mut [AccountView],
         data: &[u8],
     ) -> ProgramResult {
-        let mut cursor = IxCursor::new(data);
-        let tag = cursor.take::<u8>()?;
-        match tag {
-            0 => ix_initialize_clearinghouse(program_id, accounts, cursor),
-            1 => ix_add_domain(program_id, accounts, cursor),
-            2 => ix_add_market(program_id, accounts, cursor),
-            3 => open_trader_common(program_id, accounts, cursor, false),
-            4 => ix_deposit_capital(program_id, accounts, cursor),
-            5 => ix_withdraw_capital(program_id, accounts, cursor),
-            6 => ix_update_oracle(program_id, accounts, cursor),
-            7 => ix_trade_perp(program_id, accounts, cursor),
-            8 => ix_warmup_and_withdraw_pnl(program_id, accounts, cursor),
-            9 => ix_liquidate(program_id, accounts, cursor),
-            10 => ix_lp_insurance(program_id, accounts, cursor),
-            11 => ix_migrate_trader_v1_to_v2(program_id, accounts, cursor),
-            12 => ix_close_trader(program_id, accounts, cursor),
-            13 => ix_set_paused(program_id, accounts, cursor),
-            14 => open_trader_common(program_id, accounts, cursor, true),
-            _ => Err(ProgramError::InvalidInstructionData),
+        match decode_ix::<PercolatorIx>(data)? {
+            PercolatorIxRef::InitializeClearinghouse {
+                max_price_cap_bps,
+                min_warmup_slots,
+            } => ix_initialize_clearinghouse(
+                program_id,
+                accounts,
+                max_price_cap_bps,
+                min_warmup_slots,
+            ),
+            PercolatorIxRef::AddDomain {
+                fee_bps,
+                warmup_slots,
+            } => ix_add_domain(program_id, accounts, fee_bps, warmup_slots),
+            PercolatorIxRef::AddMarket {
+                domain_id,
+                oracle_price_e6,
+                oracle_price_cap_bps,
+                imr_bps,
+                mmr_bps,
+            } => ix_add_market(
+                program_id,
+                accounts,
+                domain_id,
+                oracle_price_e6,
+                oracle_price_cap_bps,
+                imr_bps,
+                mmr_bps,
+            ),
+            PercolatorIxRef::OpenTrader { domain_id } => {
+                open_trader_common(program_id, accounts, domain_id, false)
+            }
+            PercolatorIxRef::DepositCapital { amount } => {
+                ix_deposit_capital(program_id, accounts, amount)
+            }
+            PercolatorIxRef::WithdrawCapital { amount } => {
+                ix_withdraw_capital(program_id, accounts, amount)
+            }
+            PercolatorIxRef::UpdateOracle {
+                market_id,
+                new_price_e6,
+                funding_delta_e9,
+            } => ix_update_oracle(
+                program_id,
+                accounts,
+                market_id,
+                new_price_e6,
+                funding_delta_e9,
+            ),
+            PercolatorIxRef::TradePerp {
+                market_id,
+                delta_size_e6,
+            } => ix_trade_perp(program_id, accounts, market_id, delta_size_e6),
+            PercolatorIxRef::WarmupAndWithdrawPnl { claim_e6 } => {
+                ix_warmup_and_withdraw_pnl(program_id, accounts, claim_e6)
+            }
+            PercolatorIxRef::Liquidate { market_id } => {
+                ix_liquidate(program_id, accounts, market_id)
+            }
+            PercolatorIxRef::LpInsurance {
+                is_deposit,
+                amount_or_shares,
+            } => ix_lp_insurance(program_id, accounts, is_deposit, amount_or_shares),
+            PercolatorIxRef::MigrateTraderV1ToV2 => {
+                ix_migrate_trader_v1_to_v2(program_id, accounts)
+            }
+            PercolatorIxRef::CloseTrader => ix_close_trader(program_id, accounts),
+            PercolatorIxRef::SetPaused { paused } => ix_set_paused(program_id, accounts, paused),
+            PercolatorIxRef::OpenTraderV1 { domain_id } => {
+                open_trader_common(program_id, accounts, domain_id, true)
+            }
         }
     }
 
@@ -1094,11 +1151,9 @@ mod runtime {
     fn ix_initialize_clearinghouse(
         program_id: &Address,
         accounts: &mut [AccountView],
-        mut cursor: IxCursor<'_>,
+        max_price_cap_bps: u16,
+        min_warmup_slots: u32,
     ) -> ProgramResult {
-        let max_price_cap_bps = cursor.take::<u16>()?;
-        let min_warmup_slots = cursor.take::<u32>()?;
-        cursor.finish()?;
         if max_price_cap_bps == 0
             || max_price_cap_bps > MAX_ORACLE_PRICE_CAP_BPS
             || min_warmup_slots == 0
@@ -1152,11 +1207,9 @@ mod runtime {
     fn ix_add_domain(
         program_id: &Address,
         accounts: &mut [AccountView],
-        mut cursor: IxCursor<'_>,
+        fee_bps: u16,
+        warmup_slots: u32,
     ) -> ProgramResult {
-        let fee_bps = cursor.take::<u16>()?;
-        let warmup_slots = cursor.take::<u32>()?;
-        cursor.finish()?;
         if fee_bps > MAX_FEE_BPS || warmup_slots == 0 {
             return Err(PercolatorError::InvalidParams.into());
         }
@@ -1247,14 +1300,12 @@ mod runtime {
     fn ix_add_market(
         program_id: &Address,
         accounts: &mut [AccountView],
-        mut cursor: IxCursor<'_>,
+        domain_id: DomainId,
+        oracle_price_e6: u64,
+        oracle_price_cap_bps: u16,
+        imr_bps: u16,
+        mmr_bps: u16,
     ) -> ProgramResult {
-        let domain_id = DomainId(cursor.take::<u16>()?);
-        let oracle_price_e6 = cursor.take::<u64>()?;
-        let oracle_price_cap_bps = cursor.take::<u16>()?;
-        let imr_bps = cursor.take::<u16>()?;
-        let mmr_bps = cursor.take::<u16>()?;
-        cursor.finish()?;
         if oracle_price_e6 == 0
             || oracle_price_e6 > MAX_ORACLE_PRICE_E6
             || oracle_price_cap_bps == 0
@@ -1334,11 +1385,9 @@ mod runtime {
     fn open_trader_common(
         program_id: &Address,
         accounts: &mut [AccountView],
-        mut cursor: IxCursor<'_>,
+        domain_id: DomainId,
         is_v1: bool,
     ) -> ProgramResult {
-        let domain_id = DomainId(cursor.take::<u16>()?);
-        cursor.finish()?;
         let [ch, trader, owner, system_program] = accounts else {
             return Err(ProgramError::NotEnoughAccountKeys);
         };
@@ -1423,10 +1472,8 @@ mod runtime {
     fn ix_deposit_capital(
         program_id: &Address,
         accounts: &mut [AccountView],
-        mut cursor: IxCursor<'_>,
+        amount: u64,
     ) -> ProgramResult {
-        let amount = cursor.take::<u64>()?;
-        cursor.finish()?;
         if amount == 0 {
             return Err(PercolatorError::ZeroAmount.into());
         }
@@ -1479,10 +1526,8 @@ mod runtime {
     fn ix_withdraw_capital(
         program_id: &Address,
         accounts: &mut [AccountView],
-        mut cursor: IxCursor<'_>,
+        amount: u64,
     ) -> ProgramResult {
-        let amount = cursor.take::<u64>()?;
-        cursor.finish()?;
         if amount == 0 {
             return Err(PercolatorError::ZeroAmount.into());
         }
@@ -1553,12 +1598,10 @@ mod runtime {
     fn ix_update_oracle(
         program_id: &Address,
         accounts: &mut [AccountView],
-        mut cursor: IxCursor<'_>,
+        market_id: MarketId,
+        new_price_e6: u64,
+        funding_delta_e9: i64,
     ) -> ProgramResult {
-        let market_id = MarketId(cursor.take::<u16>()?);
-        let new_price_e6 = cursor.take::<u64>()?;
-        let funding_delta_e9 = cursor.take::<i64>()?;
-        cursor.finish()?;
         let [ch, signer] = accounts else {
             return Err(ProgramError::NotEnoughAccountKeys);
         };
@@ -1606,11 +1649,9 @@ mod runtime {
     fn ix_trade_perp(
         program_id: &Address,
         accounts: &mut [AccountView],
-        mut cursor: IxCursor<'_>,
+        market_id: MarketId,
+        delta_size_e6: i64,
     ) -> ProgramResult {
-        let market_id = MarketId(cursor.take::<u16>()?);
-        let delta_size_e6 = cursor.take::<i64>()?;
-        cursor.finish()?;
         if delta_size_e6 == 0 || delta_size_e6 == i64::MIN {
             return Err(PercolatorError::ZeroAmount.into());
         }
@@ -1758,10 +1799,8 @@ mod runtime {
     fn ix_warmup_and_withdraw_pnl(
         program_id: &Address,
         accounts: &mut [AccountView],
-        mut cursor: IxCursor<'_>,
+        claim_e6: u64,
     ) -> ProgramResult {
-        let claim_e6 = cursor.take::<u64>()?;
-        cursor.finish()?;
         let [ch, trader, owner, mint, user_token, vault, token_program] = accounts else {
             return Err(ProgramError::NotEnoughAccountKeys);
         };
@@ -1838,10 +1877,8 @@ mod runtime {
     fn ix_liquidate(
         program_id: &Address,
         accounts: &mut [AccountView],
-        mut cursor: IxCursor<'_>,
+        market_id: MarketId,
     ) -> ProgramResult {
-        let market_id = MarketId(cursor.take::<u16>()?);
-        cursor.finish()?;
         let [ch, victim_acc, liq_acc, liquidator, system_program] = accounts else {
             return Err(ProgramError::NotEnoughAccountKeys);
         };
@@ -2101,11 +2138,9 @@ mod runtime {
     fn ix_lp_insurance(
         program_id: &Address,
         accounts: &mut [AccountView],
-        mut cursor: IxCursor<'_>,
+        is_deposit: bool,
+        amount_or_shares: u64,
     ) -> ProgramResult {
-        let is_deposit = cursor.take::<bool>()?;
-        let amount_or_shares = cursor.take::<u64>()?;
-        cursor.finish()?;
         if amount_or_shares == 0 {
             return Err(PercolatorError::ZeroAmount.into());
         }
@@ -2181,9 +2216,7 @@ mod runtime {
     fn ix_migrate_trader_v1_to_v2(
         program_id: &Address,
         accounts: &mut [AccountView],
-        cursor: IxCursor<'_>,
     ) -> ProgramResult {
-        cursor.finish()?;
         let [trader, owner, system_program] = accounts else {
             return Err(ProgramError::NotEnoughAccountKeys);
         };
@@ -2221,12 +2254,7 @@ mod runtime {
     /// Ix 12: CloseTrader
     /// Accounts: [trader(w), owner(s,w)]
     #[inline(never)]
-    fn ix_close_trader(
-        program_id: &Address,
-        accounts: &mut [AccountView],
-        cursor: IxCursor<'_>,
-    ) -> ProgramResult {
-        cursor.finish()?;
+    fn ix_close_trader(program_id: &Address, accounts: &mut [AccountView]) -> ProgramResult {
         let [trader, owner] = accounts else {
             return Err(ProgramError::NotEnoughAccountKeys);
         };
@@ -2255,10 +2283,8 @@ mod runtime {
     fn ix_set_paused(
         program_id: &Address,
         accounts: &mut [AccountView],
-        mut cursor: IxCursor<'_>,
+        paused: bool,
     ) -> ProgramResult {
-        let paused = cursor.take::<bool>()?;
-        cursor.finish()?;
         let [ch, authority] = accounts else {
             return Err(ProgramError::NotEnoughAccountKeys);
         };

@@ -1,5 +1,5 @@
 //! Single-PDA cross-margin perpetual & multi-collateral borrow account built with
-//! Pinocchio and Blubber (`0.8.0`).
+//! Pinocchio and Blubber (`0.8.1`).
 //!
 //! Shows:
 //! - Pure `Pod` `MarketConfig` (`flags: u8`) enabling `O(1)` `cpi_locked`
@@ -13,10 +13,15 @@
 #![forbid(unsafe_code)]
 
 mod instructions;
+pub mod ix;
 pub mod logic;
 pub mod state;
 use instructions::*;
 
+pub use ix::{
+    LiqAction, MarginIx, MarginIxInit, MarginIxRef, UpsertMarketParams, UpsertMarketParamsInit,
+    UpsertMarketParamsRef,
+};
 pub use state::{
     MarginAccountV1, MarginAccountV1Init, MarginAccountV1Mut, MarginAccountV1Prefix,
     MarginAccountV1Ref, MarginAccountV2, MarginAccountV2Init, MarginAccountV2Mut,
@@ -27,8 +32,8 @@ pub use state::{
 
 pub(crate) use blubber::collections::MapRef;
 pub(crate) use blubber::guard::{
-    require_authority, require_canonical_pda, require_distinct, require_pda, require_program,
-    require_signer, require_writable, IxCursor,
+    decode_ix, require_authority, require_canonical_pda, require_distinct, require_pda,
+    require_program, require_signer, require_writable,
 };
 pub(crate) use blubber::pinocchio::{self, Handle, Payer};
 pub(crate) use blubber::pinocchio_sdk::{
@@ -90,18 +95,6 @@ impl From<MarginError> for ProgramError {
     }
 }
 
-pub(crate) enum LiqAction {
-    Spot {
-        debt: MarketId,
-        coll: MarketId,
-        max_repay: u64,
-    },
-    Perp {
-        market: MarketId,
-        max_base: u64,
-    },
-}
-
 #[cold]
 #[inline(never)]
 pub(crate) fn map_logic_err(err: LogicError) -> ProgramError {
@@ -155,16 +148,6 @@ pub(crate) fn check_mode_allows_market(mode: MarginMode, mid: MarketId) -> Progr
         MarginMode::Cross => Ok(()),
         MarginMode::Isolated { market } if mid == QUOTE_MARKET_ID || mid == market => Ok(()),
         MarginMode::Isolated { .. } => Err(MarginError::IsolatedModeViolation.into()),
-    }
-}
-
-pub(crate) fn parse_margin_mode(cur: &mut IxCursor<'_>) -> Result<MarginMode, ProgramError> {
-    match cur.take::<u8>()? {
-        0 => Ok(MarginMode::Cross),
-        1 => Ok(MarginMode::Isolated {
-            market: MarketId(cur.take::<u16>()?),
-        }),
-        _ => Err(ProgramError::InvalidInstructionData),
     }
 }
 
@@ -568,21 +551,58 @@ pub fn process_instruction(
     accounts: &mut [AccountView],
     data: &[u8],
 ) -> ProgramResult {
-    let mut cur = IxCursor::new(data);
-    match cur.take::<u8>()? {
-        0 => ix_init_registry(program_id, accounts, cur),
-        1 => ix_upsert_market(program_id, accounts, cur),
-        2 => ix_init_margin_v1(program_id, accounts, cur),
-        3 => ix_upgrade_v1_to_v2(program_id, accounts, cur),
-        4 => ix_init_margin(program_id, accounts, cur),
-        5 => spot_transfer_ix(program_id, accounts, cur, false),
-        6 => spot_transfer_ix(program_id, accounts, cur, true),
-        7 => ix_trade_perp(program_id, accounts, cur),
-        8 => ix_settle_pnl(program_id, accounts, cur),
-        9 => ix_liquidate(program_id, accounts, cur),
-        10 => ix_update_config(program_id, accounts, cur),
-        11 => ix_close_margin(program_id, accounts, cur),
-        _ => Err(ProgramError::InvalidInstructionData),
+    match decode_ix::<MarginIx>(data)? {
+        MarginIxRef::InitRegistry => ix_init_registry(program_id, accounts),
+        MarginIxRef::UpsertMarket(params) => ix_upsert_market(program_id, accounts, params),
+        MarginIxRef::InitMarginV1 {
+            subaccount_id,
+            initial_deposit,
+            label,
+        } => ix_init_margin_v1(program_id, accounts, subaccount_id, initial_deposit, label),
+        MarginIxRef::UpgradeV1ToV2 => ix_upgrade_v1_to_v2(program_id, accounts),
+        MarginIxRef::InitMargin {
+            subaccount_id,
+            margin_mode,
+            max_margin_ratio_bps,
+            label,
+        } => ix_init_margin(
+            program_id,
+            accounts,
+            subaccount_id,
+            margin_mode,
+            max_margin_ratio_bps,
+            label,
+        ),
+        MarginIxRef::Deposit { market_id, amount } => {
+            spot_transfer_ix(program_id, accounts, market_id, amount, false)
+        }
+        MarginIxRef::Withdraw { market_id, amount } => {
+            spot_transfer_ix(program_id, accounts, market_id, amount, true)
+        }
+        MarginIxRef::TradePerp {
+            market_id,
+            base_qty,
+            trade_price_e6,
+        } => ix_trade_perp(program_id, accounts, market_id, base_qty, trade_price_e6),
+        MarginIxRef::SettlePnl {
+            market_id,
+            amount_arg,
+        } => ix_settle_pnl(program_id, accounts, market_id, amount_arg),
+        MarginIxRef::Liquidate(action) => ix_liquidate(program_id, accounts, action),
+        MarginIxRef::UpdateConfig {
+            margin_mode,
+            max_margin_ratio_bps,
+            reduce_only,
+            label,
+        } => ix_update_config(
+            program_id,
+            accounts,
+            margin_mode,
+            max_margin_ratio_bps,
+            reduce_only,
+            label,
+        ),
+        MarginIxRef::CloseMargin => ix_close_margin(program_id, accounts),
     }
 }
 

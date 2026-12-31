@@ -9,7 +9,11 @@ import {
   type Instruction,
   type TransactionSigner,
 } from '@solana/kit';
-import type { MarginModeInput } from './schema.ts';
+import { b } from 'blubber-client';
+import { kitInstruction } from 'blubber-client/kit';
+import { MarginIxSchema, type MarginModeInput } from './schema.ts';
+
+export { MarginIxSchema };
 
 export type SignedInstruction = Instruction<Address, readonly (AccountMeta | AccountSignerMeta)[]>;
 
@@ -26,102 +30,27 @@ export const FLAG_PAUSED = 1 << 2;
 
 const enc = new TextEncoder();
 const addrEnc = getAddressEncoder();
-const U64_MAX = 0xffff_ffff_ffff_ffffn;
-const I64_MIN = -(1n << 63n);
-const I64_MAX = (1n << 63n) - 1n;
 
-function assertU16(v: number, name: string): number {
-  if (!Number.isInteger(v) || v < 0 || v > 0xffff) {
-    throw new RangeError(`${name} out of u16 range: ${v}`);
+function checkBps(v: number, name: string): number {
+  if (!Number.isInteger(v) || v < 0 || v > 10_000) {
+    throw new RangeError(`${name} exceeds 10_000 bps: ${v}`);
   }
   return v;
 }
 
-class IxWriter {
-  private readonly parts: Uint8Array[] = [];
-
-  u8(v: number, name = 'u8'): this {
-    if (!Number.isInteger(v) || v < 0 || v > 0xff) {
-      throw new RangeError(`${name} out of u8 range: ${v}`);
-    }
-    this.parts.push(new Uint8Array([v]));
-    return this;
+function checkLabel(label: string): string {
+  const len = enc.encode(label).length;
+  if (len > 64) {
+    throw new RangeError(`string exceeds 64 UTF-8 bytes (${len} bytes)`);
   }
+  return label;
+}
 
-  bool(v: boolean): this {
-    return this.u8(v ? 1 : 0, 'bool');
+function checkMarginMode(mode: MarginModeInput): MarginModeInput {
+  if (mode.__kind === 'Isolated' && mode.market === QUOTE_MARKET_ID) {
+    throw new RangeError('isolatedMarket must be > 0 (cannot isolate quote market)');
   }
-
-  u16(v: number, name = 'u16'): this {
-    const out = new Uint8Array(2);
-    new DataView(out.buffer).setUint16(0, assertU16(v, name), true);
-    this.parts.push(out);
-    return this;
-  }
-
-  bps(v: number, name = 'bps'): this {
-    const n = assertU16(v, name);
-    if (n > 10_000) {
-      throw new RangeError(`${name} exceeds 10_000 bps: ${v}`);
-    }
-    return this.u16(n, name);
-  }
-
-  u64(v: bigint, name = 'u64'): this {
-    if (typeof v !== 'bigint') throw new TypeError(`${name} must be a bigint`);
-    if (v < 0n || v > U64_MAX) throw new RangeError(`${name} out of u64 range: ${v}`);
-    const out = new Uint8Array(8);
-    new DataView(out.buffer).setBigUint64(0, v, true);
-    this.parts.push(out);
-    return this;
-  }
-
-  i64(v: bigint, name = 'i64'): this {
-    if (typeof v !== 'bigint') throw new TypeError(`${name} must be a bigint`);
-    if (v < I64_MIN || v > I64_MAX) throw new RangeError(`${name} out of i64 range: ${v}`);
-    const out = new Uint8Array(8);
-    new DataView(out.buffer).setBigInt64(0, v, true);
-    this.parts.push(out);
-    return this;
-  }
-
-  addr(v: Address): this {
-    this.parts.push(new Uint8Array(addrEnc.encode(v)));
-    return this;
-  }
-
-  str(value: string, maxBytes = 0xffff): this {
-    const bytes = enc.encode(value);
-    if (bytes.length > maxBytes) {
-      throw new RangeError(`string exceeds ${maxBytes} UTF-8 bytes (${bytes.length} bytes)`);
-    }
-    this.u16(bytes.length, 'strLen');
-    this.parts.push(bytes);
-    return this;
-  }
-
-  mode(mode: MarginModeInput): this {
-    if (mode.__kind === 'Cross') {
-      return this.u8(0, 'marginMode');
-    }
-    const market = assertU16(mode.value.market, 'isolatedMarket');
-    if (market === QUOTE_MARKET_ID) {
-      throw new RangeError('isolatedMarket must be > 0 (cannot isolate quote market)');
-    }
-    return this.u8(1, 'marginMode').u16(market, 'isolatedMarket');
-  }
-
-  toBytes(): Uint8Array {
-    let total = 0;
-    for (const p of this.parts) total += p.length;
-    const out = new Uint8Array(total);
-    let off = 0;
-    for (const p of this.parts) {
-      out.set(p, off);
-      off += p.length;
-    }
-    return out;
-  }
+  return mode;
 }
 
 export async function findRegistryPda(
@@ -141,10 +70,14 @@ export async function findMarginPda(
   subaccountId: number,
   programAddress: Address,
 ): Promise<readonly [Address, number]> {
-  const subBytes = new IxWriter().u16(subaccountId, 'subaccountId').toBytes();
   const [pda, bump] = await getProgramDerivedAddress({
     programAddress,
-    seeds: [enc.encode('margin'), addrEnc.encode(registry), addrEnc.encode(owner), subBytes],
+    seeds: [
+      enc.encode('margin'),
+      addrEnc.encode(registry),
+      addrEnc.encode(owner),
+      b.u16().encode(subaccountId),
+    ],
   });
   return [pda, bump] as const;
 }
@@ -166,9 +99,8 @@ export function initRegistryInstruction(params: {
   payer?: TransactionSigner;
 }): SignedInstruction {
   const payer = params.payer ?? params.admin;
-  return {
-    programAddress: params.programAddress,
-    accounts: [
+  return kitInstruction(MarginIxSchema, params.programAddress).build(
+    [
       { address: params.registry, role: AccountRole.WRITABLE },
       { address: params.quoteVaultAta, role: AccountRole.WRITABLE },
       { address: params.quoteMint, role: AccountRole.READONLY },
@@ -178,8 +110,8 @@ export function initRegistryInstruction(params: {
       { address: TOKEN_PROGRAM_ADDRESS, role: AccountRole.READONLY },
       { address: ASSOCIATED_TOKEN_PROGRAM_ADDRESS, role: AccountRole.READONLY },
     ],
-    data: new Uint8Array([0]),
-  };
+    { __kind: 'InitRegistry' },
+  );
 }
 
 export function upsertMarketInstruction(params: {
@@ -201,20 +133,6 @@ export function upsertMarketInstruction(params: {
   vaultAta?: Address;
 }): SignedInstruction {
   const payer = params.payer ?? params.admin;
-  const data = new IxWriter()
-    .u8(1)
-    .u16(params.marketId, 'marketId')
-    .addr(params.mint)
-    .u64(params.priceE6, 'priceE6')
-    .i64(params.cumFundingE6, 'cumFundingE6')
-    .u16(params.initAssetWeightBps, 'initAssetWeightBps')
-    .u16(params.maintAssetWeightBps, 'maintAssetWeightBps')
-    .u16(params.initLiabWeightBps, 'initLiabWeightBps')
-    .u16(params.maintLiabWeightBps, 'maintLiabWeightBps')
-    .u16(params.liqBonusBps, 'liqBonusBps')
-    .u8(params.flags, 'flags')
-    .toBytes();
-
   const accounts: (AccountMeta | AccountSignerMeta)[] = [
     { address: params.registry, role: AccountRole.WRITABLE },
     { address: params.admin.address, role: AccountRole.READONLY_SIGNER, signer: params.admin },
@@ -229,7 +147,21 @@ export function upsertMarketInstruction(params: {
       { address: ASSOCIATED_TOKEN_PROGRAM_ADDRESS, role: AccountRole.READONLY },
     );
   }
-  return { programAddress: params.programAddress, accounts, data };
+  return kitInstruction(MarginIxSchema, params.programAddress).build(accounts, {
+    __kind: 'UpsertMarket',
+    value: {
+      market_id: params.marketId,
+      mint: params.mint,
+      price_e6: params.priceE6,
+      cum_funding_e6: params.cumFundingE6,
+      init_asset_weight_bps: params.initAssetWeightBps,
+      maint_asset_weight_bps: params.maintAssetWeightBps,
+      init_liab_weight_bps: params.initLiabWeightBps,
+      maint_liab_weight_bps: params.maintLiabWeightBps,
+      liq_bonus_bps: params.liqBonusBps,
+      flags: params.flags,
+    },
+  });
 }
 
 export function initMarginV1Instruction(params: {
@@ -245,13 +177,6 @@ export function initMarginV1Instruction(params: {
   quoteVaultAta?: Address;
 }): SignedInstruction {
   const payer = params.payer ?? params.owner;
-  const data = new IxWriter()
-    .u8(2)
-    .u16(params.subaccountId, 'subaccountId')
-    .u64(params.initialDeposit, 'initialDeposit')
-    .str(params.label, 64)
-    .toBytes();
-
   const hasDeposit = params.initialDeposit > 0n;
   const accounts: (AccountMeta | AccountSignerMeta)[] = [
     { address: params.registry, role: hasDeposit ? AccountRole.WRITABLE : AccountRole.READONLY },
@@ -270,7 +195,12 @@ export function initMarginV1Instruction(params: {
       { address: TOKEN_PROGRAM_ADDRESS, role: AccountRole.READONLY },
     );
   }
-  return { programAddress: params.programAddress, accounts, data };
+  return kitInstruction(MarginIxSchema, params.programAddress).build(accounts, {
+    __kind: 'InitMarginV1',
+    subaccount_id: params.subaccountId,
+    initial_deposit: params.initialDeposit,
+    label: checkLabel(params.label),
+  });
 }
 
 export function upgradeV1ToV2Instruction(params: {
@@ -288,7 +218,9 @@ export function upgradeV1ToV2Instruction(params: {
       { address: SYSTEM_PROGRAM_ADDRESS, role: AccountRole.READONLY },
     );
   }
-  return { programAddress: params.programAddress, accounts, data: new Uint8Array([3]) };
+  return kitInstruction(MarginIxSchema, params.programAddress).build(accounts, {
+    __kind: 'UpgradeV1ToV2',
+  });
 }
 
 export function initMarginInstruction(params: {
@@ -303,14 +235,6 @@ export function initMarginInstruction(params: {
   maxMarginRatioBps: number;
   label: string;
 }): SignedInstruction {
-  const data = new IxWriter()
-    .u8(4)
-    .u16(params.subaccountId, 'subaccountId')
-    .mode(params.marginMode)
-    .bps(params.maxMarginRatioBps, 'maxMarginRatioBps')
-    .str(params.label, 64)
-    .toBytes();
-
   const accounts: (AccountMeta | AccountSignerMeta)[] = [
     { address: params.registry, role: AccountRole.READONLY },
     { address: params.margin, role: AccountRole.WRITABLE },
@@ -324,7 +248,13 @@ export function initMarginInstruction(params: {
     });
   }
   accounts.push({ address: SYSTEM_PROGRAM_ADDRESS, role: AccountRole.READONLY });
-  return { programAddress: params.programAddress, accounts, data };
+  return kitInstruction(MarginIxSchema, params.programAddress).build(accounts, {
+    __kind: 'InitMargin',
+    subaccount_id: params.subaccountId,
+    margin_mode: checkMarginMode(params.marginMode),
+    max_margin_ratio_bps: checkBps(params.maxMarginRatioBps, 'maxMarginRatioBps'),
+    label: checkLabel(params.label),
+  });
 }
 
 type SpotTransferParams = {
@@ -339,16 +269,13 @@ type SpotTransferParams = {
   amount: bigint;
 };
 
-function spotTransferInstruction(disc: 5 | 6, params: SpotTransferParams): SignedInstruction {
+function spotTransferInstruction(
+  kind: 'Deposit' | 'Withdraw',
+  params: SpotTransferParams,
+): SignedInstruction {
   const payer = params.payer ?? params.owner;
-  const data = new IxWriter()
-    .u8(disc)
-    .u16(params.marketId, 'marketId')
-    .u64(params.amount, 'amount')
-    .toBytes();
-  return {
-    programAddress: params.programAddress,
-    accounts: [
+  return kitInstruction(MarginIxSchema, params.programAddress).build(
+    [
       { address: params.registry, role: AccountRole.WRITABLE },
       { address: params.margin, role: AccountRole.WRITABLE },
       { address: params.owner.address, role: AccountRole.WRITABLE_SIGNER, signer: params.owner },
@@ -358,16 +285,16 @@ function spotTransferInstruction(disc: 5 | 6, params: SpotTransferParams): Signe
       { address: SYSTEM_PROGRAM_ADDRESS, role: AccountRole.READONLY },
       { address: TOKEN_PROGRAM_ADDRESS, role: AccountRole.READONLY },
     ],
-    data,
-  };
+    { __kind: kind, market_id: params.marketId, amount: params.amount },
+  );
 }
 
 export function depositInstruction(params: SpotTransferParams): SignedInstruction {
-  return spotTransferInstruction(5, params);
+  return spotTransferInstruction('Deposit', params);
 }
 
 export function withdrawInstruction(params: SpotTransferParams): SignedInstruction {
-  return spotTransferInstruction(6, params);
+  return spotTransferInstruction('Withdraw', params);
 }
 
 export function tradePerpInstruction(params: {
@@ -383,15 +310,8 @@ export function tradePerpInstruction(params: {
   tradePriceE6: bigint;
 }): SignedInstruction {
   const payer = params.payer ?? params.longOwner;
-  const data = new IxWriter()
-    .u8(7)
-    .u16(params.marketId, 'marketId')
-    .u64(params.baseQty, 'baseQty')
-    .u64(params.tradePriceE6, 'tradePriceE6')
-    .toBytes();
-  return {
-    programAddress: params.programAddress,
-    accounts: [
+  return kitInstruction(MarginIxSchema, params.programAddress).build(
+    [
       { address: params.registry, role: AccountRole.READONLY },
       { address: params.longMargin, role: AccountRole.WRITABLE },
       { address: params.shortMargin, role: AccountRole.WRITABLE },
@@ -408,8 +328,13 @@ export function tradePerpInstruction(params: {
       { address: payer.address, role: AccountRole.WRITABLE_SIGNER, signer: payer },
       { address: SYSTEM_PROGRAM_ADDRESS, role: AccountRole.READONLY },
     ],
-    data,
-  };
+    {
+      __kind: 'TradePerp',
+      market_id: params.marketId,
+      base_qty: params.baseQty,
+      trade_price_e6: params.tradePriceE6,
+    },
+  );
 }
 
 export function settlePnlInstruction(params: {
@@ -422,11 +347,6 @@ export function settlePnlInstruction(params: {
   marketId: number;
   maxAmount: bigint;
 }): SignedInstruction {
-  const data = new IxWriter()
-    .u8(8)
-    .u16(params.marketId, 'marketId')
-    .u64(params.maxAmount, 'maxAmount')
-    .toBytes();
   const accounts: (AccountMeta | AccountSignerMeta)[] = [
     { address: params.registry, role: AccountRole.READONLY },
     { address: params.loserMargin, role: AccountRole.WRITABLE },
@@ -438,7 +358,11 @@ export function settlePnlInstruction(params: {
       { address: SYSTEM_PROGRAM_ADDRESS, role: AccountRole.READONLY },
     );
   }
-  return { programAddress: params.programAddress, accounts, data };
+  return kitInstruction(MarginIxSchema, params.programAddress).build(accounts, {
+    __kind: 'SettlePnl',
+    market_id: params.marketId,
+    amount_arg: params.maxAmount,
+  });
 }
 
 /**
@@ -463,11 +387,6 @@ export function settleFlatPerpInstruction(params: {
   marketId: number;
   minPayout: bigint;
 }): SignedInstruction {
-  const data = new IxWriter()
-    .u8(8)
-    .u16(params.marketId, 'marketId')
-    .u64(params.minPayout, 'minPayout')
-    .toBytes();
   const accounts: (AccountMeta | AccountSignerMeta)[] = [
     { address: params.registry, role: AccountRole.WRITABLE },
     { address: params.margin, role: AccountRole.WRITABLE },
@@ -480,7 +399,11 @@ export function settleFlatPerpInstruction(params: {
       { address: SYSTEM_PROGRAM_ADDRESS, role: AccountRole.READONLY },
     );
   }
-  return { programAddress: params.programAddress, accounts, data };
+  return kitInstruction(MarginIxSchema, params.programAddress).build(accounts, {
+    __kind: 'SettlePnl',
+    market_id: params.marketId,
+    amount_arg: params.minPayout,
+  });
 }
 
 type LiquidateBaseParams = {
@@ -515,14 +438,15 @@ export function liquidateSpotInstruction(
     maxRepay: bigint;
   },
 ): SignedInstruction {
-  const data = new IxWriter()
-    .u8(9)
-    .u8(0)
-    .u16(params.debtMarketId, 'debtMarketId')
-    .u16(params.collMarketId, 'collMarketId')
-    .u64(params.maxRepay, 'maxRepay')
-    .toBytes();
-  return { programAddress: params.programAddress, accounts: liquidateAccounts(params), data };
+  return kitInstruction(MarginIxSchema, params.programAddress).build(liquidateAccounts(params), {
+    __kind: 'Liquidate',
+    value: {
+      __kind: 'Spot',
+      debt: params.debtMarketId,
+      coll: params.collMarketId,
+      max_repay: params.maxRepay,
+    },
+  });
 }
 
 export function liquidatePerpInstruction(
@@ -531,13 +455,14 @@ export function liquidatePerpInstruction(
     maxBaseQty: bigint;
   },
 ): SignedInstruction {
-  const data = new IxWriter()
-    .u8(9)
-    .u8(1)
-    .u16(params.perpMarketId, 'perpMarketId')
-    .u64(params.maxBaseQty, 'maxBaseQty')
-    .toBytes();
-  return { programAddress: params.programAddress, accounts: liquidateAccounts(params), data };
+  return kitInstruction(MarginIxSchema, params.programAddress).build(liquidateAccounts(params), {
+    __kind: 'Liquidate',
+    value: {
+      __kind: 'Perp',
+      market: params.perpMarketId,
+      max_base: params.maxBaseQty,
+    },
+  });
 }
 
 export function updateConfigInstruction(params: {
@@ -552,24 +477,22 @@ export function updateConfigInstruction(params: {
   label: string;
 }): SignedInstruction {
   const payer = params.payer ?? params.owner;
-  const data = new IxWriter()
-    .u8(10)
-    .mode(params.marginMode)
-    .bps(params.maxMarginRatioBps, 'maxMarginRatioBps')
-    .bool(params.reduceOnly)
-    .str(params.label, 64)
-    .toBytes();
-  return {
-    programAddress: params.programAddress,
-    accounts: [
+  return kitInstruction(MarginIxSchema, params.programAddress).build(
+    [
       { address: params.registry, role: AccountRole.READONLY },
       { address: params.margin, role: AccountRole.WRITABLE },
       { address: params.owner.address, role: AccountRole.WRITABLE_SIGNER, signer: params.owner },
       { address: payer.address, role: AccountRole.WRITABLE_SIGNER, signer: payer },
       { address: SYSTEM_PROGRAM_ADDRESS, role: AccountRole.READONLY },
     ],
-    data,
-  };
+    {
+      __kind: 'UpdateConfig',
+      margin_mode: checkMarginMode(params.marginMode),
+      max_margin_ratio_bps: checkBps(params.maxMarginRatioBps, 'maxMarginRatioBps'),
+      reduce_only: params.reduceOnly,
+      label: checkLabel(params.label),
+    },
+  );
 }
 
 export function closeMarginInstruction(params: {
@@ -578,13 +501,12 @@ export function closeMarginInstruction(params: {
   owner: TransactionSigner;
   destination?: Address;
 }): SignedInstruction {
-  return {
-    programAddress: params.programAddress,
-    accounts: [
+  return kitInstruction(MarginIxSchema, params.programAddress).build(
+    [
       { address: params.margin, role: AccountRole.WRITABLE },
       { address: params.owner.address, role: AccountRole.READONLY_SIGNER, signer: params.owner },
       { address: params.destination ?? params.owner.address, role: AccountRole.WRITABLE },
     ],
-    data: new Uint8Array([11]),
-  };
+    { __kind: 'CloseMargin' },
+  );
 }

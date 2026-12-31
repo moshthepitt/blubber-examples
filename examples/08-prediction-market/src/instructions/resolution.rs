@@ -8,15 +8,14 @@ use crate::*;
 pub(crate) fn ix_propose_outcome(
     program_id: &Address,
     accounts: &mut [AccountView],
-    mut cur: IxCursor<'_>,
+    outcome: FixedOption<u8>,
+    evidence_uri: &str,
 ) -> ProgramResult {
     let [market, vault_ata, proposer_ata, proposer, system_program, token_program] = accounts
     else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
-    let outcome = take_opt_u8(&mut cur)?;
-    let evidence_uri = take_bounded_str(&mut cur, MAX_TEXT_BYTES)?;
-    cur.finish()?;
+    let evidence_uri = check_bounded_str(evidence_uri, MAX_TEXT_BYTES)?;
 
     let proposer_addr = *require_signer(proposer)?;
     let market_addr = *market.address();
@@ -66,13 +65,12 @@ pub(crate) fn ix_propose_outcome(
 pub(crate) fn ix_update_evidence(
     program_id: &Address,
     accounts: &mut [AccountView],
-    mut cur: IxCursor<'_>,
+    evidence_uri: &str,
 ) -> ProgramResult {
     let [market, proposer, system_program] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
-    let evidence_uri = take_bounded_str(&mut cur, MAX_TEXT_BYTES)?;
-    cur.finish()?;
+    let evidence_uri = check_bounded_str(evidence_uri, MAX_TEXT_BYTES)?;
 
     let proposer_addr = *require_signer(proposer)?;
     let market_addr = *market.address();
@@ -122,14 +120,13 @@ pub(crate) fn ix_update_evidence(
 pub(crate) fn ix_dispute_outcome(
     program_id: &Address,
     accounts: &mut [AccountView],
-    mut cur: IxCursor<'_>,
+    dispute_reason: &str,
 ) -> ProgramResult {
     let [market, vault_ata, disputer_ata, disputer, system_program, token_program] = accounts
     else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
-    let dispute_reason = take_bounded_str(&mut cur, MAX_TEXT_BYTES)?;
-    cur.finish()?;
+    let dispute_reason = check_bounded_str(dispute_reason, MAX_TEXT_BYTES)?;
 
     let disputer_addr = *require_signer(disputer)?;
     let market_addr = *market.address();
@@ -202,14 +199,12 @@ pub(crate) fn ix_dispute_outcome(
 pub(crate) fn ix_resolve_market(
     program_id: &Address,
     accounts: &mut [AccountView],
-    mut cur: IxCursor<'_>,
+    arg_outcome: FixedOption<u8>,
 ) -> ProgramResult {
     let [market, vault_ata, bond_recipient_ata, bond_recipient, caller, token_program] = accounts
     else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
-    let arg_outcome = take_opt_u8(&mut cur)?;
-    cur.finish()?;
 
     let caller_addr = *require_signer(caller)?;
     let market_addr = *market.address();
@@ -335,15 +330,10 @@ pub(crate) fn ix_resolve_market(
 // ---------------------------------------------------------------------------
 
 #[inline(never)]
-pub(crate) fn ix_redeem(
-    program_id: &Address,
-    accounts: &mut [AccountView],
-    cur: IxCursor<'_>,
-) -> ProgramResult {
+pub(crate) fn ix_redeem(program_id: &Address, accounts: &mut [AccountView]) -> ProgramResult {
     let [market, portfolio, vault_ata, owner_ata, owner, token_program] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
-    cur.finish()?;
 
     let owner_addr = *require_signer(owner)?;
     let (market_addr, portfolio_addr) = (*market.address(), *portfolio.address());
@@ -463,12 +453,10 @@ pub(crate) fn ix_redeem(
 pub(crate) fn ix_withdraw_lp_and_fees(
     program_id: &Address,
     accounts: &mut [AccountView],
-    cur: IxCursor<'_>,
 ) -> ProgramResult {
     let [market, vault_ata, authority_ata, authority, token_program] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
-    cur.finish()?;
 
     let authority_addr = *require_signer(authority)?;
     let market_addr = *market.address();
@@ -517,15 +505,10 @@ pub(crate) fn ix_withdraw_lp_and_fees(
 }
 
 #[inline(never)]
-pub(crate) fn ix_close_market(
-    program_id: &Address,
-    accounts: &mut [AccountView],
-    cur: IxCursor<'_>,
-) -> ProgramResult {
+pub(crate) fn ix_close_market(program_id: &Address, accounts: &mut [AccountView]) -> ProgramResult {
     let [market, vault_ata, authority_ata, authority, token_program] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
-    cur.finish()?;
 
     let authority_addr = *require_signer(authority)?;
     let market_addr = *market.address();
@@ -579,12 +562,10 @@ pub(crate) fn ix_close_market(
 pub(crate) fn ix_close_portfolio(
     program_id: &Address,
     accounts: &mut [AccountView],
-    cur: IxCursor<'_>,
 ) -> ProgramResult {
     let [portfolio, owner] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
-    cur.finish()?;
 
     let owner_addr = *require_signer(owner)?;
     let portfolio_addr = *portfolio.address();

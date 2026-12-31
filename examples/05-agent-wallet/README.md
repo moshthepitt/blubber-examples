@@ -2,13 +2,13 @@
 
 AI agents managing on-chain treasuries need per-tx caps, rolling per-mint spend windows, program allowlists, and a guardian multisig for above-cap transfers. Today you're told to either spawn a hundred separate PDAs (program-owned addresses) and pay 128 bytes of header tax on every rule, serialize everything in Borsh until Solana's 32 KiB heap blows up, or hand-roll `396` `unsafe` pointer casts like Swig Wallet.
 
-This example packs the entire smart wallet 3 levels deep inside **one PDA** (`0.154 SOL` for 20 agents, 80 mint limits, and 24 proposals), runs `AgentSpend` including the SPL Token CPI (cross-program call) in **`8,428 CU`** (compute units), edits rolling spend windows in place with **`0 B` heap** and **`0` `unsafe`**, and proves all 25 policy rules straight on `src/logic.rs` in Verus.
+This example packs the entire smart wallet 3 levels deep inside **one PDA** (`0.154 SOL` for 20 agents, 80 mint limits, and 24 proposals), runs `AgentSpend` including the SPL Token CPI (cross-program call) in **`7,441 CU`** (compute units), edits rolling spend windows in place with **`0 B` heap** and **`0` `unsafe`**, and proves all 25 policy rules straight on `src/logic.rs` in Verus.
 
 ## How it compares to Squads-style split PDAs, Swig Wallet, and Borsh
 
 Fleet benchmark: **5 guardians, 20 agent sessions x 4 mint limits (80 spending limits), and 24 escalation proposals (256 B calldata each)** at `((bytes + 128) * 6,960) / 1e9` SOL:
 
-| Dimension | `05-agent-wallet` (Blubber `0.8.0`) | Squads v4-style split PDAs [1] | Swig Wallet (`42f1662`) | Borsh (`BTreeMap` / `Vec`) |
+| Dimension | `05-agent-wallet` (Blubber `0.8.1`) | Squads v4-style split PDAs [1] | Swig Wallet (`42f1662`) | Borsh (`BTreeMap` / `Vec`) |
 | --- | --- | --- | --- | --- |
 | Accounts for 20 agents + 80 limits + 24 proposals | **1 PDA** (`21,975 B` data) | 105-129 PDAs (`36.4-44.6 KiB` billable) | 1 PDA (+ sub-accounts) | 1 PDA (`21,255 B` data) |
 | Account-header overhead (`128 B/acct`) | **128 B (`0.0009 SOL`)** | 13,440-16,512 B (`0.094-0.115 SOL`) | 128 B+ | 128 B |
@@ -28,16 +28,16 @@ Measured straight on the compiled `.so` binary via `SBF_OUT_DIR="$PWD/target/sbf
 
 | Instruction | SBF v3 Compute Units |
 | --- | ---: |
-| `InitWallet` (3 guardians) | 8,778 CU |
-| `RegisterSession` (1 program, 1 mint) | 13,142 CU |
-| `AgentSpend` (incl. SPL Token CPI) | 8,428 CU |
-| `ProposeEscalation` (4 B calldata) | 5,398 CU |
-| `ApproveEscalation` | 6,996 CU |
-| `ExecuteEscalation` (incl. SPL Token CPI) | 8,855 CU |
-| `UpdateGuardians` (3 guardians) | 6,257 CU |
-| `PruneProposals` (+ trim refund) | 5,183 CU |
-| `RevokeSession` (+ trim refund) | 4,830 CU |
-| `CloseWallet` | 2,833 CU |
+| `InitWallet` (3 guardians) | 8,836 CU |
+| `RegisterSession` (1 program, 1 mint) | 13,882 CU |
+| `AgentSpend` (incl. SPL Token CPI) | 7,441 CU |
+| `ProposeEscalation` (4 B calldata) | 5,744 CU |
+| `ApproveEscalation` | 7,189 CU |
+| `ExecuteEscalation` (incl. SPL Token CPI) | 7,154 CU |
+| `UpdateGuardians` (3 guardians) | 6,407 CU |
+| `PruneProposals` (+ trim refund) | 5,038 CU |
+| `RevokeSession` (+ trim refund) | 4,724 CU |
+| `CloseWallet` | 2,962 CU |
 
 Peak SBF stack frame (`v0` & `v3`): `1,600 B` (`<= 3,840 B` gate). Verus (`--no-cheating` on [`src/logic.rs`](src/logic.rs)): `25` verified, `0` errors.
 

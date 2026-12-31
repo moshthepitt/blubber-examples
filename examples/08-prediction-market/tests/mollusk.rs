@@ -4,9 +4,10 @@
 #![forbid(unsafe_code)]
 
 use blubber::pinocchio_sdk::error::ProgramError;
-use blubber::{Error, ErrorKind};
+use blubber::{Error, ErrorKind, FixedOption, Schema};
 use blubber_example_prediction_market::{
-    Market, MarketError, ResolutionStateRef, UserPortfolio, MARKET_SEED, PORTFOLIO_SEED,
+    CreateMarketParamsInit, Market, MarketError, MarketIx, MarketIxInit, ResolutionStateRef,
+    TradeSide, UserPortfolio, MARKET_SEED, PORTFOLIO_SEED,
 };
 use mollusk_svm::result::Check;
 use mollusk_svm::Mollusk;
@@ -23,7 +24,7 @@ use test_support::spl::{
 };
 use test_support::{
     advance_clock, assert_rejected_atomically, assert_rejected_custom, find_non_canonical_pda,
-    push_u16_str, set_clock, system_account, to_blubber_addr,
+    set_clock, system_account, to_blubber_addr,
 };
 
 const PROGRAM: Pubkey = Pubkey::new_from_array([0x81; 32]);
@@ -35,9 +36,9 @@ const ATTACKER: Pubkey = Pubkey::new_from_array([0x86; 32]);
 const MINT: Pubkey = Pubkey::new_from_array([0x87; 32]);
 const FAKE_TOKEN: Pubkey = Pubkey::new_from_array([0x88; 32]);
 
-const SIDE_BUY_YES: u8 = 0;
-const SIDE_SELL_YES: u8 = 1;
-const SIDE_BUY_NO: u8 = 2;
+const SIDE_BUY_YES: TradeSide = TradeSide::BuyYes;
+const SIDE_SELL_YES: TradeSide = TradeSide::SellYes;
+const SIDE_BUY_NO: TradeSide = TradeSide::BuyNo;
 
 fn market_pda(authority: &Pubkey, market_id: u64) -> Pubkey {
     Pubkey::find_program_address(
@@ -105,19 +106,6 @@ fn ix_create_market(
     question: &str,
     labels: &[&str],
 ) -> Instruction {
-    let mut data = vec![0u8];
-    data.extend_from_slice(&market_id.to_le_bytes());
-    data.extend_from_slice(arbiter.as_ref());
-    data.extend_from_slice(&close_ts.to_le_bytes());
-    data.extend_from_slice(&liveness_secs.to_le_bytes());
-    data.extend_from_slice(&fee_bps.to_le_bytes());
-    data.extend_from_slice(&bond_amount.to_le_bytes());
-    data.extend_from_slice(&initial_liquidity.to_le_bytes());
-    push_u16_str(&mut data, question);
-    data.push(labels.len() as u8);
-    for l in labels {
-        push_u16_str(&mut data, l);
-    }
     Instruction {
         program_id: PROGRAM,
         accounts: vec![
@@ -130,7 +118,18 @@ fn ix_create_market(
             AccountMeta::new_readonly(token_program_id(), false),
             AccountMeta::new_readonly(ata_program_id(), false),
         ],
-        data,
+        data: MarketIx::encode_vec(&MarketIxInit::CreateMarket(CreateMarketParamsInit {
+            market_id,
+            arbiter: to_blubber_addr(arbiter),
+            close_ts,
+            liveness_secs,
+            fee_bps,
+            bond_amount,
+            initial_liquidity,
+            question,
+            labels,
+        }))
+        .unwrap(),
     }
 }
 
@@ -142,12 +141,6 @@ fn ix_add_outcomes(
     initial_liquidity: u64,
     labels: &[&str],
 ) -> Instruction {
-    let mut data = vec![1u8];
-    data.extend_from_slice(&initial_liquidity.to_le_bytes());
-    data.push(labels.len() as u8);
-    for l in labels {
-        push_u16_str(&mut data, l);
-    }
     Instruction {
         program_id: PROGRAM,
         accounts: vec![
@@ -158,7 +151,11 @@ fn ix_add_outcomes(
             AccountMeta::new_readonly(SYSTEM, false),
             AccountMeta::new_readonly(token_program_id(), false),
         ],
-        data,
+        data: MarketIx::encode_vec(&MarketIxInit::AddOutcomes {
+            initial_liquidity,
+            labels,
+        })
+        .unwrap(),
     }
 }
 
@@ -170,7 +167,7 @@ fn ix_init_portfolio(portfolio: Pubkey, owner: Pubkey) -> Instruction {
             AccountMeta::new(owner, true),
             AccountMeta::new_readonly(SYSTEM, false),
         ],
-        data: vec![2],
+        data: MarketIx::encode_vec(&MarketIxInit::InitPortfolio).unwrap(),
     }
 }
 
@@ -182,14 +179,11 @@ fn ix_trade(
     trader_ata: Pubkey,
     trader: Pubkey,
     token_prog: Pubkey,
-    side: u8,
+    side: TradeSide,
     outcome: u8,
     amount: u64,
     limit: u64,
 ) -> Instruction {
-    let mut data = vec![3u8, side, outcome];
-    data.extend_from_slice(&amount.to_le_bytes());
-    data.extend_from_slice(&limit.to_le_bytes());
     Instruction {
         program_id: PROGRAM,
         accounts: vec![
@@ -201,7 +195,13 @@ fn ix_trade(
             AccountMeta::new_readonly(SYSTEM, false),
             AccountMeta::new_readonly(token_prog, false),
         ],
-        data,
+        data: MarketIx::encode_vec(&MarketIxInit::Trade {
+            side,
+            outcome,
+            amount,
+            limit,
+        })
+        .unwrap(),
     }
 }
 
@@ -213,8 +213,6 @@ fn ix_release(
     owner: Pubkey,
     amount: u64,
 ) -> Instruction {
-    let mut data = vec![4u8];
-    data.extend_from_slice(&amount.to_le_bytes());
     Instruction {
         program_id: PROGRAM,
         accounts: vec![
@@ -225,7 +223,7 @@ fn ix_release(
             AccountMeta::new(owner, true),
             AccountMeta::new_readonly(token_program_id(), false),
         ],
-        data,
+        data: MarketIx::encode_vec(&MarketIxInit::ReleaseCollateral { amount }).unwrap(),
     }
 }
 
@@ -237,15 +235,6 @@ fn ix_propose(
     outcome: Option<u8>,
     evidence_uri: &str,
 ) -> Instruction {
-    let mut data = vec![5u8];
-    match outcome {
-        Some(o) => {
-            data.push(1);
-            data.push(o);
-        }
-        None => data.push(0),
-    }
-    push_u16_str(&mut data, evidence_uri);
     Instruction {
         program_id: PROGRAM,
         accounts: vec![
@@ -256,13 +245,15 @@ fn ix_propose(
             AccountMeta::new_readonly(SYSTEM, false),
             AccountMeta::new_readonly(token_program_id(), false),
         ],
-        data,
+        data: MarketIx::encode_vec(&MarketIxInit::ProposeOutcome {
+            outcome: FixedOption::from(outcome),
+            evidence_uri,
+        })
+        .unwrap(),
     }
 }
 
 fn ix_update_evidence(market: Pubkey, proposer: Pubkey, evidence_uri: &str) -> Instruction {
-    let mut data = vec![6u8];
-    push_u16_str(&mut data, evidence_uri);
     Instruction {
         program_id: PROGRAM,
         accounts: vec![
@@ -270,7 +261,7 @@ fn ix_update_evidence(market: Pubkey, proposer: Pubkey, evidence_uri: &str) -> I
             AccountMeta::new(proposer, true),
             AccountMeta::new_readonly(SYSTEM, false),
         ],
-        data,
+        data: MarketIx::encode_vec(&MarketIxInit::UpdateEvidence { evidence_uri }).unwrap(),
     }
 }
 
@@ -281,8 +272,6 @@ fn ix_dispute(
     disputer: Pubkey,
     reason: &str,
 ) -> Instruction {
-    let mut data = vec![7u8];
-    push_u16_str(&mut data, reason);
     Instruction {
         program_id: PROGRAM,
         accounts: vec![
@@ -293,7 +282,10 @@ fn ix_dispute(
             AccountMeta::new_readonly(SYSTEM, false),
             AccountMeta::new_readonly(token_program_id(), false),
         ],
-        data,
+        data: MarketIx::encode_vec(&MarketIxInit::DisputeOutcome {
+            dispute_reason: reason,
+        })
+        .unwrap(),
     }
 }
 
@@ -305,14 +297,6 @@ fn ix_resolve(
     caller: Pubkey,
     outcome: Option<u8>,
 ) -> Instruction {
-    let mut data = vec![8u8];
-    match outcome {
-        Some(o) => {
-            data.push(1);
-            data.push(o);
-        }
-        None => data.push(0),
-    }
     Instruction {
         program_id: PROGRAM,
         accounts: vec![
@@ -323,7 +307,10 @@ fn ix_resolve(
             AccountMeta::new_readonly(caller, true),
             AccountMeta::new_readonly(token_program_id(), false),
         ],
-        data,
+        data: MarketIx::encode_vec(&MarketIxInit::ResolveMarket {
+            outcome: FixedOption::from(outcome),
+        })
+        .unwrap(),
     }
 }
 
@@ -344,7 +331,7 @@ fn ix_redeem(
             AccountMeta::new(owner, true),
             AccountMeta::new_readonly(token_program_id(), false),
         ],
-        data: vec![9],
+        data: MarketIx::encode_vec(&MarketIxInit::Redeem).unwrap(),
     }
 }
 
@@ -363,7 +350,7 @@ fn ix_withdraw_lp(
             AccountMeta::new_readonly(authority, true),
             AccountMeta::new_readonly(token_program_id(), false),
         ],
-        data: vec![10],
+        data: MarketIx::encode_vec(&MarketIxInit::WithdrawLpAndFees).unwrap(),
     }
 }
 
@@ -382,7 +369,7 @@ fn ix_close_market(
             AccountMeta::new(authority, true),
             AccountMeta::new_readonly(token_program_id(), false),
         ],
-        data: vec![11],
+        data: MarketIx::encode_vec(&MarketIxInit::CloseMarket).unwrap(),
     }
 }
 
@@ -393,7 +380,7 @@ fn ix_close_portfolio(portfolio: Pubkey, owner: Pubkey) -> Instruction {
             AccountMeta::new(portfolio, false),
             AccountMeta::new(owner, true),
         ],
-        data: vec![12],
+        data: MarketIx::encode_vec(&MarketIxInit::ClosePortfolio).unwrap(),
     }
 }
 

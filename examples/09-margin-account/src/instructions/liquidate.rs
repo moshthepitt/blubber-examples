@@ -68,26 +68,13 @@ fn plan_spot_liquidation(
 pub(crate) fn ix_liquidate(
     program_id: &Address,
     accounts: &mut [AccountView],
-    mut cur: IxCursor<'_>,
+    action: LiqAction,
 ) -> ProgramResult {
     let [registry, borrower_margin, liquidator_margin, liquidator_owner, payer, system_program] =
         accounts
     else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
-    let action = match cur.take::<u8>()? {
-        0 => LiqAction::Spot {
-            debt: MarketId(cur.take::<u16>()?),
-            coll: MarketId(cur.take::<u16>()?),
-            max_repay: cur.take::<u64>()?,
-        },
-        1 => LiqAction::Perp {
-            market: MarketId(cur.take::<u16>()?),
-            max_base: cur.take::<u64>()?,
-        },
-        _ => return Err(ProgramError::InvalidInstructionData),
-    };
-    cur.finish()?;
 
     let liq_owner_addr = *require_signer(liquidator_owner)?;
     let registry_addr = *registry.address();

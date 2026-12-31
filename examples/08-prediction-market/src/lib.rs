@@ -1,4 +1,4 @@
-//! Multi-outcome (`2–128`) categorical prediction market built with Pinocchio and Blubber.
+//! Multi-outcome (`2` to `128`) categorical prediction market built with Pinocchio and Blubber.
 //!
 //! - Single-PDA `Market` with hot `reserves: List<u64>` first (`1,001 B < 1 KiB` `dataSlice` at `N = 100`)
 //!   and `resolution: ResolutionState` last (`0 B` shifted on in-place `UpdateEvidence`).
@@ -12,10 +12,15 @@
 #![forbid(unsafe_code)]
 
 mod instructions;
+pub mod ix;
 pub mod logic;
 pub mod state;
 use instructions::*;
 
+pub use ix::{
+    CreateMarketParams, CreateMarketParamsInit, CreateMarketParamsRef, MarketIx, MarketIxInit,
+    MarketIxRef, TradeSide,
+};
 pub use state::{
     Market, MarketInit, MarketMut, MarketPosition, MarketPositionInit, MarketPositionMut,
     MarketPositionRef, MarketRef, ResolutionState, ResolutionStateInit, ResolutionStateMut,
@@ -24,8 +29,8 @@ pub use state::{
 
 pub(crate) use blubber::collections::ListRef;
 pub(crate) use blubber::guard::{
-    require_authority, require_canonical_pda, require_distinct, require_pda, require_program,
-    require_signer, IxCursor,
+    decode_ix, require_authority, require_canonical_pda, require_distinct, require_pda,
+    require_program, require_signer,
 };
 pub(crate) use blubber::pinocchio::{self, Payer};
 pub(crate) use blubber::pinocchio_sdk::{
@@ -119,25 +124,6 @@ pub(crate) fn overflow() -> ProgramError {
     blubber::Error::from(ErrorKind::ArithmeticOverflow).into()
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(u8)]
-pub(crate) enum TradeSide {
-    BuyYes = 0,
-    SellYes = 1,
-    BuyNo = 2,
-}
-
-impl TradeSide {
-    fn from_u8(v: u8) -> Result<Self, ProgramError> {
-        match v {
-            0 => Ok(Self::BuyYes),
-            1 => Ok(Self::SellYes),
-            2 => Ok(Self::BuyNo),
-            _ => Err(ProgramError::InvalidInstructionData),
-        }
-    }
-}
-
 pub(crate) struct VaultMeta {
     authority: Address,
     mint: Address,
@@ -185,22 +171,37 @@ pub fn process_instruction(
     accounts: &mut [AccountView],
     data: &[u8],
 ) -> ProgramResult {
-    let mut cur = IxCursor::new(data);
-    match cur.take::<u8>()? {
-        0 => ix_create_market(program_id, accounts, cur),
-        1 => ix_add_outcomes(program_id, accounts, cur),
-        2 => ix_init_portfolio(program_id, accounts, cur),
-        3 => ix_trade(program_id, accounts, cur),
-        4 => ix_release_collateral(program_id, accounts, cur),
-        5 => ix_propose_outcome(program_id, accounts, cur),
-        6 => ix_update_evidence(program_id, accounts, cur),
-        7 => ix_dispute_outcome(program_id, accounts, cur),
-        8 => ix_resolve_market(program_id, accounts, cur),
-        9 => ix_redeem(program_id, accounts, cur),
-        10 => ix_withdraw_lp_and_fees(program_id, accounts, cur),
-        11 => ix_close_market(program_id, accounts, cur),
-        12 => ix_close_portfolio(program_id, accounts, cur),
-        _ => Err(ProgramError::InvalidInstructionData),
+    match decode_ix::<MarketIx>(data)? {
+        MarketIxRef::CreateMarket(params) => ix_create_market(program_id, accounts, params),
+        MarketIxRef::AddOutcomes {
+            initial_liquidity,
+            labels,
+        } => ix_add_outcomes(program_id, accounts, initial_liquidity, labels),
+        MarketIxRef::InitPortfolio => ix_init_portfolio(program_id, accounts),
+        MarketIxRef::Trade {
+            side,
+            outcome,
+            amount,
+            limit,
+        } => ix_trade(program_id, accounts, side, outcome, amount, limit),
+        MarketIxRef::ReleaseCollateral { amount } => {
+            ix_release_collateral(program_id, accounts, amount)
+        }
+        MarketIxRef::ProposeOutcome {
+            outcome,
+            evidence_uri,
+        } => ix_propose_outcome(program_id, accounts, outcome, evidence_uri),
+        MarketIxRef::UpdateEvidence { evidence_uri } => {
+            ix_update_evidence(program_id, accounts, evidence_uri)
+        }
+        MarketIxRef::DisputeOutcome { dispute_reason } => {
+            ix_dispute_outcome(program_id, accounts, dispute_reason)
+        }
+        MarketIxRef::ResolveMarket { outcome } => ix_resolve_market(program_id, accounts, outcome),
+        MarketIxRef::Redeem => ix_redeem(program_id, accounts),
+        MarketIxRef::WithdrawLpAndFees => ix_withdraw_lp_and_fees(program_id, accounts),
+        MarketIxRef::CloseMarket => ix_close_market(program_id, accounts),
+        MarketIxRef::ClosePortfolio => ix_close_portfolio(program_id, accounts),
     }
 }
 
@@ -214,11 +215,7 @@ pub(crate) fn verify_market_pda(
 }
 
 #[inline(always)]
-pub(crate) fn take_bounded_str<'a>(
-    cur: &mut IxCursor<'a>,
-    max_len: usize,
-) -> Result<&'a str, ProgramError> {
-    let s = cur.take_str_u16()?;
+pub(crate) fn check_bounded_str(s: &str, max_len: usize) -> Result<&str, ProgramError> {
     if s.is_empty() || s.len() > max_len {
         return Err(MarketError::InvalidStringLen.into());
     }
@@ -239,15 +236,6 @@ pub(crate) fn verify_portfolio_pda(
         &[PORTFOLIO_SEED, owner_addr.as_ref()],
         p.bump(),
     )
-}
-
-#[inline(always)]
-pub(crate) fn take_opt_u8(cur: &mut IxCursor<'_>) -> Result<FixedOption<u8>, ProgramError> {
-    Ok(if cur.take::<bool>()? {
-        FixedOption::some(cur.take::<u8>()?)
-    } else {
-        FixedOption::none()
-    })
 }
 
 #[inline(always)]
@@ -339,23 +327,23 @@ pub(crate) fn transfer_out_of_vault(
 }
 
 #[inline(never)]
-pub(crate) fn parse_labels_batch<'a>(
-    cur: &mut IxCursor<'a>,
+pub(crate) fn validate_labels_batch(
+    labels: ListRef<'_, Str>,
     max_count: u8,
-) -> Result<(u8, &'a [u8], u32), ProgramError> {
-    let count = cur.take::<u8>()?;
-    if count > max_count {
+) -> Result<(u8, u32), ProgramError> {
+    let count_u32 = labels.len()?;
+    if count_u32 > u32::from(max_count) {
         return Err(MarketError::InvalidOutcomeCount.into());
     }
-    let start = cur.remaining();
+    let count = count_u32 as u8;
     let mut spare: u32 = if count == 0 { 0 } else { 96 };
-    for _ in 0..count {
-        let s = take_bounded_str(cur, MAX_LABEL_BYTES)?;
+    for item in labels.iter()? {
+        let s = check_bounded_str(item?, MAX_LABEL_BYTES)?;
         spare = spare
             .checked_add(s.len() as u32 + 10)
             .ok_or_else(overflow)?;
     }
-    Ok((count, &start[..start.len() - cur.remaining().len()], spare))
+    Ok((count, spare))
 }
 
 #[inline(always)]
@@ -374,7 +362,7 @@ pub(crate) fn fnv1a_64(bytes: &[u8]) -> u64 {
 #[inline(never)]
 pub(crate) fn check_labels_unique(
     existing: Option<ListRef<'_, Str>>,
-    incoming: &[u8],
+    incoming: ListRef<'_, Str>,
     incoming_count: u8,
 ) -> ProgramResult {
     let mut hashes = [0u64; MAX_OUTCOMES as usize];
@@ -388,12 +376,14 @@ pub(crate) fn check_labels_unique(
             existing_len += 1;
         }
     }
-    let mut cur = IxCursor::new(incoming);
+    let mut in_iter = incoming.iter()?;
     for n in existing_len..(existing_len + usize::from(incoming_count)) {
         if n >= hashes.len() {
             return Err(MarketError::InvalidOutcomeCount.into());
         }
-        let s = cur.take_str_u16()?;
+        let s = in_iter
+            .next()
+            .ok_or(ProgramError::InvalidInstructionData)??;
         let h = fnv1a_64(s.as_bytes());
         for (j, &prev_h) in hashes[..n].iter().enumerate() {
             if prev_h == h {
@@ -403,11 +393,7 @@ pub(crate) fn check_labels_unique(
                         None => false,
                     }
                 } else {
-                    let mut scan = IxCursor::new(incoming);
-                    for _ in 0..(j - existing_len) {
-                        let _ = scan.take_str_u16()?;
-                    }
-                    scan.take_str_u16()? == s
+                    incoming.get((j - existing_len) as u32)? == Some(s)
                 };
                 if matched {
                     return Err(MarketError::InvalidOutcome.into());
@@ -416,14 +402,14 @@ pub(crate) fn check_labels_unique(
         }
         hashes[n] = h;
     }
-    cur.finish()
+    Ok(())
 }
 
 #[inline(never)]
 pub(crate) fn append_labels_and_reserves(
     m: &mut MarketMut<'_>,
     count: u8,
-    raw_labels: &[u8],
+    incoming: ListRef<'_, Str>,
     fill_value: u64,
 ) -> ProgramResult {
     let mut rem = usize::from(count);
@@ -436,12 +422,11 @@ pub(crate) fn append_labels_and_reserves(
             rem -= n;
         }
     }
-    let mut cur = IxCursor::new(raw_labels);
     let mut labels = m.outcome_labels();
-    for _ in 0..count {
-        labels.push(cur.take_str_u16()?)?;
+    for item in incoming.iter()? {
+        labels.push(item?)?;
     }
-    cur.finish()
+    Ok(())
 }
 
 /// Unified streaming `O(N)` FPMM quote over `reserves` with scalar `ending: u128` (zero stack array).

@@ -8,23 +8,23 @@ use crate::*;
 pub(crate) fn ix_create_market(
     program_id: &Address,
     accounts: &mut [AccountView],
-    mut cur: IxCursor<'_>,
+    params: CreateMarketParamsRef<'_>,
 ) -> ProgramResult {
     let [market, vault_ata, collateral_mint, authority, authority_ata, system_program, token_program, ata_program] =
         accounts
     else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
-    let market_id = cur.take::<u64>()?;
-    let arbiter = cur.take::<Address>()?;
-    let close_ts = cur.take::<i64>()?;
-    let liveness_secs = cur.take::<u32>()?;
-    let fee_bps = cur.take::<u16>()?;
-    let bond_amount = cur.take::<u64>()?;
-    let initial_liquidity = cur.take::<u64>()?;
-    let question = take_bounded_str(&mut cur, MAX_TEXT_BYTES)?;
-    let (labels_count, raw_labels, spare) = parse_labels_batch(&mut cur, MAX_OUTCOMES)?;
-    cur.finish()?;
+    let market_id = params.market_id();
+    let arbiter = params.arbiter();
+    let close_ts = params.close_ts();
+    let liveness_secs = params.liveness_secs();
+    let fee_bps = params.fee_bps();
+    let bond_amount = params.bond_amount();
+    let initial_liquidity = params.initial_liquidity();
+    let question = check_bounded_str(params.question()?, MAX_TEXT_BYTES)?;
+    let labels = params.labels()?;
+    let (labels_count, spare) = validate_labels_batch(labels, MAX_OUTCOMES)?;
 
     let authority_addr = *require_signer(authority)?;
     let mint_addr = *collateral_mint.address();
@@ -49,7 +49,7 @@ pub(crate) fn ix_create_market(
         initial_liquidity,
         labels_count,
     )?;
-    check_labels_unique(None, raw_labels, labels_count)?;
+    check_labels_unique(None, labels, labels_count)?;
 
     let id_le = market_id.to_le_bytes();
     let seeds: [&[u8]; 3] = [MARKET_SEED, authority_addr.as_ref(), &id_le];
@@ -89,7 +89,7 @@ pub(crate) fn ix_create_market(
     )?;
 
     market_h.edit(|mut m| {
-        append_labels_and_reserves(&mut m, labels_count, raw_labels, initial_liquidity)
+        append_labels_and_reserves(&mut m, labels_count, labels, initial_liquidity)
     })?;
 
     pinocchio::cpi_locked(&mut market_h, |[market_view]| {
@@ -120,15 +120,14 @@ pub(crate) fn ix_create_market(
 pub(crate) fn ix_add_outcomes(
     program_id: &Address,
     accounts: &mut [AccountView],
-    mut cur: IxCursor<'_>,
+    initial_liquidity: u64,
+    labels: ListRef<'_, Str>,
 ) -> ProgramResult {
     let [market, vault_ata, authority, authority_ata, system_program, token_program] = accounts
     else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
-    let initial_liquidity = cur.take::<u64>()?;
-    let (add_count, raw_labels, _spare) = parse_labels_batch(&mut cur, MAX_OUTCOMES)?;
-    cur.finish()?;
+    let (add_count, _spare) = validate_labels_batch(labels, MAX_OUTCOMES)?;
 
     let authority_addr = *require_signer(authority)?;
     let market_addr = *market.address();
@@ -155,7 +154,7 @@ pub(crate) fn ix_add_outcomes(
             now,
         )?;
         if add_count > 0 {
-            check_labels_unique(Some(m.outcome_labels()?), raw_labels, add_count)?;
+            check_labels_unique(Some(m.outcome_labels()?), labels, add_count)?;
         }
         mint = m.collateral_mint();
         Ok(())
@@ -168,7 +167,7 @@ pub(crate) fn ix_add_outcomes(
         },
         |mut m| {
             if add_count > 0 {
-                append_labels_and_reserves(&mut m, add_count, raw_labels, 0)?;
+                append_labels_and_reserves(&mut m, add_count, labels, 0)?;
                 m.set_outcome_count(next_count);
             }
             if initial_liquidity > 0 {
@@ -198,12 +197,10 @@ pub(crate) fn ix_add_outcomes(
 pub(crate) fn ix_init_portfolio(
     program_id: &Address,
     accounts: &mut [AccountView],
-    cur: IxCursor<'_>,
 ) -> ProgramResult {
     let [portfolio, owner, system_program] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
-    cur.finish()?;
 
     let owner_addr = *require_signer(owner)?;
     require_distinct(&[portfolio.address(), owner.address()])?;

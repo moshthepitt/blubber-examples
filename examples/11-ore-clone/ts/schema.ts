@@ -58,6 +58,96 @@ export const SquareBetSchema = b.fixedStruct({
 export type SquareBet = Infer<typeof SquareBetSchema>;
 export type SquareBetInput = InferInput<typeof SquareBetSchema>;
 
+export const InitializeParamsSchema = b.fixedStruct({
+  fee_recipient: b.address(),
+  entropy_authority: b.address(),
+  round_duration_slots: b.u64(),
+  entropy_grace_slots: b.u64(),
+  archive_retention: b.u32(),
+  solo_mask: b.u32(),
+  entropy_commit: b.array(b.u8(), 32),
+});
+export type InitializeParams = Infer<typeof InitializeParamsSchema>;
+export type InitializeParamsInput = InferInput<typeof InitializeParamsSchema>;
+
+export const DeployModeSchema = b.enum([
+  b.variant('Manual', 0, {
+    amount_per_square: b.u64(),
+    square_mask: b.u32(),
+  }),
+  b.unit('Automated', 1),
+]);
+export type DeployMode = Infer<typeof DeployModeSchema>;
+export type DeployModeInput = InferInput<typeof DeployModeSchema>;
+
+export const AutomationParamsSchema = b.fixedStruct({
+  executor: b.address(),
+  amount_per_square: b.u64(),
+  fee_per_deploy: b.u64(),
+  mask: b.u32(),
+  strategy: AutomationStrategySchema,
+  reload: b.bool(),
+  deposit_sol: b.u64(),
+  withdraw_sol: b.u64(),
+});
+export type AutomationParams = Infer<typeof AutomationParamsSchema>;
+export type AutomationParamsInput = InferInput<typeof AutomationParamsSchema>;
+
+export const ResetParamsSchema = b.fixedStruct({
+  use_fallback: b.bool(),
+  reveal_seed: b.array(b.u8(), 32),
+  next_commit: b.array(b.u8(), 32),
+});
+export type ResetParams = Infer<typeof ResetParamsSchema>;
+export type ResetParamsInput = InferInput<typeof ResetParamsSchema>;
+
+export const ClaimOreModeSchema = b.fixedEnum([
+  b.unit('All', 0),
+  b.unit('RefinedOnly', 1),
+  b.unit('UnrefinedOnly', 2),
+]);
+export type ClaimOreMode = Infer<typeof ClaimOreModeSchema>;
+export type ClaimOreModeInput = InferInput<typeof ClaimOreModeSchema>;
+
+export const StakeActionSchema = b.fixedEnum([
+  b.unit('Deposit', 0),
+  b.unit('Withdraw', 1),
+  b.unit('ClaimYield', 2),
+]);
+export type StakeAction = Infer<typeof StakeActionSchema>;
+export type StakeActionInput = InferInput<typeof StakeActionSchema>;
+
+export const OreIxSchema = b.enum([
+  b.tuple('Initialize', 0, InitializeParamsSchema),
+  b.unit('CreateMiner', 1),
+  b.tuple('Deploy', 2, DeployModeSchema),
+  b.variant('ConfigureAutomation', 3, {
+    config: b.option(AutomationParamsSchema),
+  }),
+  b.tuple('Reset', 4, ResetParamsSchema),
+  b.variant('Checkpoint', 5, {
+    max_bets: b.u8(),
+  }),
+  b.variant('ClaimSol', 6, {
+    amount: b.u64(),
+  }),
+  b.variant('ClaimOre', 7, {
+    mode: ClaimOreModeSchema,
+  }),
+  b.variant('ManageStake', 8, {
+    action: StakeActionSchema,
+    amount: b.u64(),
+  }),
+  b.variant('Bury', 9, {
+    sol_spent: b.u64(),
+    ore_bought: b.u64(),
+    sweep_admin_fees: b.bool(),
+  }),
+  b.unit('CloseMiner', 10),
+]);
+export type OreIx = Infer<typeof OreIxSchema>;
+export type OreIxInput = InferInput<typeof OreIxSchema>;
+
 /** Global protocol singleton PDA (`[b"protocol"]`, constant `890 B`, `dataSlice`-ready). */
 export const Protocol = b.account('Protocol', {
   admin: b.address(),

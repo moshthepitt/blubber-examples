@@ -73,6 +73,62 @@ export const PositionLegSchema = b.fixedStruct({
 export type PositionLeg = Infer<typeof PositionLegSchema>;
 export type PositionLegInput = InferInput<typeof PositionLegSchema>;
 
+export const PercolatorIxSchema = b.enum([
+  b.variant('InitializeClearinghouse', 0, {
+    max_price_cap_bps: b.u16(),
+    min_warmup_slots: b.u32(),
+  }),
+  b.variant('AddDomain', 1, {
+    fee_bps: b.u16(),
+    warmup_slots: b.u32(),
+  }),
+  b.variant('AddMarket', 2, {
+    domain_id: DomainIdSchema,
+    oracle_price_e6: b.u64(),
+    oracle_price_cap_bps: b.u16(),
+    imr_bps: b.u16(),
+    mmr_bps: b.u16(),
+  }),
+  b.variant('OpenTrader', 3, {
+    domain_id: DomainIdSchema,
+  }),
+  b.variant('DepositCapital', 4, {
+    amount: b.u64(),
+  }),
+  b.variant('WithdrawCapital', 5, {
+    amount: b.u64(),
+  }),
+  b.variant('UpdateOracle', 6, {
+    market_id: MarketIdSchema,
+    new_price_e6: b.u64(),
+    funding_delta_e9: b.i64(),
+  }),
+  b.variant('TradePerp', 7, {
+    market_id: MarketIdSchema,
+    delta_size_e6: b.i64(),
+  }),
+  b.variant('WarmupAndWithdrawPnl', 8, {
+    claim_e6: b.u64(),
+  }),
+  b.variant('Liquidate', 9, {
+    market_id: MarketIdSchema,
+  }),
+  b.variant('LpInsurance', 10, {
+    is_deposit: b.bool(),
+    amount_or_shares: b.u64(),
+  }),
+  b.unit('MigrateTraderV1ToV2', 11),
+  b.unit('CloseTrader', 12),
+  b.variant('SetPaused', 13, {
+    paused: b.bool(),
+  }),
+  b.variant('OpenTraderV1', 14, {
+    domain_id: DomainIdSchema,
+  }),
+]);
+export type PercolatorIx = Infer<typeof PercolatorIxSchema>;
+export type PercolatorIxInput = InferInput<typeof PercolatorIxSchema>;
+
 /**
  * Global Percolator clearinghouse PDA (`136 B` empty).
  * PDA seeds: `[b"clearinghouse", authority]`.

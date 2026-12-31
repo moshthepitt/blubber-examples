@@ -1,8 +1,9 @@
 //! Codegen and static security/doc audit helper (`cargo run -p xtask -- codegen [--check] | check-handlers | check-docs`).
 //!
-//! Exports compiled `AccountExport` definitions directly from the Rust
-//! example crates via `blubber::export_schema_json` and renders
-//! TypeScript (`blubber-client` + `@solana/kit`) modules via `blubber-codegen`.
+//! Exports compiled `AccountExport` and standalone `WireDescriptor` definitions
+//! directly from the Rust example crates via `blubber::export_schema_json` and
+//! `blubber::export_schema_json_with_types`, then renders TypeScript
+//! (`blubber-client` + `@solana/kit`) modules via `blubber-codegen`.
 
 #![forbid(unsafe_code)]
 
@@ -12,13 +13,15 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use blubber::{export_schema_json, AccountExport};
+use blubber::identity::WireDescriptor;
+use blubber::{export_schema_json, export_schema_json_with_types, AccountExport, Schema};
 use blubber_codegen::{emit_codama_adapter, emit_typescript, load_schema_json, TsEmitOptions};
 
 struct ExampleCodegen {
     ts_rel: &'static str,
     codama_rel: Option<(&'static str, &'static str)>,
     accounts: Vec<AccountExport>,
+    types: Vec<&'static WireDescriptor>,
 }
 
 fn examples() -> Vec<ExampleCodegen> {
@@ -27,11 +30,13 @@ fn examples() -> Vec<ExampleCodegen> {
             ts_rel: "examples/01-todo-notes/ts/schema.ts",
             codama_rel: None,
             accounts: vec![blubber_example_todo_notes::Board::EXPORT],
+            types: vec![<blubber_example_todo_notes::TodoIx as Schema>::WIRE_DESCRIPTOR],
         },
         ExampleCodegen {
             ts_rel: "examples/02-allowlist-vault/ts/schema.ts",
             codama_rel: None,
             accounts: vec![blubber_example_allowlist_vault::VaultConfig::EXPORT],
+            types: vec![<blubber_example_allowlist_vault::VaultIx as Schema>::WIRE_DESCRIPTOR],
         },
         ExampleCodegen {
             ts_rel: "examples/03-launchpad/ts/schema.ts",
@@ -40,6 +45,7 @@ fn examples() -> Vec<ExampleCodegen> {
                 blubber_example_launchpad::GlobalConfig::EXPORT,
                 blubber_example_launchpad::Curve::EXPORT,
             ],
+            types: vec![<blubber_example_launchpad::LaunchpadIx as Schema>::WIRE_DESCRIPTOR],
         },
         ExampleCodegen {
             ts_rel: "examples/04-clob/ts/schema.ts",
@@ -50,11 +56,13 @@ fn examples() -> Vec<ExampleCodegen> {
                 blubber_example_clob::AsksBook::EXPORT,
                 blubber_example_clob::Seats::EXPORT,
             ],
+            types: vec![<blubber_example_clob::ClobIx as Schema>::WIRE_DESCRIPTOR],
         },
         ExampleCodegen {
             ts_rel: "examples/05-agent-wallet/ts/schema.ts",
             codama_rel: None,
             accounts: vec![blubber_example_agent_wallet::AgentWallet::EXPORT],
+            types: vec![<blubber_example_agent_wallet::WalletIx as Schema>::WIRE_DESCRIPTOR],
         },
         ExampleCodegen {
             ts_rel: "examples/06-anchor-dropin/ts/schema.ts",
@@ -66,6 +74,7 @@ fn examples() -> Vec<ExampleCodegen> {
                 blubber_example_anchor_dropin::TreasuryLedger::EXPORT,
                 blubber_example_anchor_dropin::BalanceLedger::EXPORT,
             ],
+            types: vec![],
         },
         ExampleCodegen {
             ts_rel: "examples/07-plugin-asset/ts/schema.ts",
@@ -74,6 +83,7 @@ fn examples() -> Vec<ExampleCodegen> {
                 "./schema.ts",
             )),
             accounts: vec![blubber_example_plugin_asset::Asset::EXPORT],
+            types: vec![<blubber_example_plugin_asset::AssetIx as Schema>::WIRE_DESCRIPTOR],
         },
         ExampleCodegen {
             ts_rel: "examples/08-prediction-market/ts/schema.ts",
@@ -82,6 +92,7 @@ fn examples() -> Vec<ExampleCodegen> {
                 blubber_example_prediction_market::Market::EXPORT,
                 blubber_example_prediction_market::UserPortfolio::EXPORT,
             ],
+            types: vec![<blubber_example_prediction_market::MarketIx as Schema>::WIRE_DESCRIPTOR],
         },
         ExampleCodegen {
             ts_rel: "examples/09-margin-account/ts/schema.ts",
@@ -91,6 +102,7 @@ fn examples() -> Vec<ExampleCodegen> {
                 blubber_example_margin_account::MarginAccountV1::EXPORT,
                 blubber_example_margin_account::MarginAccountV2::EXPORT,
             ],
+            types: vec![<blubber_example_margin_account::MarginIx as Schema>::WIRE_DESCRIPTOR],
         },
         ExampleCodegen {
             ts_rel: "examples/10-sparse-clmm/ts/schema.ts",
@@ -99,6 +111,7 @@ fn examples() -> Vec<ExampleCodegen> {
                 blubber_example_sparse_clmm::Pool::EXPORT,
                 blubber_example_sparse_clmm::Position::EXPORT,
             ],
+            types: vec![<blubber_example_sparse_clmm::ClmmIx as Schema>::WIRE_DESCRIPTOR],
         },
         ExampleCodegen {
             ts_rel: "examples/11-ore-clone/ts/schema.ts",
@@ -108,6 +121,7 @@ fn examples() -> Vec<ExampleCodegen> {
                 blubber_example_ore_clone::RoundArchive::EXPORT,
                 blubber_example_ore_clone::MinerAccount::EXPORT,
             ],
+            types: vec![<blubber_example_ore_clone::OreIx as Schema>::WIRE_DESCRIPTOR],
         },
         ExampleCodegen {
             ts_rel: "examples/12-percolator/ts/schema.ts",
@@ -120,6 +134,7 @@ fn examples() -> Vec<ExampleCodegen> {
                 blubber_example_percolator::TraderAccountV1::EXPORT,
                 blubber_example_percolator::TraderAccount::EXPORT,
             ],
+            types: vec![<blubber_example_percolator::PercolatorIx as Schema>::WIRE_DESCRIPTOR],
         },
     ]
 }
@@ -135,8 +150,12 @@ fn run_codegen(check: bool) -> Result<(), String> {
     let root = repo_root();
     let mut generated = 0usize;
     for ex in examples() {
-        let json = export_schema_json(&ex.accounts)
-            .map_err(|e| format!("schema export failed for `{}`: {e}", ex.ts_rel))?;
+        let json = if ex.types.is_empty() {
+            export_schema_json(&ex.accounts)
+        } else {
+            export_schema_json_with_types(&ex.accounts, &ex.types)
+        }
+        .map_err(|e| format!("schema export failed for `{}`: {e}", ex.ts_rel))?;
         let doc = load_schema_json(&json)
             .map_err(|e| format!("codegen load failed for `{}`: {e}", ex.ts_rel))?;
         let ts = emit_typescript(
@@ -747,16 +766,31 @@ fn has_word_bounded_id(line: &str, prefix: &str, digits: usize) -> Option<String
     None
 }
 
-fn is_prior_minor(maj: u32, min: u32, cur_maj: u32, cur_min: u32) -> bool {
+fn is_prior_version(
+    maj: u32,
+    min: u32,
+    patch: Option<u32>,
+    cur_maj: u32,
+    cur_min: u32,
+    cur_patch: u32,
+) -> bool {
     if maj == 0 && min == 0 {
         return false;
     }
-    (maj, min) < (cur_maj, cur_min)
+    match patch {
+        Some(p) => (maj, min, p) < (cur_maj, cur_min, cur_patch),
+        None => (maj, min) < (cur_maj, cur_min),
+    }
 }
 
 /// Detects digit-bounded stale Blubber version references (works for both 0.x and >=1.x)
 /// without false-matching SOL amounts (`0.726 SOL`), Pinocchio `v0.12`, or `10.1.0`.
-fn find_stale_blubber_version(line: &str, cur_maj: u32, cur_min: u32) -> Option<String> {
+fn find_stale_blubber_version(
+    line: &str,
+    cur_maj: u32,
+    cur_min: u32,
+    cur_patch: u32,
+) -> Option<String> {
     let lower = line.to_ascii_lowercase();
     let b = lower.as_bytes();
     let n = b.len();
@@ -783,16 +817,21 @@ fn find_stale_blubber_version(line: &str, cur_maj: u32, cur_min: u32) -> Option<
                             && b[i] == b'.'
                             && (b[i + 1].is_ascii_digit() || b[i + 1] == b'x');
                         let mut ver_end = min_end;
+                        let mut parsed_patch = None;
                         if has_patch {
-                            ver_end = i + 1;
+                            let patch_start = i + 1;
+                            ver_end = patch_start;
                             while ver_end < n && (b[ver_end].is_ascii_digit() || b[ver_end] == b'x')
                             {
                                 ver_end += 1;
                             }
+                            parsed_patch = lower[patch_start..ver_end].parse::<u32>().ok();
                         }
                         let right_ok =
                             ver_end == n || !(b[ver_end].is_ascii_digit() || b[ver_end] == b'.');
-                        if right_ok && is_prior_minor(maj, min, cur_maj, cur_min) {
+                        if right_ok
+                            && is_prior_version(maj, min, parsed_patch, cur_maj, cur_min, cur_patch)
+                        {
                             let prefix = &lower[..start];
                             let suffix = &lower[ver_end..];
                             let mut lo = prefix.len().saturating_sub(48);
@@ -943,7 +982,7 @@ fn run_check_docs() -> Result<(), String> {
                 ));
             }
         }
-        if let Some(stale) = find_stale_blubber_version(line, major, minor) {
+        if let Some(stale) = find_stale_blubber_version(line, major, minor, patch) {
             violations.push(format!(
                 "{}:{lineno}: stale Blubber version reference `{stale}` (current is `{current_ver}`)",
                 rel.display()
@@ -959,9 +998,9 @@ fn run_check_docs() -> Result<(), String> {
                     rel.display()
                 ));
             }
-            if line.contains('\u{2014}') {
+            if line.contains('\u{2014}') || line.contains('\u{2013}') {
                 violations.push(format!(
-                    "{}:{lineno}: stray em-dash `—` in documentation",
+                    "{}:{lineno}: stray em-dash or en-dash in documentation",
                     rel.display()
                 ));
             }

@@ -2,23 +2,18 @@
 
 #![forbid(unsafe_code)]
 
-use blubber_example_launchpad::{logic, Curve, GlobalConfig};
+use blubber::Schema;
+use blubber_example_launchpad::{logic, Curve, GlobalConfig, LaunchpadIx};
 use proptest::prelude::*;
 
 #[test]
 fn generated_ts_matches_rustc_contracts() {
     let ts = include_str!("../ts/schema.ts");
-    let json = blubber::export_schema_json(&[GlobalConfig::EXPORT, Curve::EXPORT])
-        .expect("export schema IR");
-    let doc = blubber_codegen::load_schema_json(&json).expect("load schema IR");
-    let expected = blubber_codegen::emit_typescript(
-        &doc,
-        &blubber_codegen::TsEmitOptions {
-            emit_kit_helpers: true,
-            program_id: None,
-        },
+    test_support::assert_ts_contract_matches_with_types(
+        ts,
+        &[GlobalConfig::EXPORT, Curve::EXPORT],
+        &[LaunchpadIx::WIRE_DESCRIPTOR],
     );
-    assert_eq!(ts, expected, "Launchpad TS contract drifted from rustc");
 }
 
 proptest! {

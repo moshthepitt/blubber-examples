@@ -7,24 +7,31 @@ use blubber_example_plugin_asset::{
     logic::{
         self, CreatorEntry, FreezeState, ItemStackLogic, LogicError, MAX_CREATORS, MAX_ROYALTY_BPS,
     },
-    Asset, AssetInit, AssetPlugin, AssetPluginInit, AssetPluginRef, AttrValue, AttrValueInit,
-    AttrValueRef, Creator, ItemStack, PluginId,
+    Asset, AssetInit, AssetIx, AssetIxInit, AssetPlugin, AssetPluginInit, AssetPluginRef,
+    AttrValue, AttrValueInit, AttrValueRef, Creator, ItemStack, PluginId, SetAttributeParamsInit,
 };
 use borsh::{BorshDeserialize, BorshSerialize};
 use proptest::prelude::*;
 use test_support::bench::{mainnet_rent_lamports, RentTable};
-use test_support::{assert_codama_contract_matches, assert_ts_contract_matches};
+use test_support::{
+    assert_codama_contract_matches_with_types, assert_ts_contract_matches_with_types,
+};
 
 #[test]
 fn generated_ts_matches_rustc_contract() {
-    assert_ts_contract_matches(include_str!("../ts/schema.ts"), &[Asset::EXPORT]);
+    assert_ts_contract_matches_with_types(
+        include_str!("../ts/schema.ts"),
+        &[Asset::EXPORT],
+        &[<AssetIx as Schema>::WIRE_DESCRIPTOR],
+    );
 }
 
 #[test]
 fn generated_codama_matches_rustc_contract() {
-    assert_codama_contract_matches(
+    assert_codama_contract_matches_with_types(
         include_str!("../ts/codama-accounts.ts"),
         &[Asset::EXPORT],
+        &[<AssetIx as Schema>::WIRE_DESCRIPTOR],
         "./schema.ts",
     );
 }
@@ -225,9 +232,15 @@ fn bench_metaplex_core_tx_mtu_cliff_vs_blubber_delta() {
     .unwrap()
     .len();
 
-    // Blubber SetAttribute wire payload for updating 1 attribute out of 100+:
-    // 1 (disc) + 2 + 7 (key) + 1 (Some) + 1 (Text tag) + 2 + 12 (value) + 1 (no OCC) = 27 B.
-    let blubber_delta_bytes = 1 + 2 + 7 + 1 + 1 + 2 + 12 + 1;
+    // Blubber typed `AssetIx::SetAttribute` Wire v2 payload for updating 1 attribute out of 100+:
+    let blubber_delta_bytes =
+        AssetIx::encode_vec(&AssetIxInit::SetAttribute(SetAttributeParamsInit {
+            expected_edit_gen: FixedOption::none(),
+            key: "stat_00",
+            value: Some(AttrValueInit::Text("val_00000000")),
+        }))
+        .unwrap()
+        .len();
     assert!(
         (30..=45).contains(&cliff_count),
         "expected mpl-core tx-MTU cliff around 35-40 attrs, measured {cliff_count} ({cliff_bytes} B)"
@@ -236,7 +249,7 @@ fn bench_metaplex_core_tx_mtu_cliff_vs_blubber_delta() {
         mpl_at_100 > 1_232,
         "100 attrs ({mpl_at_100} B) cannot fit in one Solana tx"
     );
-    assert!(blubber_delta_bytes < 40);
+    assert_eq!(blubber_delta_bytes, 29);
     println!(
         "\n### Metaplex Core (`4e67f52`) Attributes Tx-MTU Cliff vs Blubber Delta\n\
          - Metaplex Core crosses {USABLE_IX_DATA_BUDGET} B tx budget at **{cliff_count} attrs** ({cliff_bytes} B); 100 attrs = **{mpl_at_100} B** (> 1,232 B Solana MTU)\n\

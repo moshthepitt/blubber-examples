@@ -1,4 +1,4 @@
-//! Integration tests for the Blubber 0.8.0 Anchor `&mut [u8]` drop-in example.
+//! Integration tests for the Blubber 0.8.1 Anchor `&mut [u8]` drop-in example.
 
 #![forbid(unsafe_code)]
 

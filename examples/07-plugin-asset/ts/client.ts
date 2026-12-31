@@ -9,12 +9,20 @@ import {
   type Instruction,
   type TransactionSigner,
 } from '@solana/kit';
-import type { ItemStackInput } from './schema.ts';
+import { b } from 'blubber-client';
+import { kitInstruction, type AddressLike } from 'blubber-client/kit';
+import {
+  AssetIxSchema,
+  type AssetIxInput,
+  type AssetPluginInput,
+  type AttrValueInput,
+  type CreatorInput,
+  type ItemStackInput,
+  type TagOpInput,
+} from './schema.ts';
 
-export interface CreatorArg {
-  readonly address: Address;
-  readonly share: number;
-}
+export { AssetIxSchema };
+export type { CreatorInput as CreatorArg };
 
 export type SignedInstruction = Instruction<Address, readonly (AccountMeta | AccountSignerMeta)[]>;
 
@@ -49,78 +57,6 @@ export const PluginAssetErrorCode = {
 const encoder = new TextEncoder();
 const addressEncoder = getAddressEncoder();
 
-const U64_MAX = (1n << 64n) - 1n;
-const I64_MIN = -(1n << 63n);
-const I64_MAX = (1n << 63n) - 1n;
-
-function assertNever(x: never, label: string): never {
-  throw new TypeError(`unsupported ${label}: ${JSON.stringify(x)}`);
-}
-
-function assertInt(v: number, max: number, name: string): number {
-  if (!Number.isInteger(v) || v < 0 || v > max) {
-    throw new RangeError(`${name} out of range (0..=${max}): ${v}`);
-  }
-  return v;
-}
-
-function assertBigInt(v: bigint, min: bigint, max: bigint, name: string): bigint {
-  if (typeof v !== 'bigint') throw new TypeError(`${name} must be a bigint`);
-  if (v < min || v > max) throw new RangeError(`${name} out of range: ${v}`);
-  return v;
-}
-
-const encAddr = (a: Address): Uint8Array => new Uint8Array(addressEncoder.encode(a));
-const u8 = (v: number, name: string): Uint8Array => new Uint8Array([assertInt(v, 0xff, name)]);
-
-function u16Le(v: number, name: string): Uint8Array {
-  const b = new Uint8Array(2);
-  new DataView(b.buffer).setUint16(0, assertInt(v, 0xffff, name), true);
-  return b;
-}
-
-function u32Le(v: number, name: string): Uint8Array {
-  const b = new Uint8Array(4);
-  new DataView(b.buffer).setUint32(0, assertInt(v, 0xffff_ffff, name), true);
-  return b;
-}
-
-function u64Le(v: bigint, name: string): Uint8Array {
-  const b = new Uint8Array(8);
-  new DataView(b.buffer).setBigUint64(0, assertBigInt(v, 0n, U64_MAX, name), true);
-  return b;
-}
-
-function i64Le(v: bigint, name: string): Uint8Array {
-  const b = new Uint8Array(8);
-  new DataView(b.buffer).setBigInt64(0, assertBigInt(v, I64_MIN, I64_MAX, name), true);
-  return b;
-}
-
-function pushU16Bytes(parts: Uint8Array[], bytes: Uint8Array): void {
-  parts.push(u16Le(bytes.length, 'bytes.length'), bytes);
-}
-
-function pushU16Str(parts: Uint8Array[], value: string): void {
-  pushU16Bytes(parts, encoder.encode(value));
-}
-
-function pushOpt<T>(parts: Uint8Array[], value: T | null | undefined, encode: (v: T) => void): void {
-  if (value !== undefined && value !== null) {
-    parts.push(new Uint8Array([1]));
-    encode(value);
-  } else {
-    parts.push(new Uint8Array([0]));
-  }
-}
-
-function pushCreators(parts: Uint8Array[], basisPoints: number, creators: readonly CreatorArg[]): void {
-  parts.push(u16Le(basisPoints, 'basisPoints'), u8(creators.length, 'creators.length'));
-  for (const c of creators) {
-    parts.push(encAddr(c.address), u8(c.share, 'share'));
-  }
-}
-
 function fundedAccounts(
   asset: Address,
   authority: TransactionSigner,
@@ -134,16 +70,15 @@ function fundedAccounts(
   ];
 }
 
-function concatBytes(parts: readonly Uint8Array[]): Uint8Array {
-  let total = 0;
-  for (const p of parts) total += p.length;
-  const out = new Uint8Array(total);
-  let off = 0;
-  for (const p of parts) {
-    out.set(p, off);
-    off += p.length;
-  }
-  return out;
+export const createAssetIxKit = (programAddress: AddressLike) =>
+  kitInstruction(AssetIxSchema, programAddress);
+
+function buildIx(
+  programAddress: Address,
+  accounts: readonly (AccountMeta | AccountSignerMeta)[],
+  value: AssetIxInput,
+): SignedInstruction {
+  return createAssetIxKit(programAddress).build(accounts, value);
 }
 
 export async function findAssetPda(
@@ -153,7 +88,7 @@ export async function findAssetPda(
 ): Promise<readonly [Address, number]> {
   const [pda, bump] = await getProgramDerivedAddress({
     programAddress,
-    seeds: [encoder.encode('asset'), encAddr(updateAuthority), u64Le(assetId, 'assetId')],
+    seeds: [encoder.encode('asset'), addressEncoder.encode(updateAuthority), b.u64().encode(assetId)],
   });
   return [pda, bump];
 }
@@ -170,26 +105,34 @@ export function createAssetInstruction(params: {
   uri: string;
   spareBytes?: number;
 }): SignedInstruction {
-  const parts: Uint8Array[] = [
-    new Uint8Array([0]),
-    u64Le(params.assetId, 'assetId'),
-    encAddr(params.owner),
-  ];
-  pushOpt(parts, params.collection, (c) => parts.push(encAddr(c)));
-  pushU16Str(parts, params.name);
-  pushU16Str(parts, params.uri);
-  parts.push(u32Le(params.spareBytes ?? 0, 'spareBytes'));
-  return {
-    programAddress: params.programAddress,
-    accounts: fundedAccounts(params.asset, params.updateAuthority, params.payer),
-    data: concatBytes(parts),
-  };
+  return buildIx(
+    params.programAddress,
+    fundedAccounts(params.asset, params.updateAuthority, params.payer),
+    {
+      __kind: 'CreateAsset',
+      value: {
+        asset_id: params.assetId,
+        owner: params.owner,
+        collection: params.collection,
+        spare_bytes: params.spareBytes ?? 0,
+        name: params.name,
+        uri: params.uri,
+      },
+    },
+  );
 }
 
 export type TagOpArg =
   | { kind: 'none' }
   | { kind: 'add'; tag: string }
   | { kind: 'remove'; tag: string };
+
+function toTagOp(arg?: TagOpArg): TagOpInput {
+  if (!arg || arg.kind === 'none') return { __kind: 'None' };
+  return arg.kind === 'add'
+    ? { __kind: 'Add', value: arg.tag }
+    : { __kind: 'Remove', value: arg.tag };
+}
 
 export function updateMetadataInstruction(params: {
   programAddress: Address;
@@ -200,30 +143,18 @@ export function updateMetadataInstruction(params: {
   uri?: string;
   tagOp?: TagOpArg;
 }): SignedInstruction {
-  const parts: Uint8Array[] = [new Uint8Array([1])];
-  pushOpt(parts, params.name, (n) => pushU16Str(parts, n));
-  pushOpt(parts, params.uri, (u) => pushU16Str(parts, u));
-  const tagOp = params.tagOp ?? { kind: 'none' };
-  switch (tagOp.kind) {
-    case 'none':
-      parts.push(new Uint8Array([0]));
-      break;
-    case 'add':
-      parts.push(new Uint8Array([1]));
-      pushU16Str(parts, tagOp.tag);
-      break;
-    case 'remove':
-      parts.push(new Uint8Array([2]));
-      pushU16Str(parts, tagOp.tag);
-      break;
-    default:
-      assertNever(tagOp, 'TagOpArg');
-  }
-  return {
-    programAddress: params.programAddress,
-    accounts: fundedAccounts(params.asset, params.updateAuthority, params.payer),
-    data: concatBytes(parts),
-  };
+  return buildIx(
+    params.programAddress,
+    fundedAccounts(params.asset, params.updateAuthority, params.payer),
+    {
+      __kind: 'UpdateMetadata',
+      value: {
+        name: params.name ?? null,
+        uri: params.uri ?? null,
+        tag_op: toTagOp(params.tagOp),
+      },
+    },
+  );
 }
 
 export type AttrValueArg =
@@ -234,6 +165,23 @@ export type AttrValueArg =
   | { kind: 'address'; value: Address }
   | { kind: 'item'; value: ItemStackInput };
 
+function toAttrValue(v: AttrValueArg): AttrValueInput {
+  switch (v.kind) {
+    case 'int':
+      return { __kind: 'Int', value: v.value };
+    case 'uint':
+      return { __kind: 'Uint', value: v.value };
+    case 'bool':
+      return { __kind: 'Bool', value: v.value };
+    case 'text':
+      return { __kind: 'Text', value: v.value };
+    case 'address':
+      return { __kind: 'Address', value: v.value };
+    case 'item':
+      return { __kind: 'Item', value: v.value };
+  }
+}
+
 export function setAttributeInstruction(params: {
   programAddress: Address;
   asset: Address;
@@ -243,52 +191,52 @@ export function setAttributeInstruction(params: {
   value: AttrValueArg | null;
   expectedEditGen?: number | null;
 }): SignedInstruction {
-  const parts: Uint8Array[] = [new Uint8Array([2])];
-  pushU16Str(parts, params.key);
-  pushOpt(parts, params.value, (v) => {
-    switch (v.kind) {
-      case 'int':
-        parts.push(new Uint8Array([0]), i64Le(v.value, 'int'));
-        break;
-      case 'uint':
-        parts.push(new Uint8Array([1]), u64Le(v.value, 'uint'));
-        break;
-      case 'bool':
-        parts.push(new Uint8Array([2, v.value ? 1 : 0]));
-        break;
-      case 'text':
-        parts.push(new Uint8Array([3]));
-        pushU16Str(parts, v.value);
-        break;
-      case 'address':
-        parts.push(new Uint8Array([4]), encAddr(v.value));
-        break;
-      case 'item':
-        parts.push(
-          new Uint8Array([5]),
-          u32Le(v.value.item_id, 'item_id'),
-          u32Le(v.value.qty, 'qty'),
-          u16Le(v.value.durability, 'durability'),
-          u16Le(v.value.level, 'level'),
-        );
-        break;
-      default:
-        assertNever(v, 'AttrValueArg');
-    }
-  });
-  pushOpt(parts, params.expectedEditGen, (g) => parts.push(u16Le(g, 'expectedEditGen')));
-  return {
-    programAddress: params.programAddress,
-    accounts: fundedAccounts(params.asset, params.updateAuthority, params.payer),
-    data: concatBytes(parts),
-  };
+  return buildIx(
+    params.programAddress,
+    fundedAccounts(params.asset, params.updateAuthority, params.payer),
+    {
+      __kind: 'SetAttribute',
+      value: {
+        expected_edit_gen: params.expectedEditGen ?? null,
+        key: params.key,
+        value: params.value === null ? null : toAttrValue(params.value),
+      },
+    },
+  );
 }
 
 export type PluginActionArg =
   | { kind: 'remove' }
   | { kind: 'freezeDelegate'; delegate: Address; frozen: boolean; permanent: boolean }
-  | { kind: 'royalties'; basisPoints: number; creators: readonly CreatorArg[] }
+  | { kind: 'royalties'; basisPoints: number; creators: readonly CreatorInput[] }
   | { kind: 'appData'; authority: Address; schemaId: number; payload: Uint8Array };
+
+function toPlugin(act: PluginActionArg): AssetPluginInput | null {
+  switch (act.kind) {
+    case 'remove':
+      return null;
+    case 'freezeDelegate':
+      return {
+        __kind: 'FreezeDelegate',
+        delegate: act.delegate,
+        frozen: act.frozen,
+        permanent: act.permanent,
+      };
+    case 'royalties':
+      return {
+        __kind: 'Royalties',
+        basis_points: act.basisPoints,
+        creators: act.creators,
+      };
+    case 'appData':
+      return {
+        __kind: 'AppData',
+        authority: act.authority,
+        schema_id: act.schemaId,
+        payload: act.payload,
+      };
+  }
+}
 
 export function setPluginInstruction(params: {
   programAddress: Address;
@@ -298,35 +246,17 @@ export function setPluginInstruction(params: {
   pluginId: number;
   action: PluginActionArg;
 }): SignedInstruction {
-  const parts: Uint8Array[] = [new Uint8Array([3]), u16Le(params.pluginId, 'pluginId')];
-  const act = params.action;
-  switch (act.kind) {
-    case 'remove':
-      parts.push(new Uint8Array([0]));
-      break;
-    case 'freezeDelegate':
-      parts.push(
-        new Uint8Array([1, 0]),
-        encAddr(act.delegate),
-        new Uint8Array([act.frozen ? 1 : 0, act.permanent ? 1 : 0]),
-      );
-      break;
-    case 'royalties':
-      parts.push(new Uint8Array([1, 1]));
-      pushCreators(parts, act.basisPoints, act.creators);
-      break;
-    case 'appData':
-      parts.push(new Uint8Array([1, 2]), encAddr(act.authority), u16Le(act.schemaId, 'schemaId'));
-      pushU16Bytes(parts, act.payload);
-      break;
-    default:
-      assertNever(act, 'PluginActionArg');
-  }
-  return {
-    programAddress: params.programAddress,
-    accounts: fundedAccounts(params.asset, params.authority, params.payer),
-    data: concatBytes(parts),
-  };
+  return buildIx(
+    params.programAddress,
+    fundedAccounts(params.asset, params.authority, params.payer),
+    {
+      __kind: 'SetPlugin',
+      value: {
+        plugin_id: params.pluginId,
+        plugin: toPlugin(params.action),
+      },
+    },
+  );
 }
 
 export function editSetFrozenInstruction(params: {
@@ -335,14 +265,17 @@ export function editSetFrozenInstruction(params: {
   delegate: TransactionSigner;
   frozen: boolean;
 }): SignedInstruction {
-  return {
-    programAddress: params.programAddress,
-    accounts: [
+  return buildIx(
+    params.programAddress,
+    [
       { address: params.asset, role: AccountRole.WRITABLE },
       { address: params.delegate.address, role: AccountRole.READONLY_SIGNER, signer: params.delegate },
     ],
-    data: new Uint8Array([4, 0, params.frozen ? 1 : 0]),
-  };
+    {
+      __kind: 'EditPlugin',
+      value: { __kind: 'SetFrozen', frozen: params.frozen },
+    },
+  );
 }
 
 export function editRoyaltiesInstruction(params: {
@@ -351,15 +284,20 @@ export function editRoyaltiesInstruction(params: {
   updateAuthority: TransactionSigner;
   payer: TransactionSigner;
   basisPoints: number;
-  creators: readonly CreatorArg[];
+  creators: readonly CreatorInput[];
 }): SignedInstruction {
-  const parts: Uint8Array[] = [new Uint8Array([4, 1])];
-  pushCreators(parts, params.basisPoints, params.creators);
-  return {
-    programAddress: params.programAddress,
-    accounts: fundedAccounts(params.asset, params.updateAuthority, params.payer),
-    data: concatBytes(parts),
-  };
+  return buildIx(
+    params.programAddress,
+    fundedAccounts(params.asset, params.updateAuthority, params.payer),
+    {
+      __kind: 'EditPlugin',
+      value: {
+        __kind: 'EditRoyalties',
+        basis_points: params.basisPoints,
+        creators: params.creators,
+      },
+    },
+  );
 }
 
 export function editWriteAppDataInstruction(params: {
@@ -370,13 +308,18 @@ export function editWriteAppDataInstruction(params: {
   pluginId: number;
   payload: Uint8Array;
 }): SignedInstruction {
-  const parts: Uint8Array[] = [new Uint8Array([4, 2]), u16Le(params.pluginId, 'pluginId')];
-  pushU16Bytes(parts, params.payload);
-  return {
-    programAddress: params.programAddress,
-    accounts: fundedAccounts(params.asset, params.appAuthority, params.payer),
-    data: concatBytes(parts),
-  };
+  return buildIx(
+    params.programAddress,
+    fundedAccounts(params.asset, params.appAuthority, params.payer),
+    {
+      __kind: 'EditPlugin',
+      value: {
+        __kind: 'WriteAppData',
+        plugin_id: params.pluginId,
+        payload: params.payload,
+      },
+    },
+  );
 }
 
 export function transferItemInstruction(params: {
@@ -391,14 +334,9 @@ export function transferItemInstruction(params: {
   expectedSrcGen?: number | null;
   expectedDstGen?: number | null;
 }): SignedInstruction {
-  const parts: Uint8Array[] = [new Uint8Array([5])];
-  pushU16Str(parts, params.key);
-  parts.push(u32Le(params.qty, 'qty'));
-  pushOpt(parts, params.expectedSrcGen, (g) => parts.push(u16Le(g, 'expectedSrcGen')));
-  pushOpt(parts, params.expectedDstGen, (g) => parts.push(u16Le(g, 'expectedDstGen')));
-  return {
-    programAddress: params.programAddress,
-    accounts: [
+  return buildIx(
+    params.programAddress,
+    [
       { address: params.src, role: AccountRole.WRITABLE },
       { address: params.dst, role: AccountRole.WRITABLE },
       { address: params.srcOwner.address, role: AccountRole.READONLY_SIGNER, signer: params.srcOwner },
@@ -406,8 +344,14 @@ export function transferItemInstruction(params: {
       { address: params.payer.address, role: AccountRole.WRITABLE_SIGNER, signer: params.payer },
       { address: SYSTEM_PROGRAM_ADDRESS, role: AccountRole.READONLY },
     ],
-    data: concatBytes(parts),
-  };
+    {
+      __kind: 'TransferItem',
+      key: params.key,
+      qty: params.qty,
+      expected_src_gen: params.expectedSrcGen ?? null,
+      expected_dst_gen: params.expectedDstGen ?? null,
+    },
+  );
 }
 
 export function transferOwnerInstruction(params: {
@@ -416,14 +360,14 @@ export function transferOwnerInstruction(params: {
   owner: TransactionSigner;
   newOwner: Address;
 }): SignedInstruction {
-  return {
-    programAddress: params.programAddress,
-    accounts: [
+  return buildIx(
+    params.programAddress,
+    [
       { address: params.asset, role: AccountRole.WRITABLE },
       { address: params.owner.address, role: AccountRole.READONLY_SIGNER, signer: params.owner },
     ],
-    data: concatBytes([new Uint8Array([6]), encAddr(params.newOwner)]),
-  };
+    { __kind: 'TransferOwner', new_owner: params.newOwner },
+  );
 }
 
 export function closeAssetInstruction(params: {
@@ -432,13 +376,13 @@ export function closeAssetInstruction(params: {
   owner: TransactionSigner;
   destination: Address;
 }): SignedInstruction {
-  return {
-    programAddress: params.programAddress,
-    accounts: [
+  return buildIx(
+    params.programAddress,
+    [
       { address: params.asset, role: AccountRole.WRITABLE },
       { address: params.owner.address, role: AccountRole.READONLY_SIGNER, signer: params.owner },
       { address: params.destination, role: AccountRole.WRITABLE },
     ],
-    data: new Uint8Array([7]),
-  };
+    { __kind: 'CloseAsset' },
+  );
 }

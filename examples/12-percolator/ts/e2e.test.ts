@@ -6,6 +6,7 @@ import {
   customErrorRegex,
   resolveSbfSo,
 } from '../../../scripts/ts-test-support.mjs';
+import { BlubberError } from 'blubber-client';
 import {
   addDomainInstruction,
   addMarketInstruction,
@@ -28,6 +29,7 @@ import {
 } from './client.ts';
 import {
   getClearinghouseDataCodec,
+  getPercolatorIxCodec,
   getTraderAccountDataCodec,
   getTraderAccountV1DataCodec,
 } from './codama-accounts.ts';
@@ -120,6 +122,17 @@ describe('12-percolator off-chain codec, Codama bridge & AccountsRegistry', () =
     const chCodama = getClearinghouseDataCodec().decode(chBytes);
     assert.equal(chCodama.markets.length, 1);
     assert.equal(chCodama.markets[0]?.[1].long.oi_e6, 10n * ONE_SOL);
+    const ixCodec = getPercolatorIxCodec();
+    const tradeIxBytes = ixCodec.encode({
+      __kind: 'TradePerp',
+      market_id: 2,
+      delta_size_e6: -5_000_000n,
+    });
+    assert.deepEqual(ixCodec.decode(tradeIxBytes), {
+      __kind: 'TradePerp',
+      market_id: 2,
+      delta_size_e6: -5_000_000n,
+    });
 
     const v1Bytes = TraderAccountV1.encode({
       clearinghouse: authority,
@@ -178,7 +191,7 @@ describe('12-percolator off-chain codec, Codama bridge & AccountsRegistry', () =
           vault: signer.address,
           amount: -1n,
         }),
-      RangeError,
+      (err: unknown) => err instanceof BlubberError && err.kind === 'ArithmeticOverflow',
     );
     assert.throws(
       () =>
@@ -190,7 +203,7 @@ describe('12-percolator off-chain codec, Codama bridge & AccountsRegistry', () =
           maxPriceCapBps: 70_000,
           minWarmupSlots: 10,
         }),
-      RangeError,
+      (err: unknown) => err instanceof BlubberError && err.kind === 'ArithmeticOverflow',
     );
   });
 });

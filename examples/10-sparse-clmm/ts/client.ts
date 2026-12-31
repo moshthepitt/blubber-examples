@@ -9,8 +9,11 @@ import {
   type Instruction,
   type TransactionSigner,
 } from '@solana/kit';
+import { b } from 'blubber-client';
+import { kitInstruction } from 'blubber-client/kit';
 import {
   AccountsRegistry,
+  ClmmIxSchema,
   Pool,
   Position,
   createAccountsRegistryKit,
@@ -20,6 +23,7 @@ import {
 
 export {
   AccountsRegistry,
+  ClmmIxSchema,
   Pool,
   Position,
   createAccountsRegistryKit,
@@ -34,42 +38,20 @@ export const TOKEN_PROGRAM_ADDRESS = address('TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9S
 
 const enc = new TextEncoder();
 const addrEnc = getAddressEncoder();
-
-const U16_MAX = 0xffff;
 const I32_MIN = -0x8000_0000;
 const I32_MAX = 0x7fff_ffff;
-const U64_MAX = 0xffff_ffff_ffff_ffffn;
-const U128_MAX = (1n << 128n) - 1n;
-
-function assertIntRange(v: number, min: number, max: number, name: string): number {
-  if (!Number.isInteger(v) || v < min || v > max) {
-    throw new RangeError(`${name} out of range [${min}, ${max}]: ${v}`);
-  }
-  return v;
-}
-
-function assertBigIntRange(v: bigint, max: bigint, name: string): bigint {
-  if (v < 0n || v > max) {
-    throw new RangeError(`${name} out of range [0, ${max}]: ${v}`);
-  }
-  return v;
-}
 
 function assertStrictlyAscendingBins(entries: readonly { binId: number }[]): void {
   let prev: number | undefined;
   for (const e of entries) {
-    const id = assertIntRange(e.binId, I32_MIN, I32_MAX, 'binId');
-    if (prev !== undefined && id <= prev) {
-      throw new RangeError(`binId must be strictly ascending: ${id} <= ${prev}`);
+    if (!Number.isInteger(e.binId) || e.binId < I32_MIN || e.binId > I32_MAX) {
+      throw new RangeError(`binId out of range [${I32_MIN}, ${I32_MAX}]: ${e.binId}`);
     }
-    prev = id;
+    if (prev !== undefined && e.binId <= prev) {
+      throw new RangeError(`binId must be strictly ascending: ${e.binId} <= ${prev}`);
+    }
+    prev = e.binId;
   }
-}
-
-function writeU128LE(dv: DataView, offset: number, value: bigint): void {
-  const v = assertBigIntRange(value, U128_MAX, 'u128');
-  dv.setBigUint64(offset, v & U64_MAX, true);
-  dv.setBigUint64(offset + 8, v >> 64n, true);
 }
 
 export async function findPoolPda(
@@ -79,12 +61,6 @@ export async function findPoolPda(
   binStepBps: number,
   programAddress: Address,
 ): Promise<readonly [Address, number]> {
-  const stepBuf = new Uint8Array(2);
-  new DataView(stepBuf.buffer).setUint16(
-    0,
-    assertIntRange(binStepBps, 0, U16_MAX, 'binStepBps'),
-    true,
-  );
   const [pda, bump] = await getProgramDerivedAddress({
     programAddress,
     seeds: [
@@ -92,7 +68,7 @@ export async function findPoolPda(
       addrEnc.encode(authority),
       addrEnc.encode(tokenXMint),
       addrEnc.encode(tokenYMint),
-      stepBuf,
+      b.u16().encode(binStepBps),
     ],
   });
   return [pda, bump];
@@ -145,16 +121,8 @@ export function initializePoolInstruction(params: {
   protocolShareBps: number;
   activeId: number;
 }): SignedInstruction {
-  const data = new Uint8Array(1 + 2 + 2 + 2 + 4);
-  const dv = new DataView(data.buffer);
-  data[0] = 0;
-  dv.setUint16(1, assertIntRange(params.binStepBps, 0, U16_MAX, 'binStepBps'), true);
-  dv.setUint16(3, assertIntRange(params.baseFeeBps, 0, U16_MAX, 'baseFeeBps'), true);
-  dv.setUint16(5, assertIntRange(params.protocolShareBps, 0, U16_MAX, 'protocolShareBps'), true);
-  dv.setInt32(7, assertIntRange(params.activeId, I32_MIN, I32_MAX, 'activeId'), true);
-  return {
-    programAddress: params.programAddress,
-    accounts: [
+  return kitInstruction(ClmmIxSchema, params.programAddress).build(
+    [
       { address: params.pool, role: AccountRole.WRITABLE },
       {
         address: params.authority.address,
@@ -168,8 +136,14 @@ export function initializePoolInstruction(params: {
       { address: SYSTEM_PROGRAM_ADDRESS, role: AccountRole.READONLY },
       { address: TOKEN_PROGRAM_ADDRESS, role: AccountRole.READONLY },
     ],
-    data,
-  };
+    {
+      __kind: 'InitializePool',
+      bin_step_bps: params.binStepBps,
+      base_fee_bps: params.baseFeeBps,
+      protocol_share_bps: params.protocolShareBps,
+      active_id: params.activeId,
+    },
+  );
 }
 
 export function openPositionInstruction(params: {
@@ -178,16 +152,15 @@ export function openPositionInstruction(params: {
   position: Address;
   owner: TransactionSigner;
 }): SignedInstruction {
-  return {
-    programAddress: params.programAddress,
-    accounts: [
+  return kitInstruction(ClmmIxSchema, params.programAddress).build(
+    [
       { address: params.pool, role: AccountRole.READONLY },
       { address: params.position, role: AccountRole.WRITABLE },
       { address: params.owner.address, role: AccountRole.WRITABLE_SIGNER, signer: params.owner },
       { address: SYSTEM_PROGRAM_ADDRESS, role: AccountRole.READONLY },
     ],
-    data: new Uint8Array([1]),
-  };
+    { __kind: 'OpenPosition' },
+  );
 }
 
 export interface AddBinEntry {
@@ -211,20 +184,8 @@ export function addLiquidityInstruction(params: {
     throw new RangeError(`entries length must be 1..=16, got ${params.entries.length}`);
   }
   assertStrictlyAscendingBins(params.entries);
-  const data = new Uint8Array(2 + params.entries.length * 20);
-  const dv = new DataView(data.buffer);
-  data[0] = 2;
-  data[1] = params.entries.length;
-  let off = 2;
-  for (const e of params.entries) {
-    dv.setInt32(off, e.binId, true);
-    dv.setBigUint64(off + 4, assertBigIntRange(e.amountX, U64_MAX, 'amountX'), true);
-    dv.setBigUint64(off + 12, assertBigIntRange(e.amountY, U64_MAX, 'amountY'), true);
-    off += 20;
-  }
-  return {
-    programAddress: params.programAddress,
-    accounts: [
+  return kitInstruction(ClmmIxSchema, params.programAddress).build(
+    [
       { address: params.pool, role: AccountRole.WRITABLE },
       { address: params.position, role: AccountRole.WRITABLE },
       { address: params.owner.address, role: AccountRole.WRITABLE_SIGNER, signer: params.owner },
@@ -235,8 +196,15 @@ export function addLiquidityInstruction(params: {
       { address: SYSTEM_PROGRAM_ADDRESS, role: AccountRole.READONLY },
       { address: TOKEN_PROGRAM_ADDRESS, role: AccountRole.READONLY },
     ],
-    data,
-  };
+    {
+      __kind: 'AddLiquidity',
+      entries: params.entries.map((e) => ({
+        bin_id: e.binId,
+        amount_x: e.amountX,
+        amount_y: e.amountY,
+      })),
+    },
+  );
 }
 
 export interface RemoveBinEntry {
@@ -261,21 +229,8 @@ export function removeLiquidityInstruction(params: {
     throw new RangeError(`entries length must be 1..=16, got ${params.entries.length}`);
   }
   assertStrictlyAscendingBins(params.entries);
-  const data = new Uint8Array(2 + 16 + params.entries.length * 20);
-  const dv = new DataView(data.buffer);
-  data[0] = 3;
-  data[1] = params.entries.length;
-  dv.setBigUint64(2, assertBigIntRange(params.minOutX, U64_MAX, 'minOutX'), true);
-  dv.setBigUint64(10, assertBigIntRange(params.minOutY, U64_MAX, 'minOutY'), true);
-  let off = 18;
-  for (const e of params.entries) {
-    dv.setInt32(off, e.binId, true);
-    writeU128LE(dv, off + 4, e.burnShares);
-    off += 20;
-  }
-  return {
-    programAddress: params.programAddress,
-    accounts: [
+  return kitInstruction(ClmmIxSchema, params.programAddress).build(
+    [
       { address: params.pool, role: AccountRole.WRITABLE },
       { address: params.position, role: AccountRole.WRITABLE },
       { address: params.owner.address, role: AccountRole.WRITABLE_SIGNER, signer: params.owner },
@@ -285,8 +240,16 @@ export function removeLiquidityInstruction(params: {
       { address: params.vaultY, role: AccountRole.WRITABLE },
       { address: TOKEN_PROGRAM_ADDRESS, role: AccountRole.READONLY },
     ],
-    data,
-  };
+    {
+      __kind: 'RemoveLiquidity',
+      min_out_x: params.minOutX,
+      min_out_y: params.minOutY,
+      entries: params.entries.map((e) => ({
+        bin_id: e.binId,
+        burn_shares: e.burnShares,
+      })),
+    },
+  );
 }
 
 export function closePositionInstruction(params: {
@@ -294,14 +257,13 @@ export function closePositionInstruction(params: {
   position: Address;
   owner: TransactionSigner;
 }): SignedInstruction {
-  return {
-    programAddress: params.programAddress,
-    accounts: [
+  return kitInstruction(ClmmIxSchema, params.programAddress).build(
+    [
       { address: params.position, role: AccountRole.WRITABLE },
       { address: params.owner.address, role: AccountRole.WRITABLE_SIGNER, signer: params.owner },
     ],
-    data: new Uint8Array([4]),
-  };
+    { __kind: 'ClosePosition' },
+  );
 }
 
 export function swapInstruction(params: {
@@ -316,15 +278,8 @@ export function swapInstruction(params: {
   amountIn: bigint;
   minAmountOut: bigint;
 }): SignedInstruction {
-  const data = new Uint8Array(1 + 1 + 8 + 8);
-  const dv = new DataView(data.buffer);
-  data[0] = 5;
-  data[1] = params.xForY ? 1 : 0;
-  dv.setBigUint64(2, assertBigIntRange(params.amountIn, U64_MAX, 'amountIn'), true);
-  dv.setBigUint64(10, assertBigIntRange(params.minAmountOut, U64_MAX, 'minAmountOut'), true);
-  return {
-    programAddress: params.programAddress,
-    accounts: [
+  return kitInstruction(ClmmIxSchema, params.programAddress).build(
+    [
       { address: params.pool, role: AccountRole.WRITABLE },
       { address: params.trader.address, role: AccountRole.READONLY_SIGNER, signer: params.trader },
       { address: params.userX, role: AccountRole.WRITABLE },
@@ -333,8 +288,13 @@ export function swapInstruction(params: {
       { address: params.vaultY, role: AccountRole.WRITABLE },
       { address: TOKEN_PROGRAM_ADDRESS, role: AccountRole.READONLY },
     ],
-    data,
-  };
+    {
+      __kind: 'Swap',
+      x_for_y: params.xForY,
+      amount_in: params.amountIn,
+      min_amount_out: params.minAmountOut,
+    },
+  );
 }
 
 export function setPausedInstruction(params: {
@@ -343,9 +303,8 @@ export function setPausedInstruction(params: {
   authority: TransactionSigner;
   paused: boolean;
 }): SignedInstruction {
-  return {
-    programAddress: params.programAddress,
-    accounts: [
+  return kitInstruction(ClmmIxSchema, params.programAddress).build(
+    [
       { address: params.pool, role: AccountRole.WRITABLE },
       {
         address: params.authority.address,
@@ -353,8 +312,8 @@ export function setPausedInstruction(params: {
         signer: params.authority,
       },
     ],
-    data: new Uint8Array([6, params.paused ? 1 : 0]),
-  };
+    { __kind: 'SetPaused', paused: params.paused },
+  );
 }
 
 export function collectProtocolFeesInstruction(params: {
@@ -366,9 +325,8 @@ export function collectProtocolFeesInstruction(params: {
   vaultX: Address;
   vaultY: Address;
 }): SignedInstruction {
-  return {
-    programAddress: params.programAddress,
-    accounts: [
+  return kitInstruction(ClmmIxSchema, params.programAddress).build(
+    [
       { address: params.pool, role: AccountRole.WRITABLE },
       {
         address: params.authority.address,
@@ -381,8 +339,8 @@ export function collectProtocolFeesInstruction(params: {
       { address: params.vaultY, role: AccountRole.WRITABLE },
       { address: TOKEN_PROGRAM_ADDRESS, role: AccountRole.READONLY },
     ],
-    data: new Uint8Array([7]),
-  };
+    { __kind: 'CollectProtocolFees' },
+  );
 }
 
 export function closePoolInstruction(params: {
@@ -392,9 +350,8 @@ export function closePoolInstruction(params: {
   vaultX: Address;
   vaultY: Address;
 }): SignedInstruction {
-  return {
-    programAddress: params.programAddress,
-    accounts: [
+  return kitInstruction(ClmmIxSchema, params.programAddress).build(
+    [
       { address: params.pool, role: AccountRole.WRITABLE },
       {
         address: params.authority.address,
@@ -405,6 +362,6 @@ export function closePoolInstruction(params: {
       { address: params.vaultY, role: AccountRole.WRITABLE },
       { address: TOKEN_PROGRAM_ADDRESS, role: AccountRole.READONLY },
     ],
-    data: new Uint8Array([8]),
-  };
+    { __kind: 'ClosePool' },
+  );
 }
