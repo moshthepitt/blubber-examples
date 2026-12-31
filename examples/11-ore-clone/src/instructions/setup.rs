@@ -16,13 +16,13 @@ pub(crate) fn ix_initialize(
         return Err(ProgramError::NotEnoughAccountKeys);
     };
 
-    let fee_recipient = cur.take_address()?;
-    let entropy_authority = cur.take_address()?;
-    let round_duration_slots = cur.take_u64()?;
-    let entropy_grace_slots = cur.take_u64()?;
-    let archive_retention = cur.take_u32()?;
-    let solo_mask = cur.take_u32()?;
-    let entropy_commit = cur.take_array::<32>()?;
+    let fee_recipient = cur.take::<Address>()?;
+    let entropy_authority = cur.take::<Address>()?;
+    let round_duration_slots = cur.take::<u64>()?;
+    let entropy_grace_slots = cur.take::<u64>()?;
+    let archive_retention = cur.take::<u32>()?;
+    let solo_mask = cur.take::<u32>()?;
+    let entropy_commit = cur.take::<[u8; 32]>()?;
     cur.finish()?;
 
     if round_duration_slots == 0
@@ -36,10 +36,16 @@ pub(crate) fn ix_initialize(
 
     let admin_addr = *require_signer(admin)?;
     let _ = require_signer(payer)?;
-    require_all_distinct(&[protocol, archive, sol_vault, ore_vault, ore_mint])?;
-    require_distinct(protocol, admin)?;
-    require_distinct(sol_vault, payer)?;
-    require_system_program(system_program)?;
+    require_distinct(&[
+        protocol.address(),
+        archive.address(),
+        sol_vault.address(),
+        ore_vault.address(),
+        ore_mint.address(),
+    ])?;
+    require_distinct(&[protocol.address(), admin.address()])?;
+    require_distinct(&[sol_vault.address(), payer.address()])?;
+    require_program(system_program, &pinocchio_system::ID)?;
     require_program(token_program, &pinocchio_token::ID)?;
     require_program(ata_program, &pinocchio_associated_token_account::ID)?;
 
@@ -55,11 +61,11 @@ pub(crate) fn ix_initialize(
         return Err(OreError::InvalidConfig.into());
     }
 
-    let bump = require_canonical_pda(protocol, program_id, &[PROTOCOL_SEED])?;
-    let archive_bump = require_canonical_pda(archive, program_id, &[ARCHIVE_SEED])?;
-    let sol_vault_bump = require_canonical_pda(sol_vault, program_id, &[SOL_VAULT_SEED])?;
+    let bump = require_canonical_pda(protocol.address(), program_id, &[PROTOCOL_SEED])?;
+    let archive_bump = require_canonical_pda(archive.address(), program_id, &[ARCHIVE_SEED])?;
+    let sol_vault_bump = require_canonical_pda(sol_vault.address(), program_id, &[SOL_VAULT_SEED])?;
     let _ore_vault_bump = require_canonical_pda(
-        ore_vault,
+        ore_vault.address(),
         &pinocchio_associated_token_account::ID,
         &[
             protocol_addr.as_ref(),
@@ -78,9 +84,7 @@ pub(crate) fn ix_initialize(
         .ok_or(OreError::InvalidConfig)?;
 
     let zero_squares = [SquareSlot::ZERO; NUM_SQUARES as usize];
-    let p_bump_slice = [bump];
-    let p_seeds: [&[u8]; 2] = [PROTOCOL_SEED, &p_bump_slice];
-    pinocchio::create::<Protocol>(
+    let mut protocol_h = pinocchio::create::<Protocol>(
         protocol,
         program_id,
         Payer::Signer {
@@ -88,9 +92,7 @@ pub(crate) fn ix_initialize(
             system_program,
         },
         0,
-        StateAuth::PdaWithBump {
-            seeds_with_bump: &p_seeds,
-        },
+        Some(&[PROTOCOL_SEED]),
         ProtocolInit {
             admin: admin_addr,
             fee_recipient,
@@ -125,51 +127,55 @@ pub(crate) fn ix_initialize(
         },
     )?;
 
-    let a_bump_slice = [archive_bump];
-    let a_seeds: [&[u8]; 2] = [ARCHIVE_SEED, &a_bump_slice];
-    pinocchio::create::<RoundArchive>(
-        archive,
-        program_id,
-        Payer::Signer {
-            payer,
-            system_program,
-        },
-        0,
-        StateAuth::PdaWithBump {
-            seeds_with_bump: &a_seeds,
-        },
-        RoundArchiveInit {
-            protocol: protocol_addr,
-            bump: archive_bump,
-            rounds: &[],
-        },
-    )?;
+    let mut archive_h = pinocchio::cpi_locked(&mut protocol_h, |_| {
+        pinocchio::create::<RoundArchive>(
+            archive,
+            program_id,
+            Payer::Signer {
+                payer,
+                system_program,
+            },
+            0,
+            Some(&[ARCHIVE_SEED]),
+            RoundArchiveInit {
+                protocol: protocol_addr,
+                bump: archive_bump,
+                rounds: &[],
+            },
+        )
+    })?;
 
-    CreateIdempotent {
-        funding_account: payer,
-        account: ore_vault,
-        wallet: protocol,
-        mint: ore_mint,
-        system_program,
-        token_program,
-    }
-    .invoke()?;
-    let vault_bal = require_ore_vault(ore_vault, &ore_vault_addr, &ore_mint_addr, &protocol_addr)?;
-    if vault_bal != 0 {
-        return Err(OreError::InvalidMint.into());
-    }
+    pinocchio::cpi_locked(
+        (&mut protocol_h, &mut archive_h),
+        |[protocol_view, _archive_view]| {
+            CreateIdempotent {
+                funding_account: payer,
+                account: ore_vault,
+                wallet: protocol_view,
+                mint: ore_mint,
+                system_program,
+                token_program,
+            }
+            .invoke()?;
+            let vault_bal =
+                require_ore_vault(ore_vault, &ore_vault_addr, &ore_mint_addr, &protocol_addr)?;
+            if vault_bal != 0 {
+                return Err(OreError::InvalidMint.into());
+            }
 
-    // Fund `SolVault` up to the 0-byte rent-exempt floor so tiny first deploys stay rent-exempt.
-    let min_rent = Rent::get()?.try_minimum_balance(0)?;
-    if sol_vault.lamports() < min_rent {
-        SystemTransfer {
-            from: payer,
-            to: sol_vault,
-            lamports: min_rent - sol_vault.lamports(),
-        }
-        .invoke()?;
-    }
-    Ok(())
+            // Fund `SolVault` up to the 0-byte rent-exempt floor so tiny first deploys stay rent-exempt.
+            let min_rent = Rent::get()?.try_minimum_balance(0)?;
+            if sol_vault.lamports() < min_rent {
+                SystemTransfer {
+                    from: payer,
+                    to: sol_vault,
+                    lamports: min_rent - sol_vault.lamports(),
+                }
+                .invoke()?;
+            }
+            Ok(())
+        },
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -189,15 +195,14 @@ pub(crate) fn ix_create_miner(
 
     let authority_addr = *require_signer(authority)?;
     let _ = require_signer(payer)?;
-    require_distinct(miner, authority)?;
-    require_distinct(miner, payer)?;
-    require_system_program(system_program)?;
+    require_distinct(&[miner.address(), authority.address()])?;
+    require_distinct(&[miner.address(), payer.address()])?;
+    require_program(system_program, &pinocchio_system::ID)?;
 
-    let bump = require_canonical_pda(miner, program_id, &[MINER_SEED, authority_addr.as_ref()])?;
-    let bump_slice = [bump];
-    let seeds: [&[u8]; 3] = [MINER_SEED, authority_addr.as_ref(), &bump_slice];
+    let seeds: [&[u8]; 2] = [MINER_SEED, authority_addr.as_ref()];
+    let bump = require_canonical_pda(miner.address(), program_id, &seeds)?;
 
-    pinocchio::create::<MinerAccount>(
+    let _miner_h = pinocchio::create::<MinerAccount>(
         miner,
         program_id,
         Payer::Signer {
@@ -205,9 +210,7 @@ pub(crate) fn ix_create_miner(
             system_program,
         },
         0,
-        StateAuth::PdaWithBump {
-            seeds_with_bump: &seeds,
-        },
+        Some(&seeds),
         MinerAccountInit {
             authority: authority_addr,
             bump,
@@ -223,7 +226,8 @@ pub(crate) fn ix_create_miner(
             automation: None,
             pending_bets: &[],
         },
-    )
+    )?;
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -242,27 +246,26 @@ pub(crate) fn ix_close_miner(
     cur.finish()?;
 
     let authority_addr = *require_signer(authority)?;
-    require_distinct(miner, authority)?;
-    require_distinct(miner, destination)?;
+    require_distinct(&[miner.address(), authority.address()])?;
+    require_distinct(&[miner.address(), destination.address()])?;
 
     let miner_addr = *miner.address();
-    pinocchio::account::<MinerAccount>(miner, program_id)
-        .authorize(|m| {
-            verify_miner_pda(&m, &miner_addr, program_id)?;
-            require_authority(m.authority(), &authority_addr)?;
-            let closable = logic::can_close_miner(
-                m.pending_bets()?.len()?,
-                m.automation()?.is_some(),
-                m.rewards_sol(),
-                m.rewards_ore(),
-                m.refined_ore(),
-                m.staked_ore(),
-                m.stake_yield_ore(),
-            );
-            if !closable {
-                return Err(OreError::MinerNotEmpty.into());
-            }
-            Ok(())
-        })?
-        .close(destination)
+    pinocchio::open::<MinerAccount>(miner, program_id, |m| {
+        verify_miner_pda(&m, &miner_addr, program_id)?;
+        require_authority(m.authority(), &authority_addr)?;
+        let closable = logic::can_close_miner(
+            m.pending_bets()?.len()?,
+            m.automation()?.is_some(),
+            m.rewards_sol(),
+            m.rewards_ore(),
+            m.refined_ore(),
+            m.staked_ore(),
+            m.stake_yield_ore(),
+        );
+        if !closable {
+            return Err(OreError::MinerNotEmpty.into());
+        }
+        Ok(())
+    })?
+    .close(destination)
 }

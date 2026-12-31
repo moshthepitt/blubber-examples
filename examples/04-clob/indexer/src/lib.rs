@@ -260,7 +260,8 @@ pub fn decode_clob_account(data: &[u8]) -> Result<Option<IndexedAccount>, blubbe
         return Ok(None);
     };
     if disc == MarketHeader::DISCRIMINATOR {
-        let m = MarketHeader::open_verified(data)?;
+        MarketHeader::verify(data)?;
+        let m = MarketHeader::open(data)?;
         return Ok(Some(IndexedAccount::MarketHeader {
             authority: m.authority(),
             base_mint: m.base_mint(),
@@ -284,7 +285,8 @@ pub fn decode_clob_account(data: &[u8]) -> Result<Option<IndexedAccount>, blubbe
         }));
     }
     if disc == BidsBook::DISCRIMINATOR {
-        let b = BidsBook::open_verified(data)?;
+        BidsBook::verify(data)?;
+        let b = BidsBook::open(data)?;
         let orders = b.orders()?;
         let best_bid = decode_top_of_book(logic::Side::Bid, orders)?;
         return Ok(Some(IndexedAccount::BidsBook {
@@ -294,7 +296,8 @@ pub fn decode_clob_account(data: &[u8]) -> Result<Option<IndexedAccount>, blubbe
         }));
     }
     if disc == AsksBook::DISCRIMINATOR {
-        let a = AsksBook::open_verified(data)?;
+        AsksBook::verify(data)?;
+        let a = AsksBook::open(data)?;
         let orders = a.orders()?;
         let best_ask = decode_top_of_book(logic::Side::Ask, orders)?;
         return Ok(Some(IndexedAccount::AsksBook {
@@ -304,7 +307,8 @@ pub fn decode_clob_account(data: &[u8]) -> Result<Option<IndexedAccount>, blubbe
         }));
     }
     if disc == Seats::DISCRIMINATOR {
-        let s = Seats::open_verified(data)?;
+        Seats::verify(data)?;
+        let s = Seats::open(data)?;
         return Ok(Some(IndexedAccount::Seats {
             market: s.market(),
             seat_count: s.entries()?.len()?,

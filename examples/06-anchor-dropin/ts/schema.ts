@@ -26,7 +26,7 @@ export const createTreasuryLedgerKit = (programAddress: AddressLike) => kitAccou
 /**
  * Single-collection ledger whose trailing `Map<Address, u64>` matches Anchor's Borsh
  * `BTreeMap<Pubkey, u64>` payload byte-for-byte, allowing in-place migration with no heap
- * allocation via [`blubber::transform::migrate_from_prefix`].
+ * allocation via [`blubber::transform::migrate_legacy`].
  */
 export const BalanceLedger = b.account('BalanceLedger', {
   authority: b.address(),

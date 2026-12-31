@@ -8,7 +8,7 @@ This single-PDA cross-margin perp and multi-collateral borrow program starts at 
 
 Measured in [`tests/contract.rs`](tests/contract.rs) (`incumbent_rent_comparison_table`) using `((bytes + 128) * 6,960) / 1e9` SOL:
 
-| Dimension | `09-margin-account` (Blubber `0.7.0`) | Drift v2 (`13e8e9b`) | Kamino / Marginfi | Mango v4 (`ee671d2`) | Jupiter Perps |
+| Dimension | `09-margin-account` (Blubber `0.8.0`) | Drift v2 (`13e8e9b`) | Kamino / Marginfi | Mango v4 (`ee671d2`) | Jupiter Perps |
 | --- | --- | --- | --- | --- | --- |
 | Empty account | **107 B (`0.00164 SOL`)** | 4,376 B (`0.03135 SOL`, **94.8% saved**) | 3,344 / 2,312 B (`0.024` / `0.017 SOL`) | 520 B hdr (`0.00451 SOL`, **63.7% saved**) | 1 PDA per pos |
 | 4 positions (2 spot + 2 perp) | **179 B (`0.00214 SOL`)** | 4,376 B (`0.03135 SOL`) | Marginfi: 2,312 B (`0.01698 SOL`, **87.4% saved**) | Dynamic slab | 4 PDAs |
@@ -34,14 +34,14 @@ Measured live in `tests/mollusk.rs::full_lifecycle_v1_upgrade_settle_liquidate_a
 | `InitMargin` V2 (`Payer::Prepaid`) | `7,692 CU` |
 | `Deposit` (new spot market + SPL CPI) | `11,618 CU` |
 | `Withdraw` (cross-margin health + SPL CPI) | `13,152 CU` |
-| `TradePerp` (bilateral `edit_pair` + pre-grow) | `26,288 CU` |
+| `TradePerp` (bilateral nested `Handle::edit`) | `26,288 CU` |
 | `SettlePnl` (permissionless mark-to-market) | `12,413 CU` |
-| `Liquidate::Perp` (takeover + `edit_pair`) | `21,621 CU` |
+| `Liquidate::Perp` (takeover + nested `Handle::edit`) | `21,621 CU` |
 | `Liquidate::Spot` (repay + seize with bonus) | `26,445 CU` |
 | `UpdateConfig` (shrink label + rent refund) | `5,226 CU` |
 | `CloseMargin` (tombstone + 100% rent drain) | `2,821 CU` |
 
-Peak SBF stack frame (`v0` & `v3`): `1,152 B` (`<= 3,840 B` gate). Verus (`--no-cheating` on [`src/logic.rs`](src/logic.rs)): `90` verified, `0` errors.
+Peak SBF stack frame (`v0` & `v3`): `1,536 B` (`<= 3,840 B` gate). Verus (`--no-cheating` on [`src/logic.rs`](src/logic.rs)): `90` verified, `0` errors.
 
 ## Account layout
 
@@ -88,12 +88,12 @@ One `MarketRegistry` PDA (`seeds = ["registry", admin]`, min `85 B`) holds every
 
 ## Why it's built this way
 
-- **Fixed-layout `MarketConfig` for `O(1)` `cpi_locked`:** Packing `spot_enabled`, `perp_enabled`, and `paused` into `flags: u8` keeps `MarketConfig` (`76 B`, including `perp_surplus_e6`) fixed-layout with zero per-entry scan. `MarketRegistry::cpi_locked` validates in `O(1)` across SPL Token vault CPIs (cross-program calls) even with dozens of listed markets.
-- **Permissionless same-PDA `V1 -> V2` live upgrades:** `UpgradeV1ToV2` pre-grows an existing `MarginAccountV1` by `+8 B` (`Payer::Prepaid` or `Payer::Signer`) and calls `blubber::transform::migrate_from_prefix::<MarginAccountV2, _>`, shifting `spots`, `perps`, and `label` verbatim with `0 B` heap and `0` `unsafe`. `AccountsRegistry` in [`ts/schema.ts`](ts/schema.ts) decodes both epochs automatically.
+- **Fixed-layout `MarketConfig` for `O(1)` `cpi_locked`:** Packing `spot_enabled`, `perp_enabled`, and `paused` into `flags: u8` keeps `MarketConfig` (`76 B`, including `perp_surplus_e6`) fixed-layout with zero per-entry scan. `pinocchio::cpi_locked` on `Handle<MarketRegistry>` unlocks in `O(1)` across SPL Token vault CPIs (cross-program calls) even with dozens of listed markets.
+- **Permissionless same-PDA `V1 -> V2` live upgrades:** `UpgradeV1ToV2` calls `Handle::migrate::<MarginAccountV2>` (`+8 B`, `Payer::Prepaid` or `Payer::Signer`), shifting `spots`, `perps`, and `label` verbatim with `0 B` heap and `0` `unsafe`. `AccountsRegistry` in [`ts/schema.ts`](ts/schema.ts) decodes both epochs automatically.
 - **Phantom PnL isolation:** Unsettled positive perp PnL gets `0%` initial collateral weight and clamps maintenance contribution at `<= 0`. Traders can't borrow vault funds or shield underwater spot debt off unbacked perp gains, while winning open perps still cover their own maintenance margin.
 - **Exact `SettlePnl` & segregated per-market surplus:** `SettlePnl` settles funding in `i128` (conservatively floored per side so `sum(quote_entry) <= 0`), caps transfers by the loser's maintenance-weighted spot collateral (`0%`-weight collateral contributes `0`), and preserves exact equity (`pnl' + spot_quote' == pnl + spot_quote`). A flat-perp path settles orphaned losses, rounding dust, or bankrupt claims strictly against that market's own `perp_surplus_e6` so one blown-up market can't drain another or brick `CloseMargin`.
 - **Anti-bad-debt weight gap & liquidation guards:** Every market enforces `maint_asset_w * (10_000 + liq_bonus_bps) <= maint_liab_w * 10_000`, `maint_asset_w + liq_bonus_bps <= 10_000`, and `|delta cum_funding| <= price_e6`. Both spot and perp liquidations prove `maint_after >= maint_before` to the smallest unit, spot bonuses apply only to existing quote debt (blocking compound bonus ping-pong), perp bonuses cap at real maintenance-weighted equity (`bonus_cap_e6`, paying `0` on bankrupt accounts), and `seize == 0` bankruptcy absorption rejects (`CollateralRemaining`) if any positive collateral or open perp remains.
-- **Zero third-party rent siphoning:** Permissionless `SettlePnl`, bilateral `TradePerp`, and third-party `Liquidate` trim with `RefundPolicy::Keep` so callers can't siphon a borrower's PDA lamports. Owner-signed `Deposit`, `Withdraw`, and `UpdateConfig` refund shrink rent via `RefundPolicy::IfRentExempt(owner)`.
+- **Zero third-party rent siphoning:** Permissionless `SettlePnl`, bilateral `TradePerp`, and third-party `Liquidate` trim with `Handle::trim(None)` so callers can't siphon a borrower's PDA lamports. Owner-signed `Deposit`, `Withdraw`, and `UpdateConfig` refund shrink rent via `Handle::trim(Some(owner))`.
 
 ## Instructions
 
@@ -103,15 +103,15 @@ Handlers live in [`src/instructions/`](src/instructions/mod.rs) (`registry.rs`, 
 | --- | --- |
 | `0` `InitRegistry` | Creates `MarketRegistry` and idempotent quote USDC vault ATA (`MarketId(0)`). |
 | `1` `UpsertMarket` | Lists a new spot/perp market (creating its vault ATA) or updates oracle price, `cum_funding_e6`, risk weights, and flags (`mint` and `vault_bump` immutable). |
-| `2` `InitMarginV1` | Creates a legacy `MarginAccountV1` (`epoch 1`) PDA with optional SPL USDC deposit under `MarketRegistry::cpi_locked` and `label`. |
+| `2` `InitMarginV1` | Creates a legacy `MarginAccountV1` (`epoch 1`) PDA with optional SPL USDC deposit under `pinocchio::cpi_locked` and `label`. |
 | `3` `UpgradeV1ToV2` | Permissionless in-place same-PDA upgrade from `V1` to `V2` (`+8 B`, `Payer::Prepaid` or `Payer::Signer`), keeping all positions and `label` verbatim. |
 | `4` `InitMargin` | Creates a native `MarginAccountV2` (`epoch 2`) PDA (`Payer::Prepaid` or `Payer::Signer`) with `MarginMode`, `max_margin_ratio_bps`, and `label`. |
-| `5` `Deposit` | Transfers SPL collateral into the registry vault under `O(1)` `MarketRegistry::cpi_locked`; always allowed even when underwater. |
+| `5` `Deposit` | Transfers SPL collateral into the registry vault under `O(1)` `pinocchio::cpi_locked`; always allowed even when underwater. |
 | `6` `Withdraw` | Checks `init_health >= 0`, `max_margin_ratio_bps`, `!reduce_only`, and `net_balance >= amount`; trims zeroed spot slots and transfers SPL out via the registry PDA. |
-| `7` `TradePerp` | Bilateral zero-sum `edit_pair(long, short)` within a `+/-5%` oracle band; enforces `MarginMode`, `reduce_only`, and health or risk-reducing rules. |
-| `8` `SettlePnl` | Permissionless `edit_pair(loser, winner)` settling funding and mark-to-market PnL into `spots[QUOTE]` (`RefundPolicy::Keep`), or flat-perp settlement (permissionless for negative perps, owner-only with `min_payout` for positive perps) against that market's `perp_surplus_e6`. |
-| `9` `Liquidate` | `edit_pair(borrower, liquidator)` for `Spot` debt repay + collateral seize (or `seize == 0` bankruptcy absorption once zero positive collateral remains) and `Perp` takeover. |
-| `10` `UpdateConfig` | Owner updates `margin_mode`, `max_margin_ratio_bps`, `reduce_only`, and `label`, refunding shrink rent via `IfRentExempt(owner)`. |
+| `7` `TradePerp` | Bilateral zero-sum nested `Handle::edit` (`long`, `short`) within a `+/-5%` oracle band; enforces `MarginMode`, `reduce_only`, and health or risk-reducing rules. |
+| `8` `SettlePnl` | Permissionless nested `Handle::edit` (`loser`, `winner`) settling funding and mark-to-market PnL into `spots[QUOTE]` (`Handle::trim(None)`), or flat-perp settlement (permissionless for negative perps, owner-only with `min_payout` for positive perps) against that market's `perp_surplus_e6`. |
+| `9` `Liquidate` | Nested `Handle::edit` (`borrower`, `liquidator`) for `Spot` debt repay + collateral seize (or `seize == 0` bankruptcy absorption once zero positive collateral remains) and `Perp` takeover. |
+| `10` `UpdateConfig` | Owner updates `margin_mode`, `max_margin_ratio_bps`, `reduce_only`, and `label`, refunding shrink rent via `Handle::trim(Some(owner))`. |
 | `11` `CloseMargin` | Requires empty `spots` and `perps`, writes `[0xFF; 8]`, and drains `100%` of rent to `destination`. |
 
 ## Run the checks

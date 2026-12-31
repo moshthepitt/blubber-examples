@@ -91,7 +91,7 @@ describe('10-sparse-clmm off-chain codec & contract', () => {
 
   it('rejects unsorted or duplicate binId batches client-side', async () => {
     const owner = await generateKeyPairSigner();
-    const dummy = address('11111111111111111111111111111111');
+    const placeholderAddr = address('11111111111111111111111111111111');
     for (const bad of [
       [
         { binId: 10, amountX: 1n, amountY: 0n },
@@ -106,13 +106,13 @@ describe('10-sparse-clmm off-chain codec & contract', () => {
         () =>
           addLiquidityInstruction({
             programAddress: PROGRAM_ID,
-            pool: dummy,
-            position: dummy,
+            pool: placeholderAddr,
+            position: placeholderAddr,
             owner,
-            userX: dummy,
-            userY: dummy,
-            vaultX: dummy,
-            vaultY: dummy,
+            userX: placeholderAddr,
+            userY: placeholderAddr,
+            vaultX: placeholderAddr,
+            vaultY: placeholderAddr,
             entries: bad,
           }),
         RangeError,
@@ -132,13 +132,13 @@ describe('10-sparse-clmm off-chain codec & contract', () => {
         () =>
           removeLiquidityInstruction({
             programAddress: PROGRAM_ID,
-            pool: dummy,
-            position: dummy,
+            pool: placeholderAddr,
+            position: placeholderAddr,
             owner,
-            userX: dummy,
-            userY: dummy,
-            vaultX: dummy,
-            vaultY: dummy,
+            userX: placeholderAddr,
+            userY: placeholderAddr,
+            vaultX: placeholderAddr,
+            vaultY: placeholderAddr,
             minOutX: 0n,
             minOutY: 0n,
             entries: bad,

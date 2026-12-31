@@ -6,7 +6,7 @@ license.workspace = true
 publish = false
 
 [dependencies]
-blubber = { version = "0.7.0", default-features = false, features = ["alloc", "derive"] }
+blubber = { version = "0.8.0", default-features = false, features = ["alloc", "derive"] }
 blubber-codegen.workspace = true
 blubber-example-todo-notes = { path = "../examples/01-todo-notes" }
 blubber-example-allowlist-vault = { path = "../examples/02-allowlist-vault" }
@@ -19,6 +19,7 @@ blubber-example-prediction-market = { path = "../examples/08-prediction-market" 
 blubber-example-margin-account = { path = "../examples/09-margin-account" }
 blubber-example-sparse-clmm = { path = "../examples/10-sparse-clmm" }
 blubber-example-ore-clone = { path = "../examples/11-ore-clone" }
+blubber-example-percolator = { path = "../examples/12-percolator" }
 
 [lints]
 workspace = true

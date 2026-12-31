@@ -58,6 +58,16 @@ fn position_pda(pool: &Pubkey, owner: &Pubkey) -> (Pubkey, u8) {
     Pubkey::find_program_address(&[POSITION_SEED, pool.as_ref(), owner.as_ref()], &PROGRAM)
 }
 
+fn open_pool_verified(data: &[u8]) -> blubber_example_sparse_clmm::PoolRef<'_> {
+    Pool::verify(data).unwrap();
+    Pool::open(data).unwrap()
+}
+
+fn open_pos_verified(data: &[u8]) -> blubber_example_sparse_clmm::PositionRef<'_> {
+    Position::verify(data).unwrap();
+    Position::open(data).unwrap()
+}
+
 fn setup_mollusk() -> Mollusk {
     mollusk_with_spl(&PROGRAM, "blubber_example_sparse_clmm", 1_700_000_000, 100)
 }
@@ -431,7 +441,7 @@ fn full_lifecycle_sparse_teleport_pause_refunds_and_close() {
     let trader_y_out = token_balance(&get_acc(&r.resulting_accounts, &trader_y_key));
     assert!(trader_y_out > 520_000);
 
-    let p_view = Pool::open_verified(&fx.pool_acc.data).unwrap();
+    let p_view = open_pool_verified(&fx.pool_acc.data);
     assert_eq!(p_view.active_id(), BinId(-3000));
     assert!(p_view.protocol_fee_x() > 0);
     assert_eq!(
@@ -482,7 +492,7 @@ fn full_lifecycle_sparse_teleport_pause_refunds_and_close() {
 
     // 5. RemoveLiquidity while paused -> drains all 3 bins; Pool shrinks & keeps high-water-mark
     // lamports for recycling (zero MEV rent-sniping) while Position refunds rent live to owner!
-    let pos_view = Position::open_verified(&pos_acc.data).unwrap();
+    let pos_view = open_pos_verified(&pos_acc.data);
     let burns: Vec<(i32, u128)> = pos_view
         .shares()
         .unwrap()
@@ -744,8 +754,7 @@ fn exploit_matrix_erc4626_inflation_and_all_guard_defenses() {
     fx.vault_x_acc = get_acc(&r.resulting_accounts, &fx.vault_x_key);
     fx.vault_y_acc = get_acc(&r.resulting_accounts, &fx.vault_y_key);
 
-    let bin10_before = Pool::open_verified(&fx.pool_acc.data)
-        .unwrap()
+    let bin10_before = open_pool_verified(&fx.pool_acc.data)
         .bins()
         .unwrap()
         .get(&BinId(10))
@@ -1087,7 +1096,7 @@ fn sbf_v3_cu_benchmark_sparse_teleport_swaps_10_70_300_bins() {
         add_batch.push(add_cu);
 
         // 1-bin swap (within active_id = 0)
-        let r1 = fx.mollusk.process_and_validate_instruction(
+        let res_single_bin = fx.mollusk.process_and_validate_instruction(
             &ix_swap(
                 fx.pool_key,
                 TRADER,
@@ -1113,10 +1122,10 @@ fn sbf_v3_cu_benchmark_sparse_teleport_swaps_10_70_300_bins() {
             ],
             &[Check::success()],
         );
-        swap_1bin.push(r1.compute_units_consumed);
+        swap_1bin.push(res_single_bin.compute_units_consumed);
 
         // 5-bin sparse-teleport swap (teleports across 4 gaps of 50 empty bins = 200 bin IDs!)
-        let r5 = fx.mollusk.process_and_validate_instruction(
+        let res_five_bin = fx.mollusk.process_and_validate_instruction(
             &ix_swap(
                 fx.pool_key,
                 TRADER,
@@ -1142,10 +1151,10 @@ fn sbf_v3_cu_benchmark_sparse_teleport_swaps_10_70_300_bins() {
             ],
             &[Check::success()],
         );
-        let p_after_acc = get_acc(&r5.resulting_accounts, &fx.pool_key);
-        let p_after = Pool::open_verified(&p_after_acc.data).unwrap();
+        let p_after_acc = get_acc(&res_five_bin.resulting_accounts, &fx.pool_key);
+        let p_after = open_pool_verified(&p_after_acc.data);
         assert_eq!(p_after.active_id(), BinId(-200));
-        swap_5bin.push(r5.compute_units_consumed);
+        swap_5bin.push(res_five_bin.compute_units_consumed);
     }
 
     table.row("Swap (1 bin)", &swap_1bin);
@@ -1155,7 +1164,7 @@ fn sbf_v3_cu_benchmark_sparse_teleport_swaps_10_70_300_bins() {
 }
 
 fn quote_offchain(pool_data: &[u8], x_for_y: bool, amount_in: u64) -> (u64, u64, BinId) {
-    let p = Pool::open_verified(pool_data).unwrap();
+    let p = open_pool_verified(pool_data);
     let q = blubber_example_sparse_clmm::quote_pool(&p, x_for_y, amount_in)
         .unwrap()
         .unwrap();
@@ -1163,7 +1172,7 @@ fn quote_offchain(pool_data: &[u8], x_for_y: bool, amount_in: u64) -> (u64, u64,
 }
 
 #[test]
-fn red_team_regressions_partial_remainder_donation_sweep_mixed_batches_and_parity() {
+fn security_regressions_partial_remainder_donation_sweep_mixed_batches_and_parity() {
     let lp_x_key = derive_ata_address(&LP, &MINT_X);
     let lp_y_key = derive_ata_address(&LP, &MINT_Y);
     let trader_x_key = derive_ata_address(&TRADER, &MINT_X);
@@ -1171,7 +1180,7 @@ fn red_team_regressions_partial_remainder_donation_sweep_mixed_batches_and_parit
     let fee_x_key = derive_ata_address(&AUTHORITY, &MINT_X);
     let fee_y_key = derive_ata_address(&AUTHORITY, &MINT_Y);
 
-    // === REGRESSION 1 (HIGH-1): Partial-bin unconvertible remainder & liquidity monotonicity ===
+    // === 1. Partial-bin unconvertible remainder & liquidity monotonicity ===
     // Bin -3000 at step=10 has price ~0.0499 Y/X (1 Y costs ~21 X).
     // Offering 35 X yields 1 Y whether reserve_y == 1 (exhausted) or reserve_y == 2 (partial),
     // and MUST pull the exact same `used_in < 35`, leaving the remainder in the trader's wallet!
@@ -1246,7 +1255,7 @@ fn red_team_regressions_partial_remainder_donation_sweep_mixed_batches_and_parit
         let spent = 100 - token_balance(&get_acc(&r.resulting_accounts, &trader_x_key));
         let got = token_balance(&get_acc(&r.resulting_accounts, &trader_y_key));
         let p_after_acc = get_acc(&r.resulting_accounts, &fx.pool_key);
-        let p_after = Pool::open_verified(&p_after_acc.data).unwrap();
+        let p_after = open_pool_verified(&p_after_acc.data);
         assert_eq!((spent, got, p_after.active_id()), (q_in, q_out, q_id));
         assert_eq!(got, 1);
         assert!(
@@ -1260,14 +1269,14 @@ fn red_team_regressions_partial_remainder_donation_sweep_mixed_batches_and_parit
         "adding liquidity (reserve 1 -> 2) must never increase used_in for identical output"
     );
 
-    // === REGRESSION 2 (HIGH-2 & LOW-4): 1-atom direct token donation to vault_x -> ClosePool fails pre-CPI -> CollectProtocolFees -> ClosePool ===
+    // === 2. Direct token donation to vault_x -> ClosePool fails pre-CPI -> CollectProtocolFees -> ClosePool ===
     {
         let mut fx = init_pool_fixture(10, 25, 2_000, 0);
         // Simulate attacker directly transferring 1 atom of X into vault_x (zero swaps, zero protocol_fee_x).
         let donated_amt = token_balance(&fx.vault_x_acc) + 1;
         fx.vault_x_acc.data[64..72].copy_from_slice(&donated_amt.to_le_bytes());
 
-        // LOW-4: ClosePool rejects non-zero vault balance with FeesRemaining BEFORE entering CPI (0 inner ixs)!
+        // ClosePool rejects non-zero vault balance with FeesRemaining BEFORE entering CPI (0 inner ixs)!
         assert_rejected_custom(
             &fx.mollusk,
             &ix_close_pool(fx.pool_key, AUTHORITY, fx.vault_x_key, fx.vault_y_key),
@@ -1326,7 +1335,7 @@ fn red_team_regressions_partial_remainder_donation_sweep_mixed_batches_and_parit
         );
     }
 
-    // === REGRESSION 3: Mixed-batch AddLiquidity (existing + new) & RemoveLiquidity (partial + full) ===
+    // === 3. Mixed-batch AddLiquidity (existing + new) & RemoveLiquidity (partial + full) ===
     {
         let mut fx = init_pool_fixture(10, 25, 2_000, 0);
         let (pos_key, _) = position_pda(&fx.pool_key, &LP);
@@ -1414,7 +1423,7 @@ fn red_team_regressions_partial_remainder_donation_sweep_mixed_batches_and_parit
         assert_eq!(pos_acc.data.len(), 85 + 3 * 20);
 
         // Mixed-batch RemoveLiquidity: 100% burn on bin -100 + 50% partial burn on bin 0!
-        let pos_view = Position::open_verified(&pos_acc.data).unwrap();
+        let pos_view = open_pos_verified(&pos_acc.data);
         let s_neg = pos_view
             .shares()
             .unwrap()
@@ -1453,7 +1462,7 @@ fn red_team_regressions_partial_remainder_donation_sweep_mixed_batches_and_parit
         assert_eq!(pos_after.data.len(), 85 + 2 * 20);
     }
 
-    // === REGRESSION 4 (MEDIUM-2 & Parity): 34 active bins + single-sided empty active_id skip + partial book exhaustion ===
+    // === 4. 34 active bins + single-sided empty active_id skip + partial book exhaustion parity ===
     {
         let mut fx = init_pool_fixture(1, 25, 2_000, 0);
         let (pos_key, _) = position_pda(&fx.pool_key, &LP);
@@ -1472,7 +1481,7 @@ fn red_team_regressions_partial_remainder_donation_sweep_mixed_batches_and_parit
         let mut lp_x = spl_token_account(&MINT_X, &LP, 100_000_000);
         let mut lp_y = spl_token_account(&MINT_Y, &LP, 100_000_000);
 
-        // Seed 34 Y-only bins (-340..-10) plus X-only active bin 0 (reserve_y == 0 -> MEDIUM-2 skip!).
+        // Seed 34 Y-only bins (-340..-10) plus X-only active bin 0 (reserve_y == 0 -> empty active_id skip).
         let mut bins: Vec<(i32, u64, u64)> = (1..=34).map(|k| (-(k * 10), 0, 1_000)).collect();
         bins.push((0, 1_000, 0));
         bins.sort_by_key(|e| e.0);
@@ -1540,17 +1549,18 @@ fn red_team_regressions_partial_remainder_donation_sweep_mixed_batches_and_parit
         let spent = 1_000_000 - token_balance(&get_acc(&r.resulting_accounts, &trader_x_key));
         let got = token_balance(&get_acc(&r.resulting_accounts, &trader_y_key));
         let p_after_acc = get_acc(&r.resulting_accounts, &fx.pool_key);
-        let p_after = Pool::open_verified(&p_after_acc.data).unwrap();
+        let p_after = open_pool_verified(&p_after_acc.data);
         assert_eq!((spent, got, p_after.active_id()), (q_in, q_out, q_id));
 
         // Second swap consumes the final 2 remaining Y bins (-330, -340) -> partial book exhaustion parity!
         fx.pool_acc = p_after_acc;
         fx.vault_x_acc = get_acc(&r.resulting_accounts, &fx.vault_x_key);
         fx.vault_y_acc = get_acc(&r.resulting_accounts, &fx.vault_y_key);
-        let (q2_in, q2_out, q2_id) = quote_offchain(&fx.pool_acc.data, true, 500_000);
-        assert_eq!(q2_out, 2 * 1_000);
-        assert_eq!(q2_id, BinId(-340));
-        let r2 = fx.mollusk.process_and_validate_instruction(
+        let (rem_quote_in, rem_quote_out, rem_quote_id) =
+            quote_offchain(&fx.pool_acc.data, true, 500_000);
+        assert_eq!(rem_quote_out, 2 * 1_000);
+        assert_eq!(rem_quote_id, BinId(-340));
+        let rem_swap_res = fx.mollusk.process_and_validate_instruction(
             &ix_swap(
                 fx.pool_key,
                 TRADER,
@@ -1560,7 +1570,7 @@ fn red_team_regressions_partial_remainder_donation_sweep_mixed_batches_and_parit
                 fx.vault_y_key,
                 true,
                 500_000,
-                q2_out,
+                rem_quote_out,
             ),
             &[
                 (fx.pool_key, fx.pool_acc.clone()),
@@ -1573,14 +1583,18 @@ fn red_team_regressions_partial_remainder_donation_sweep_mixed_batches_and_parit
             ],
             &[Check::success()],
         );
-        let spent2 = 1_000_000 - token_balance(&get_acc(&r2.resulting_accounts, &trader_x_key));
-        let got2 = token_balance(&get_acc(&r2.resulting_accounts, &trader_y_key));
-        let p2_after_acc = get_acc(&r2.resulting_accounts, &fx.pool_key);
-        let p2_after = Pool::open_verified(&p2_after_acc.data).unwrap();
-        assert_eq!((spent2, got2, p2_after.active_id()), (q2_in, q2_out, q2_id));
+        let rem_spent =
+            1_000_000 - token_balance(&get_acc(&rem_swap_res.resulting_accounts, &trader_x_key));
+        let rem_got = token_balance(&get_acc(&rem_swap_res.resulting_accounts, &trader_y_key));
+        let pool_after_rem_acc = get_acc(&rem_swap_res.resulting_accounts, &fx.pool_key);
+        let pool_after_rem = open_pool_verified(&pool_after_rem_acc.data);
+        assert_eq!(
+            (rem_spent, rem_got, pool_after_rem.active_id()),
+            (rem_quote_in, rem_quote_out, rem_quote_id)
+        );
     }
 
-    // === REGRESSION 5 (MEDIUM-1): Atomic 1-atom MEV rent-sniping sandwich on shared Pool yields 0 SOL ===
+    // === 5. Atomic 1-atom MEV rent-sniping sandwich on shared Pool yields 0 SOL ===
     {
         let mut fx = init_pool_fixture(10, 0, 0, 0);
         let (vic_pos_key, _) = position_pda(&fx.pool_key, &VICTIM);
@@ -1685,8 +1699,7 @@ fn red_team_regressions_partial_remainder_donation_sweep_mixed_batches_and_parit
         fx.vault_y_acc = get_acc(&r.resulting_accounts, &fx.vault_y_key);
 
         // Victim withdraws all their shares from bin +10 (bin stays non-empty because Attacker holds 1 share).
-        let vic_shares = Position::open_verified(&vic_pos.data)
-            .unwrap()
+        let vic_shares = open_pos_verified(&vic_pos.data)
             .shares()
             .unwrap()
             .get(&BinId(10))
@@ -1722,8 +1735,7 @@ fn red_team_regressions_partial_remainder_donation_sweep_mixed_batches_and_parit
         fx.vault_y_acc = get_acc(&r.resulting_accounts, &fx.vault_y_key);
 
         // Attacker back-runs by burning their 1 share -> empties & deletes bin +10 from Pool!
-        let atk_shares = Position::open_verified(&atk_pos.data)
-            .unwrap()
+        let atk_shares = open_pos_verified(&atk_pos.data)
             .shares()
             .unwrap()
             .get(&BinId(10))

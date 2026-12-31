@@ -167,8 +167,8 @@ describe('07-plugin-asset live LiteSVM E2E', () => {
         }),
       );
 
-      const fetched1 = await assetKit.fetch(h.client, aliceAsset);
-      const curGen = fetched1.blubber.editGen;
+      const fetchedAsset = await assetKit.fetch(h.client, aliceAsset);
+      const curGen = fetchedAsset.blubber.editGen;
       await h.send(
         authority,
         setAttributeInstruction({

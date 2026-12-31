@@ -487,10 +487,11 @@ fn full_agent_wallet_lifecycle_and_rent_reclaim() {
     dest_tok = res.resulting_accounts[3].1.clone();
     assert_eq!(token_balance(&dest_tok), 26_300);
 
-    let view = AgentWallet::open_verified(&wallet_acc.data).unwrap();
-    let prop1 = view.escalations().unwrap().get(&1).unwrap().unwrap();
+    AgentWallet::verify(&wallet_acc.data).unwrap();
+    let view = AgentWallet::open(&wallet_acc.data).unwrap();
+    let executed_prop = view.escalations().unwrap().get(&1).unwrap().unwrap();
     assert_eq!(
-        prop1.status().unwrap(),
+        executed_prop.status().unwrap(),
         ProposalStatus::Executed { executed_at: 4_600 }
     );
 
@@ -1471,7 +1472,8 @@ fn adversarial_exploit_suite_rejects_atomically() {
         &[Check::success()],
     );
     wallet_acc = res.resulting_accounts[0].1.clone();
-    let v_rej = AgentWallet::open_verified(&wallet_acc.data).unwrap();
+    AgentWallet::verify(&wallet_acc.data).unwrap();
+    let v_rej = AgentWallet::open(&wallet_acc.data).unwrap();
     assert_eq!(
         v_rej
             .escalations()
@@ -1566,8 +1568,9 @@ fn adversarial_exploit_suite_rejects_atomically() {
         &[Check::success()],
     );
     wallet_acc = res.resulting_accounts[0].1.clone();
+    AgentWallet::verify(&wallet_acc.data).unwrap();
     assert_eq!(
-        AgentWallet::open_verified(&wallet_acc.data)
+        AgentWallet::open(&wallet_acc.data)
             .unwrap()
             .active_escalations(),
         0
@@ -1788,7 +1791,7 @@ fn sbf_v3_agent_wallet_cu_benchmarks() {
     wallet_acc = prop_res.resulting_accounts[0].1.clone();
     payer_acc = prop_res.resulting_accounts[2].1.clone();
 
-    let app1_res = mollusk.process_and_validate_instruction(
+    let first_approve_res = mollusk.process_and_validate_instruction(
         &ix_approve_escalation(wallet, GUARDIAN_1, 1),
         &[
             (wallet, wallet_acc),
@@ -1798,10 +1801,10 @@ fn sbf_v3_agent_wallet_cu_benchmarks() {
         ],
         &[Check::success()],
     );
-    wallet_acc = app1_res.resulting_accounts[0].1.clone();
-    payer_acc = app1_res.resulting_accounts[2].1.clone();
+    wallet_acc = first_approve_res.resulting_accounts[0].1.clone();
+    payer_acc = first_approve_res.resulting_accounts[2].1.clone();
 
-    let app2_res = mollusk.process_and_validate_instruction(
+    let second_approve_res = mollusk.process_and_validate_instruction(
         &ix_approve_escalation(wallet, GUARDIAN_2, 1),
         &[
             (wallet, wallet_acc),
@@ -1811,8 +1814,8 @@ fn sbf_v3_agent_wallet_cu_benchmarks() {
         ],
         &[Check::success()],
     );
-    wallet_acc = app2_res.resulting_accounts[0].1.clone();
-    payer_acc = app2_res.resulting_accounts[2].1.clone();
+    wallet_acc = second_approve_res.resulting_accounts[0].1.clone();
+    payer_acc = second_approve_res.resulting_accounts[2].1.clone();
 
     let exec_res = mollusk.process_and_validate_instruction(
         &ix_execute_escalation(
@@ -1884,11 +1887,56 @@ fn sbf_v3_agent_wallet_cu_benchmarks() {
         reg_res.compute_units_consumed,
         spend_res.compute_units_consumed,
         prop_res.compute_units_consumed,
-        app1_res.compute_units_consumed,
+        first_approve_res.compute_units_consumed,
         exec_res.compute_units_consumed,
         rot_res.compute_units_consumed,
         prune_res.compute_units_consumed,
         revoke_res.compute_units_consumed,
         close_res.compute_units_consumed,
     );
+}
+
+/// Verified on `blubber 0.8.0` + `pinocchio-token`: `test_support::Harness::audit` passes
+/// cleanly on `AgentSpend`, confirming delegated, close-authority, frozen, and Token-2022 TLV
+/// token accounts are all rejected.
+#[test]
+fn harness_audit_rejects_malicious_token_accounts() {
+    use test_support::{Harness, SchemaSpec};
+
+    let mut h = Harness::new(
+        PROGRAM,
+        "blubber_example_agent_wallet",
+        &[SchemaSpec::of::<AgentWallet>()],
+    );
+    let (wallet, _) = wallet_pda(&OWNER, SALT);
+    h.fund(OWNER, 10_000_000);
+    h.fund(PAYER, 100_000_000);
+    h.fund(AGENT_1, 10_000_000);
+    h.put(
+        WALLET_TOKEN,
+        spl_token_account(&MINT_USDC, &wallet, 1_000_000),
+    );
+    h.put(DEST_TOKEN, spl_token_account(&MINT_USDC, &ATTACKER, 0));
+
+    h.exec(&ix_init(wallet, OWNER, SALT, 1, &[GUARDIAN_1]));
+    h.exec(&ix_register_session(
+        wallet,
+        OWNER,
+        AGENT_1,
+        None,
+        true,
+        "ops",
+        &[token_program_id()],
+        &[(MINT_USDC, 500_000, 1_000_000, 3_600)],
+    ));
+
+    h.audit(&ix_agent_spend(
+        wallet,
+        AGENT_1,
+        WALLET_TOKEN,
+        DEST_TOKEN,
+        token_program_id(),
+        MINT_USDC,
+        100_000,
+    ));
 }

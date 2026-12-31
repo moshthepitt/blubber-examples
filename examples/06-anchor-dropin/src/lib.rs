@@ -1,4 +1,4 @@
-//! Anchor drop-in pattern for Blubber 0.7.0.
+//! Anchor drop-in pattern for Blubber 0.8.0.
 //!
 //! Blubber operates directly on `&[u8]` and `&mut [u8]`, so any Anchor handler can
 //! borrow `account_info.try_borrow_mut_data()?` and call these functions with zero
@@ -8,6 +8,15 @@
 
 pub mod state;
 pub use state::*;
+
+#[cfg(target_os = "solana")]
+mod sbf;
+
+/// Anchor-style 8-byte instruction discriminators for the compiled SBF test entrypoint.
+pub const SIGHASH_INIT: [u8; 8] = *b"ANCHINIT";
+pub const SIGHASH_TRANSFER: [u8; 8] = *b"ANCHXFER";
+pub const SIGHASH_MIGRATE_BORSH: [u8; 8] = *b"ANCHMBOR";
+pub const SIGHASH_MIGRATE_SLAB: [u8; 8] = *b"ANCHMSLB";
 
 use blubber::prelude::*;
 
@@ -140,7 +149,7 @@ pub fn transfer_with_fee(
 }
 
 /// Migrate an existing Anchor Borsh `#[account]` at the **same PDA** in place via
-/// [`blubber::transform::migrate_from_prefix`].
+/// [`blubber::transform::migrate_legacy`].
 ///
 /// The Anchor handler first grows the account by 8 bytes (`AccountInfo::resize(old_len + 8)`)
 /// so the 8-byte Anchor discriminator expands to Blubber's 16-byte account header, then
@@ -189,31 +198,30 @@ pub fn migrate_borsh_in_place(
         u32::try_from(LEGACY_BORSH_PREFIX_LEN).map_err(|_| ErrorKind::ArithmeticOverflow)?;
     let old_used_u32 = u32::try_from(old_used_len).map_err(|_| ErrorKind::ArithmeticOverflow)?;
 
-    let used = blubber::transform::migrate_from_prefix::<BalanceLedger, ([u8; 32], [u8; 2])>(
+    blubber::transform::migrate_legacy::<BalanceLedger>(
         data,
+        &LEGACY_BORSH_DISC,
         old_prefix_u32,
         old_used_u32,
         |prefix| {
             let authority_bytes: [u8; 32] =
                 prefix[8..40].try_into().map_err(|_| ErrorKind::Truncated)?;
-            let fee_bps: [u8; 2] = prefix[40..42]
-                .try_into()
-                .map_err(|_| ErrorKind::Truncated)?;
-            Ok((authority_bytes, fee_bps))
+            let fee_bps = u16::from_le_bytes(
+                prefix[40..42]
+                    .try_into()
+                    .map_err(|_| ErrorKind::Truncated)?,
+            );
+            Ok(BalanceLedgerPrefix {
+                authority: Address::new_from_array(authority_bytes),
+                fee_bps,
+                balances: Var,
+            })
         },
-        |(authority_bytes, fee_bps), target| {
-            target[..32].copy_from_slice(&authority_bytes);
-            target[32..34].copy_from_slice(&fee_bps);
-        },
-    )?;
-    if (used as usize) < data.len() {
-        data[used as usize..].fill(0);
-    }
-    Ok(used)
+    )
 }
 
 /// Migrate a `10,280 B` fixed-capacity `#[account(zero_copy)]` slab at the **same PDA**
-/// into a compact [`TreasuryLedger`] via [`blubber::transform::write_migrated_slice`].
+/// into a compact [`TreasuryLedger`] in place.
 ///
 /// Accepts `data.len() >= LEGACY_SLAB_LEN` so even a full 256-entry slab (`10,302 B`+ in
 /// Blubber) can be pre-grown (for example to `10,368 B`) and migrated in place.
@@ -277,15 +285,20 @@ pub fn migrate_zero_copy_slab(
     } else {
         core::slice::from_ref(&migration_note)
     };
-    let new_len = blubber::transform::write_migrated_slice::<TreasuryLedger>(
-        data,
-        TreasuryLedgerInit {
-            authority,
-            fee_bps,
-            balances: &entries,
-            notes,
-        },
-    )? as usize;
+    let init = TreasuryLedgerInit {
+        authority,
+        fee_bps,
+        balances: &entries,
+        notes,
+    };
+    let needed = TreasuryLedger::encoded_len_of(&init)? as usize;
+    if needed > data.len() {
+        return Err(ErrorKind::Capacity.into());
+    }
+    // Clear legacy 8-byte discriminator so `TreasuryLedger::init` encodes the payload
+    // before publishing `TreasuryLedger::DISCRIMINATOR` last.
+    data[..8].fill(0);
+    let new_len = TreasuryLedger::init(data, init)? as usize;
     if new_len < data.len() {
         data[new_len..].fill(0);
     }
@@ -300,6 +313,7 @@ pub fn migrate_zero_copy_slab(
 
 /// Export canonical `blubber-schema.json` directly from compiled Rust metadata for
 /// `blubber-codegen --kit --out-codama`.
+#[cfg(not(target_os = "solana"))]
 pub fn export_anchor_schema_json() -> blubber::Result<String> {
     blubber::export_schema_json(&[TreasuryLedger::EXPORT, BalanceLedger::EXPORT])
 }

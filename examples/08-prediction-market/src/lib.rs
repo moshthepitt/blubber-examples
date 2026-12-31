@@ -24,11 +24,10 @@ pub use state::{
 
 pub(crate) use blubber::collections::ListRef;
 pub(crate) use blubber::guard::{
-    check_spl_token_account, require_all_distinct, require_authority, require_canonical_pda,
-    require_distinct, require_pda_address_with_bump, require_program, require_signer,
-    require_system_program, IxCursor,
+    require_authority, require_canonical_pda, require_distinct, require_pda, require_program,
+    require_signer, IxCursor,
 };
-pub(crate) use blubber::pinocchio::{self, Grow, Payer, RefundPolicy, StateAuth};
+pub(crate) use blubber::pinocchio::{self, Payer};
 pub(crate) use blubber::pinocchio_sdk::{
     address::address_eq,
     cpi::{Seed, Signer},
@@ -47,7 +46,7 @@ pub(crate) use logic::{
 pub const MARKET_SEED: &[u8] = b"market";
 pub const PORTFOLIO_SEED: &[u8] = b"portfolio";
 
-blubber::entrypoint!(process_instruction, 10);
+pinocchio::entrypoint!(process_instruction, 10);
 
 /// Custom error codes (`0x8001..`, disjoint from Blubber `0xB101..` and sibling examples).
 #[repr(u32)]
@@ -162,7 +161,7 @@ impl VaultMeta {
         program_id: &Address,
     ) -> Result<Self, ProgramError> {
         let meta = Self::from_ref(m);
-        require_pda_address_with_bump(
+        require_pda(
             market_addr,
             program_id,
             &[MARKET_SEED, meta.authority.as_ref(), &meta.id_le],
@@ -187,7 +186,7 @@ pub fn process_instruction(
     data: &[u8],
 ) -> ProgramResult {
     let mut cur = IxCursor::new(data);
-    match cur.take_u8()? {
+    match cur.take::<u8>()? {
         0 => ix_create_market(program_id, accounts, cur),
         1 => ix_add_outcomes(program_id, accounts, cur),
         2 => ix_init_portfolio(program_id, accounts, cur),
@@ -234,7 +233,7 @@ pub(crate) fn verify_portfolio_pda(
     program_id: &Address,
 ) -> ProgramResult {
     require_authority(p.owner(), owner_addr)?;
-    require_pda_address_with_bump(
+    require_pda(
         portfolio_addr,
         program_id,
         &[PORTFOLIO_SEED, owner_addr.as_ref()],
@@ -244,8 +243,8 @@ pub(crate) fn verify_portfolio_pda(
 
 #[inline(always)]
 pub(crate) fn take_opt_u8(cur: &mut IxCursor<'_>) -> Result<FixedOption<u8>, ProgramError> {
-    Ok(if cur.take_bool()? {
-        FixedOption::some(cur.take_u8()?)
+    Ok(if cur.take::<bool>()? {
+        FixedOption::some(cur.take::<u8>()?)
     } else {
         FixedOption::none()
     })
@@ -256,26 +255,36 @@ pub(crate) fn unpack_opt_u8(opt: FixedOption<u8>) -> (bool, u8) {
     opt.into_inner().map_or((false, 0), |v| (true, v))
 }
 
-#[inline(always)]
-pub(crate) fn grow_if_needed<'a>(
-    bytes: u32,
-    payer: &'a AccountView,
-    system_program: &'a AccountView,
-) -> Grow<'a> {
-    if bytes == 0 {
-        Grow::None
-    } else {
-        Grow::Spare {
-            bytes,
-            payer: Payer::Signer {
-                payer,
-                system_program,
-            },
-        }
+/// Strictly validate an SPL Token account via `pinocchio_token::state::Account::from_account_view`.
+///
+/// Rejects non-SPL-Token accounts, Token-2022 accounts/TLVs (`len != 165`), uninitialized or
+/// frozen accounts, wrong mint/owner, and (when `forbid_authorities` is set) any delegate or
+/// close authority.
+#[inline(never)]
+pub(crate) fn validate_spl_token_account(
+    account: &AccountView,
+    expected_mint: &Address,
+    expected_owner: &Address,
+    forbid_authorities: bool,
+) -> Result<u64, ProgramError> {
+    let tok = pinocchio_token::state::Account::from_account_view(account)?;
+    if tok.state()? != pinocchio_token::state::AccountState::Initialized {
+        return Err(ProgramError::InvalidAccountData);
     }
+    if !address_eq(tok.mint(), expected_mint) {
+        return Err(ProgramError::InvalidAccountData);
+    }
+    if !address_eq(tok.owner(), expected_owner) {
+        return Err(blubber::Error::from(ErrorKind::Unauthorized).into());
+    }
+    if forbid_authorities && (tok.has_delegate() || tok.has_close_authority()) {
+        return Err(MarketError::VaultHasAuthority.into());
+    }
+    Ok(tok.amount())
 }
 
-/// Validate canonical vault ATA: SPL Token owner, mint, initialized, no delegate or close authority.
+/// Validate canonical vault ATA: SPL Token owner, exact 165 B layout, initialized & unfrozen,
+/// matching mint & market PDA owner, and zero delegate or close authority.
 #[inline(never)]
 pub(crate) fn require_vault_ata(
     vault_ata: &AccountView,
@@ -283,7 +292,7 @@ pub(crate) fn require_vault_ata(
     market_addr: &Address,
 ) -> Result<u64, ProgramError> {
     let _ = require_canonical_pda(
-        vault_ata,
+        vault_ata.address(),
         &pinocchio_associated_token_account::ID,
         &[
             market_addr.as_ref(),
@@ -291,12 +300,7 @@ pub(crate) fn require_vault_ata(
             mint.as_ref(),
         ],
     )?;
-    let amount = check_spl_token_account(vault_ata, &pinocchio_token::ID, mint, Some(market_addr))?;
-    let tok = pinocchio_token::state::Account::from_account_view(vault_ata)?;
-    if tok.has_delegate() || tok.has_close_authority() {
-        return Err(MarketError::VaultHasAuthority.into());
-    }
-    Ok(amount)
+    validate_spl_token_account(vault_ata, mint, market_addr, true)
 }
 
 #[inline(never)]
@@ -312,7 +316,7 @@ pub(crate) fn transfer_into_vault(
     if amount == 0 {
         return Ok(());
     }
-    let _ = check_spl_token_account(src_ata, &pinocchio_token::ID, mint, Some(signer.address()))?;
+    let _ = validate_spl_token_account(src_ata, mint, signer.address(), false)?;
     Transfer::new(src_ata, vault_ata, signer, amount).invoke()
 }
 
@@ -329,7 +333,7 @@ pub(crate) fn transfer_out_of_vault(
     if amount == 0 {
         return Ok(());
     }
-    let _ = check_spl_token_account(dst_ata, &pinocchio_token::ID, &meta.mint, Some(dst_owner))?;
+    let _ = validate_spl_token_account(dst_ata, &meta.mint, dst_owner, false)?;
     let seeds = meta.seeds();
     Transfer::new(vault_ata, dst_ata, market, amount).invoke_signed(&[Signer::from(&seeds)])
 }
@@ -339,7 +343,7 @@ pub(crate) fn parse_labels_batch<'a>(
     cur: &mut IxCursor<'a>,
     max_count: u8,
 ) -> Result<(u8, &'a [u8], u32), ProgramError> {
-    let count = cur.take_u8()?;
+    let count = cur.take::<u8>()?;
     if count > max_count {
         return Err(MarketError::InvalidOutcomeCount.into());
     }

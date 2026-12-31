@@ -20,31 +20,33 @@ pub(crate) fn ix_propose_outcome(
 
     let proposer_addr = *require_signer(proposer)?;
     let market_addr = *market.address();
-    require_distinct(market, proposer)?;
-    require_distinct(vault_ata, proposer_ata)?;
-    require_system_program(system_program)?;
+    require_distinct(&[market.address(), proposer.address()])?;
+    require_distinct(&[vault_ata.address(), proposer_ata.address()])?;
+    require_program(system_program, &pinocchio_system::ID)?;
     require_program(token_program, &pinocchio_token::ID)?;
     let now = Clock::get()?.unix_timestamp;
     let (has_out, out_val) = unpack_opt_u8(outcome);
-    // Exact delta from Open (1 B) to Proposed (43 + evidence_uri.len() B).
-    let needed = (42 + evidence_uri.len()) as u32;
 
-    let (bond, mint) = pinocchio::account::<Market>(market, program_id)
-        .authorize(|m| {
-            verify_market_pda(&m, &market_addr, program_id)?;
-            logic::check_can_propose(
-                m.total_sets(),
-                matches!(m.resolution()?, ResolutionStateRef::Open),
-                now,
-                m.close_ts(),
-                has_out,
-                out_val,
-                m.outcome_count(),
-            )?;
-            Ok(())
-        })?
-        .grow(grow_if_needed(needed, proposer, system_program))?
-        .edit(|mut m| {
+    let mut market_h = pinocchio::open::<Market>(market, program_id, |m| {
+        verify_market_pda(&m, &market_addr, program_id)?;
+        logic::check_can_propose(
+            m.total_sets(),
+            matches!(m.resolution()?, ResolutionStateRef::Open),
+            now,
+            m.close_ts(),
+            has_out,
+            out_val,
+            m.outcome_count(),
+        )?;
+        Ok(())
+    })?;
+
+    let (bond, mint) = market_h.edit_grow(
+        Payer::Signer {
+            payer: proposer,
+            system_program,
+        },
+        |mut m| {
             m.resolution().set(ResolutionStateInit::Proposed {
                 outcome,
                 proposer: proposer_addr,
@@ -52,13 +54,12 @@ pub(crate) fn ix_propose_outcome(
                 evidence_uri,
             })?;
             Ok((m.bond_amount(), m.collateral_mint()))
-        })?;
+        },
+    )?;
 
-    transfer_into_vault(proposer_ata, vault_ata, proposer, &mint, &market_addr, bond)?;
-    pinocchio::account::<Market>(market, program_id)
-        .skip_auth()
-        .trim(RefundPolicy::IfRentExempt(proposer))?;
-    Ok(())
+    pinocchio::cpi_locked(&mut market_h, |_| {
+        transfer_into_vault(proposer_ata, vault_ata, proposer, &mint, &market_addr, bond)
+    })
 }
 
 #[inline(never)]
@@ -75,39 +76,46 @@ pub(crate) fn ix_update_evidence(
 
     let proposer_addr = *require_signer(proposer)?;
     let market_addr = *market.address();
-    require_distinct(market, proposer)?;
-    require_system_program(system_program)?;
+    require_distinct(&[market.address(), proposer.address()])?;
+    require_program(system_program, &pinocchio_system::ID)?;
     let now = Clock::get()?.unix_timestamp;
 
-    let mut old_len = 0usize;
-    let op = pinocchio::account::<Market>(market, program_id).authorize(|m| {
+    let mut market_h = pinocchio::open::<Market>(market, program_id, |m| {
         verify_market_pda(&m, &market_addr, program_id)?;
         match m.resolution()? {
             ResolutionStateRef::Proposed {
                 proposer,
                 proposed_ts,
-                evidence_uri: old_uri,
                 ..
             } => {
                 require_authority(proposer, &proposer_addr)?;
                 logic::check_can_update_evidence(now, proposed_ts, m.liveness_secs())?;
-                old_len = old_uri.len();
                 Ok(())
             }
             _ => Err(MarketError::InvalidResolutionState.into()),
         }
     })?;
-    let needed = evidence_uri.len().saturating_sub(old_len) as u32;
 
-    op.grow(grow_if_needed(needed, proposer, system_program))?
-        .edit_and_trim(RefundPolicy::IfRentExempt(proposer), |mut m| {
+    let shrank = market_h.edit_grow(
+        Payer::Signer {
+            payer: proposer,
+            system_program,
+        },
+        |mut m| {
+            let before = m.used_len();
             let mut prop = m
                 .resolution()
                 .as_proposed_mut()?
                 .ok_or(MarketError::InvalidResolutionState)?;
             prop.rb().evidence_uri()?.set(evidence_uri)?;
-            Ok(())
-        })
+            Ok(m.used_len() < before)
+        },
+    )?;
+
+    if shrank {
+        let _ = market_h.trim(Some(proposer))?;
+    }
+    Ok(())
 }
 
 #[inline(never)]
@@ -125,20 +133,18 @@ pub(crate) fn ix_dispute_outcome(
 
     let disputer_addr = *require_signer(disputer)?;
     let market_addr = *market.address();
-    require_distinct(market, disputer)?;
-    require_distinct(vault_ata, disputer_ata)?;
-    require_system_program(system_program)?;
+    require_distinct(&[market.address(), disputer.address()])?;
+    require_distinct(&[vault_ata.address(), disputer_ata.address()])?;
+    require_program(system_program, &pinocchio_system::ID)?;
     require_program(token_program, &pinocchio_token::ID)?;
     let now = Clock::get()?.unix_timestamp;
 
-    let mut old_evidence_len = 0usize;
-    let op = pinocchio::account::<Market>(market, program_id).authorize(|m| {
+    let mut market_h = pinocchio::open::<Market>(market, program_id, |m| {
         verify_market_pda(&m, &market_addr, program_id)?;
         match m.resolution()? {
             ResolutionStateRef::Proposed {
                 proposer,
                 proposed_ts,
-                evidence_uri,
                 ..
             } => {
                 logic::check_can_dispute(
@@ -148,18 +154,19 @@ pub(crate) fn ix_dispute_outcome(
                     proposed_ts,
                     m.liveness_secs(),
                 )?;
-                old_evidence_len = evidence_uri.len();
                 Ok(())
             }
             _ => Err(MarketError::InvalidResolutionState.into()),
         }
     })?;
-    // Exact delta from Proposed (43 + old_len) to Disputed (75 + reason.len()).
-    let needed = (32 + dispute_reason.len()).saturating_sub(old_evidence_len) as u32;
 
-    let (bond, mint) = op
-        .grow(grow_if_needed(needed, disputer, system_program))?
-        .edit(|mut m| {
+    let (bond, mint, shrank) = market_h.edit_grow(
+        Payer::Signer {
+            payer: disputer,
+            system_program,
+        },
+        |mut m| {
+            let before = m.used_len();
             let (proposed_outcome, proposer, proposed_ts) = match m.resolution().get()? {
                 ResolutionStateRef::Proposed {
                     outcome,
@@ -176,14 +183,18 @@ pub(crate) fn ix_dispute_outcome(
                 proposed_ts,
                 dispute_reason,
             })?;
-            Ok((m.bond_amount(), m.collateral_mint()))
-        })?;
+            Ok((m.bond_amount(), m.collateral_mint(), m.used_len() < before))
+        },
+    )?;
 
-    transfer_into_vault(disputer_ata, vault_ata, disputer, &mint, &market_addr, bond)?;
+    pinocchio::cpi_locked(&mut market_h, |_| {
+        transfer_into_vault(disputer_ata, vault_ata, disputer, &mint, &market_addr, bond)
+    })?;
+
     // Never siphon proposer's rent to disputer if dispute_reason is shorter than evidence_uri.
-    pinocchio::account::<Market>(market, program_id)
-        .skip_auth()
-        .trim(RefundPolicy::Keep)?;
+    if shrank {
+        let _ = market_h.trim(None)?;
+    }
     Ok(())
 }
 
@@ -202,9 +213,9 @@ pub(crate) fn ix_resolve_market(
 
     let caller_addr = *require_signer(caller)?;
     let market_addr = *market.address();
-    require_distinct(market, caller)?;
-    require_distinct(market, bond_recipient)?;
-    require_distinct(vault_ata, bond_recipient_ata)?;
+    require_distinct(&[market.address(), caller.address()])?;
+    require_distinct(&[market.address(), bond_recipient.address()])?;
+    require_distinct(&[vault_ata.address(), bond_recipient_ata.address()])?;
     require_program(token_program, &pinocchio_token::ID)?;
     if !bond_recipient.executable() && !bond_recipient.is_writable() {
         return Err(blubber::Error::from(ErrorKind::NotWritable).into());
@@ -213,105 +224,109 @@ pub(crate) fn ix_resolve_market(
     let (arg_has, arg_val) = unpack_opt_u8(arg_outcome);
 
     let mut meta = None;
-    let (bond_winner, bond_payout) = pinocchio::account::<Market>(market, program_id)
-        .authorize(|m| {
-            meta = Some(VaultMeta::verify(&m, &market_addr, program_id)?);
-            Ok(())
-        })?
-        .edit(|mut m| {
-            let (n, bond, liveness, arbiter, total_sets) = (
-                m.outcome_count(),
-                m.bond_amount(),
-                m.liveness_secs(),
-                m.arbiter(),
-                m.total_sets(),
-            );
-            let (bond_winner, bond_payout) = match m.resolution().get()? {
-                ResolutionStateRef::Proposed {
-                    outcome,
-                    proposer,
+    let mut bond_winner = Address::new_from_array([0; 32]);
+    let mut bond_payout = 0u64;
+    let mut market_h = pinocchio::open::<Market>(market, program_id, |m| {
+        meta = Some(VaultMeta::verify(&m, &market_addr, program_id)?);
+        let (n, bond, liveness, arbiter) = (
+            m.outcome_count(),
+            m.bond_amount(),
+            m.liveness_secs(),
+            m.arbiter(),
+        );
+        let (winner, payout) = match m.resolution()? {
+            ResolutionStateRef::Proposed {
+                outcome,
+                proposer,
+                proposed_ts,
+                ..
+            } => {
+                let (ph, pv) = unpack_opt_u8(outcome);
+                let payout = logic::plan_optimistic_finalize(
+                    now,
                     proposed_ts,
-                    ..
-                } => {
-                    let (ph, pv) = unpack_opt_u8(outcome);
-                    let payout = logic::plan_optimistic_finalize(
-                        now,
-                        proposed_ts,
-                        liveness,
-                        ph,
-                        pv,
-                        arg_has,
-                        arg_val,
-                        bond,
-                    )?;
-                    (proposer, payout)
-                }
-                ResolutionStateRef::Disputed {
-                    proposed_outcome,
-                    proposer,
-                    disputer,
-                    ..
-                } => {
-                    let (ph, pv) = unpack_opt_u8(proposed_outcome);
-                    let (proposer_wins, total) = logic::plan_arbiter_resolve(
-                        address_eq(&arbiter, &caller_addr),
-                        ph,
-                        pv,
-                        arg_has,
-                        arg_val,
-                        n,
-                        bond,
-                    )?;
-                    (if proposer_wins { proposer } else { disputer }, total)
-                }
-                _ => return Err(MarketError::InvalidResolutionState.into()),
-            };
-            require_authority(bond_winner, bond_recipient.address())?;
-
-            let (lp_claimable, outstanding) = match arg_outcome.into_inner() {
-                Some(winner) => {
-                    let r_w = m
-                        .reserves()
-                        .get(u32::from(winner))?
-                        .ok_or(MarketError::InvalidOutcome)?;
-                    m.resolution()
-                        .set(ResolutionStateInit::Resolved { winner })?;
-                    logic::plan_resolved_snapshot(total_sets, r_w)?
-                }
-                None => {
-                    let mut sum_reserves: u64 = 0;
-                    {
-                        let res = m.reserves();
-                        for item in res.as_ref()?.iter()? {
-                            sum_reserves = sum_reserves.checked_add(item?).ok_or_else(overflow)?;
-                        }
-                    }
-                    m.resolution().set(ResolutionStateInit::Invalid)?;
-                    logic::plan_invalid_snapshot(total_sets, n, sum_reserves)?
-                }
-            };
-            m.set_lp_claimable(lp_claimable);
-            m.set_outstanding_claims(outstanding);
-            Ok((bond_winner, bond_payout))
-        })?;
+                    liveness,
+                    ph,
+                    pv,
+                    arg_has,
+                    arg_val,
+                    bond,
+                )?;
+                (proposer, payout)
+            }
+            ResolutionStateRef::Disputed {
+                proposed_outcome,
+                proposer,
+                disputer,
+                ..
+            } => {
+                let (ph, pv) = unpack_opt_u8(proposed_outcome);
+                let (proposer_wins, total) = logic::plan_arbiter_resolve(
+                    address_eq(&arbiter, &caller_addr),
+                    ph,
+                    pv,
+                    arg_has,
+                    arg_val,
+                    n,
+                    bond,
+                )?;
+                (if proposer_wins { proposer } else { disputer }, total)
+            }
+            _ => return Err(MarketError::InvalidResolutionState.into()),
+        };
+        require_authority(winner, bond_recipient.address())?;
+        bond_winner = winner;
+        bond_payout = payout;
+        Ok(())
+    })?;
     let meta = meta.ok_or_else(overflow)?;
 
-    transfer_out_of_vault(
-        vault_ata,
-        bond_recipient_ata,
-        &bond_winner,
-        market,
-        &meta,
-        bond_payout,
-    )?;
+    market_h.edit(|mut m| {
+        let (n, total_sets) = (m.outcome_count(), m.total_sets());
+        let (lp_claimable, outstanding) = match arg_outcome.into_inner() {
+            Some(winner) => {
+                let r_w = m
+                    .reserves()
+                    .get(u32::from(winner))?
+                    .ok_or(MarketError::InvalidOutcome)?;
+                m.resolution()
+                    .set(ResolutionStateInit::Resolved { winner })?;
+                logic::plan_resolved_snapshot(total_sets, r_w)?
+            }
+            None => {
+                let mut sum_reserves: u64 = 0;
+                {
+                    let res = m.reserves();
+                    for item in res.as_ref()?.iter()? {
+                        sum_reserves = sum_reserves.checked_add(item?).ok_or_else(overflow)?;
+                    }
+                }
+                m.resolution().set(ResolutionStateInit::Invalid)?;
+                logic::plan_invalid_snapshot(total_sets, n, sum_reserves)?
+            }
+        };
+        m.set_lp_claimable(lp_claimable);
+        m.set_outstanding_claims(outstanding);
+        Ok(())
+    })?;
+
+    pinocchio::cpi_locked(&mut market_h, |[market_view]| {
+        transfer_out_of_vault(
+            vault_ata,
+            bond_recipient_ata,
+            &bond_winner,
+            market_view,
+            &meta,
+            bond_payout,
+        )
+    })?;
+
     let refund = if bond_recipient.executable() {
-        RefundPolicy::Keep
+        None
     } else {
-        RefundPolicy::IfRentExempt(bond_recipient)
+        Some(bond_recipient)
     };
-    pinocchio::account::<Market>(market, program_id)
-        .skip_auth()
-        .trim(refund)?;
+    let _ = market_h.trim(refund)?;
     Ok(())
 }
 
@@ -332,103 +347,115 @@ pub(crate) fn ix_redeem(
 
     let owner_addr = *require_signer(owner)?;
     let (market_addr, portfolio_addr) = (*market.address(), *portfolio.address());
-    require_all_distinct(&[market, portfolio, owner])?;
-    require_distinct(vault_ata, owner_ata)?;
+    require_distinct(&[market.address(), portfolio.address(), owner.address()])?;
+    require_distinct(&[vault_ata.address(), owner_ata.address()])?;
     require_program(token_program, &pinocchio_token::ID)?;
 
     // Closed/reclaimed Market PDA (even if dust SOL was griefed onto it): purge stale 0-value entry.
     if market.owned_by(&pinocchio_system::ID) && market.is_data_empty() {
-        return pinocchio::account::<UserPortfolio>(portfolio, program_id)
-            .authorize(|p| verify_portfolio_pda(&p, &portfolio_addr, &owner_addr, program_id))?
-            .edit_and_trim(RefundPolicy::IfRentExempt(owner), |mut p| {
-                if !p.markets().remove(&market_addr)? {
-                    return Err(MarketError::PositionNotFound.into());
-                }
-                Ok(())
-            });
+        let mut portfolio_h = pinocchio::open::<UserPortfolio>(portfolio, program_id, |p| {
+            verify_portfolio_pda(&p, &portfolio_addr, &owner_addr, program_id)
+        })?;
+        portfolio_h.edit(|mut p| {
+            if !p.markets().remove(&market_addr)? {
+                return Err(MarketError::PositionNotFound.into());
+            }
+            Ok(())
+        })?;
+        let _ = portfolio_h.trim(Some(owner))?;
+        return Ok(());
     }
 
-    // Read live Market incarnation metadata + settlement status.
-    let (meta, m_slot, m_close_ts, settled, outcome_count) =
-        pinocchio::account_readonly::<Market>(market, program_id).read(|m| {
-            let meta = VaultMeta::verify(&m, &market_addr, program_id)?;
-            let settled = match m.resolution()? {
-                ResolutionStateRef::Resolved { winner } => Some(Some(winner)),
-                ResolutionStateRef::Invalid => Some(None),
-                _ => None,
-            };
-            Ok((
-                meta,
-                m.created_slot(),
-                m.close_ts(),
-                settled,
-                m.outcome_count(),
-            ))
-        })?;
+    // Open live Market incarnation metadata + settlement status.
+    let mut meta = None;
+    let mut m_slot = 0u64;
+    let mut m_close_ts = 0i64;
+    let mut settled = None;
+    let mut outcome_count = 0u8;
+    let mut market_h = pinocchio::open::<Market>(market, program_id, |m| {
+        meta = Some(VaultMeta::verify(&m, &market_addr, program_id)?);
+        settled = match m.resolution()? {
+            ResolutionStateRef::Resolved { winner } => Some(Some(winner)),
+            ResolutionStateRef::Invalid => Some(None),
+            _ => None,
+        };
+        m_slot = m.created_slot();
+        m_close_ts = m.close_ts();
+        outcome_count = m.outcome_count();
+        Ok(())
+    })?;
+    let meta = meta.ok_or_else(overflow)?;
+
+    let mut portfolio_h = pinocchio::open::<UserPortfolio>(portfolio, program_id, |p| {
+        verify_portfolio_pda(&p, &portfolio_addr, &owner_addr, program_id)
+    })?;
 
     // Returns `None` if this entry belonged to a prior closed incarnation (purged with 0 payout).
-    let claim_opt = pinocchio::account::<UserPortfolio>(portfolio, program_id)
-        .authorize(|p| verify_portfolio_pda(&p, &portfolio_addr, &owner_addr, program_id))?
-        .edit(|mut p| {
-            let units_opt = {
-                let markets = p.markets();
-                let pos = markets
-                    .get(&market_addr)?
-                    .ok_or(MarketError::PositionNotFound)?;
-                if pos.created_slot() != m_slot || pos.close_ts() != m_close_ts {
-                    None
-                } else {
-                    let winner_opt = settled.ok_or(MarketError::InvalidResolutionState)?;
-                    let base = pos.base_shares();
-                    let units = match winner_opt {
-                        Some(winner) => {
-                            let d = pos.deltas()?.get(&winner)?.unwrap_or(0);
-                            logic::checked_outcome_balance(base, d)?
+    let claim_opt = portfolio_h.edit(|mut p| {
+        let units_opt = {
+            let markets = p.markets();
+            let pos = markets
+                .get(&market_addr)?
+                .ok_or(MarketError::PositionNotFound)?;
+            if pos.created_slot() != m_slot || pos.close_ts() != m_close_ts {
+                None
+            } else {
+                let winner_opt = settled.ok_or(MarketError::InvalidResolutionState)?;
+                let base = pos.base_shares();
+                let units = match winner_opt {
+                    Some(winner) => {
+                        let d = pos.deltas()?.get(&winner)?.unwrap_or(0);
+                        logic::checked_outcome_balance(base, d)?
+                    }
+                    None => {
+                        let mut delta_sum: i128 = 0;
+                        for item in pos.deltas()?.iter()? {
+                            delta_sum += i128::from(item?.1);
                         }
-                        None => {
-                            let mut delta_sum: i128 = 0;
-                            for item in pos.deltas()?.iter()? {
-                                delta_sum += i128::from(item?.1);
-                            }
-                            logic::compute_invalid_user_shares(base, outcome_count, delta_sum)?
-                        }
-                    };
-                    Some((winner_opt, units))
-                }
-            };
-            let _ = p.markets().remove(&market_addr)?;
-            Ok(units_opt)
-        })?;
+                        logic::compute_invalid_user_shares(base, outcome_count, delta_sum)?
+                    }
+                };
+                Some((winner_opt, units))
+            }
+        };
+        let _ = p.markets().remove(&market_addr)?;
+        Ok(units_opt)
+    })?;
 
     if let Some((winner_opt, claim_units)) = claim_opt {
         if claim_units > 0 {
-            let payout = pinocchio::account::<Market>(market, program_id)
-                .skip_auth()
-                .edit(|mut m| {
-                    let (payout, next_out) = match winner_opt {
-                        Some(_) => (
-                            claim_units,
-                            m.outstanding_claims()
-                                .checked_sub(claim_units)
-                                .ok_or_else(overflow)?,
-                        ),
-                        None => logic::plan_invalid_redeem(
-                            claim_units,
-                            outcome_count,
-                            m.outstanding_claims(),
-                        )?,
-                    };
-                    m.set_outstanding_claims(next_out);
-                    Ok(payout)
-                })?;
+            let payout = market_h.edit(|mut m| {
+                let (payout, next_out) = match winner_opt {
+                    Some(_) => (
+                        claim_units,
+                        m.outstanding_claims()
+                            .checked_sub(claim_units)
+                            .ok_or_else(overflow)?,
+                    ),
+                    None => logic::plan_invalid_redeem(
+                        claim_units,
+                        outcome_count,
+                        m.outstanding_claims(),
+                    )?,
+                };
+                m.set_outstanding_claims(next_out);
+                Ok(payout)
+            })?;
             if payout > 0 {
-                transfer_out_of_vault(vault_ata, owner_ata, &owner_addr, market, &meta, payout)?;
+                pinocchio::cpi_locked((&mut market_h, &mut portfolio_h), |[market_view, _]| {
+                    transfer_out_of_vault(
+                        vault_ata,
+                        owner_ata,
+                        &owner_addr,
+                        market_view,
+                        &meta,
+                        payout,
+                    )
+                })?;
             }
         }
     }
-    pinocchio::account::<UserPortfolio>(portfolio, program_id)
-        .skip_auth()
-        .trim(RefundPolicy::IfRentExempt(owner))?;
+    let _ = portfolio_h.trim(Some(owner))?;
     Ok(())
 }
 
@@ -445,46 +472,48 @@ pub(crate) fn ix_withdraw_lp_and_fees(
 
     let authority_addr = *require_signer(authority)?;
     let market_addr = *market.address();
-    require_distinct(market, authority)?;
-    require_distinct(vault_ata, authority_ata)?;
+    require_distinct(&[market.address(), authority.address()])?;
+    require_distinct(&[vault_ata.address(), authority_ata.address()])?;
     require_program(token_program, &pinocchio_token::ID)?;
 
     let mut meta = None;
-    let payout = pinocchio::account::<Market>(market, program_id)
-        .authorize(|m| {
-            let vm = VaultMeta::verify(&m, &market_addr, program_id)?;
-            require_authority(vm.authority, &authority_addr)?;
-            match m.resolution()? {
-                ResolutionStateRef::Resolved { .. } | ResolutionStateRef::Invalid => {
-                    meta = Some(vm);
-                    Ok(())
-                }
-                _ => Err(MarketError::InvalidResolutionState.into()),
+    let mut market_h = pinocchio::open::<Market>(market, program_id, |m| {
+        let vm = VaultMeta::verify(&m, &market_addr, program_id)?;
+        require_authority(vm.authority, &authority_addr)?;
+        match m.resolution()? {
+            ResolutionStateRef::Resolved { .. } | ResolutionStateRef::Invalid => {
+                meta = Some(vm);
+                Ok(())
             }
-        })?
-        .edit(|mut m| {
-            if m.lp_withdrawn()? {
-                return Err(MarketError::LpAlreadyWithdrawn.into());
-            }
-            let payout = m
-                .lp_claimable()
-                .checked_add(m.accrued_fees())
-                .ok_or_else(overflow)?;
-            m.set_lp_withdrawn(true);
-            m.set_lp_claimable(0);
-            m.set_accrued_fees(0);
-            Ok(payout)
-        })?;
+            _ => Err(MarketError::InvalidResolutionState.into()),
+        }
+    })?;
     let meta = meta.ok_or_else(overflow)?;
 
-    transfer_out_of_vault(
-        vault_ata,
-        authority_ata,
-        &authority_addr,
-        market,
-        &meta,
-        payout,
-    )
+    let payout = market_h.edit(|mut m| {
+        if m.lp_withdrawn()? {
+            return Err(MarketError::LpAlreadyWithdrawn.into());
+        }
+        let payout = m
+            .lp_claimable()
+            .checked_add(m.accrued_fees())
+            .ok_or_else(overflow)?;
+        m.set_lp_withdrawn(true);
+        m.set_lp_claimable(0);
+        m.set_accrued_fees(0);
+        Ok(payout)
+    })?;
+
+    pinocchio::cpi_locked(&mut market_h, |[market_view]| {
+        transfer_out_of_vault(
+            vault_ata,
+            authority_ata,
+            &authority_addr,
+            market_view,
+            &meta,
+            payout,
+        )
+    })
 }
 
 #[inline(never)]
@@ -500,11 +529,12 @@ pub(crate) fn ix_close_market(
 
     let authority_addr = *require_signer(authority)?;
     let market_addr = *market.address();
-    require_distinct(market, authority)?;
-    require_distinct(vault_ata, authority_ata)?;
+    require_distinct(&[market.address(), authority.address()])?;
+    require_distinct(&[vault_ata.address(), authority_ata.address()])?;
     require_program(token_program, &pinocchio_token::ID)?;
 
-    let meta = pinocchio::account_readonly::<Market>(market, program_id).read(|m| {
+    let mut meta = None;
+    let mut market_h = pinocchio::open::<Market>(market, program_id, |m| {
         let vm = VaultMeta::verify(&m, &market_addr, program_id)?;
         require_authority(vm.authority, &authority_addr)?;
         let res = m.resolution()?;
@@ -526,26 +556,23 @@ pub(crate) fn ix_close_market(
         ) {
             return Err(MarketError::MarketNotClosable.into());
         }
-        Ok(vm)
+        meta = Some(vm);
+        Ok(())
+    })?;
+    let meta = meta.ok_or_else(overflow)?;
+
+    pinocchio::cpi_locked(&mut market_h, |[market_view]| {
+        let dust = require_vault_ata(vault_ata, &meta.mint, &market_addr)?;
+        let _ = validate_spl_token_account(authority_ata, &meta.mint, &authority_addr, false)?;
+        let seeds = meta.seeds();
+        if dust > 0 {
+            Transfer::new(vault_ata, authority_ata, market_view, dust)
+                .invoke_signed(&[Signer::from(&seeds)])?;
+        }
+        CloseAccount::new(vault_ata, authority, market_view).invoke_signed(&[Signer::from(&seeds)])
     })?;
 
-    let dust = require_vault_ata(vault_ata, &meta.mint, &market_addr)?;
-    let _ = check_spl_token_account(
-        authority_ata,
-        &pinocchio_token::ID,
-        &meta.mint,
-        Some(&authority_addr),
-    )?;
-    let seeds = meta.seeds();
-    if dust > 0 {
-        Transfer::new(vault_ata, authority_ata, market, dust)
-            .invoke_signed(&[Signer::from(&seeds)])?;
-    }
-    CloseAccount::new(vault_ata, authority, market).invoke_signed(&[Signer::from(&seeds)])?;
-
-    pinocchio::account::<Market>(market, program_id)
-        .skip_auth()
-        .close(authority)
+    market_h.close(authority)
 }
 
 #[inline(never)]
@@ -561,15 +588,14 @@ pub(crate) fn ix_close_portfolio(
 
     let owner_addr = *require_signer(owner)?;
     let portfolio_addr = *portfolio.address();
-    require_distinct(portfolio, owner)?;
+    require_distinct(&[portfolio.address(), owner.address()])?;
 
-    pinocchio::account::<UserPortfolio>(portfolio, program_id)
-        .authorize(|p| {
-            verify_portfolio_pda(&p, &portfolio_addr, &owner_addr, program_id)?;
-            if p.markets()?.len()? != 0 {
-                return Err(MarketError::PortfolioNotEmpty.into());
-            }
-            Ok(())
-        })?
-        .close(owner)
+    let portfolio_h = pinocchio::open::<UserPortfolio>(portfolio, program_id, |p| {
+        verify_portfolio_pda(&p, &portfolio_addr, &owner_addr, program_id)?;
+        if p.markets()?.len()? != 0 {
+            return Err(MarketError::PortfolioNotEmpty.into());
+        }
+        Ok(())
+    })?;
+    portfolio_h.close(owner)
 }

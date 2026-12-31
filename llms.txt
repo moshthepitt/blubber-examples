@@ -1,60 +1,54 @@
 # blubber-examples
 
-> Solana program examples built with Pinocchio (`0.12`), `blubber` (`0.7.0`), `blubber-codegen` (`0.7.0`) and `blubber-client` (`0.7.0`) on `@solana/kit`.
+> Solana program examples built with Pinocchio (`0.12`), `blubber` (`0.8.0`), `blubber-codegen` (`0.8.0`) and `blubber-client` (`0.8.0`) on `@solana/kit`.
 
 ## Repo map
 
-- `README.md` - example overview, v0.7 stack/Verus summary and local verification commands.
-- `SECURITY.md` - Blubber vs handler security split, attack matrix and Verus scope (`531` verified total).
-- `xtask/src/main.rs` - regenerates and checks all 11 `ts/schema.ts` files plus `06-anchor-dropin/ts/codama-accounts.ts` and `07-plugin-asset/ts/codama-accounts.ts`.
+- `README.md` - example overview, 0.8 API stack/Verus summary and local verification commands.
+- `SECURITY.md` - Blubber vs handler security split, attack matrix, `test-support::Harness` 22-vector `.so` audit, and Verus scope.
+- `xtask/src/main.rs` - `codegen [--check]` (regenerates all `ts/schema.ts` + Codama adapters), `check-handlers` (static security audit banning auth bypasses, unlocked CPIs, and deleted legacy APIs), and `check-docs` (doc-drift guard banning retired APIs, stale Blubber versions, leaked internal IDs, and stack-table drift).
 - `scripts/sbf-stack-check.sh` - builds SBF (`v0` / `v3`) and enforces `<= 3,840 B` max stack frame with zero LLVM 4 KiB warnings.
+- `crates/test-support` - shared Mollusk + `MolluskContext` mainnet-rent stateful harness (`Harness::exec`/`audit`/`audit_with`), 22-vector differential adversarial probes, `Chaos` proptest strategy, and CU/rent formatters.
 
 ## Examples
 
-- `examples/01-todo-notes` - per-owner task board (`List<Task>`, `Str`, padded enum, authorise-before-grow, shrink refunds, safe close; peak SBF stack `1,728 B`).
-- `examples/02-allowlist-vault` - SPL Token claim vault (`Map<Address, QuotaEntry>` quotas, `Payer::Pda`, `CreateIdempotent`, `cpi_locked`; `8` Verus proofs; peak SBF stack `1,536 B`).
-- `examples/03-launchpad` - bonding-curve launchpad (126 B `dataSlice` prefix, `List<Str>`, `Map<Address, u64>`, isolated `sol_vault` PDA, `AccountsRegistry`, Rust indexer; peak SBF stack `896 B`).
-- `examples/04-clob` - crankless inline-settling order book (4 PDAs, best-price-at-tail `Map<u128, OrderSlot>`, `pop_last_n`, batch requotes, `Swap`, Rust indexer; `63` Verus proofs; peak SBF stack `2,816 B`).
-- `examples/05-agent-wallet` - single-PDA AI-agent wallet and multisig (3-level nesting, `Map`, `Set`, `List<u8>`, rolling windows, guardian epochs; `25` Verus proofs; peak SBF stack `1,728 B`).
-- `examples/06-anchor-dropin` - Anchor `&mut [u8]` drop-in library (`Map<Address, u64>`, `List<Str>`, `get_disjoint_mut`, same-PDA Borsh and zero-copy migrations, `@solana/kit` and Codama).
-- `examples/07-plugin-asset` - single-PDA plugin asset and RPG character (`125 B` `dataSlice` prefix, `Map<Str, AttrValue>`, `Map<PluginId, AssetPlugin>`, `edit_pair` P2P item trades, Codama + `blubber-client/json`; `45` Verus proofs; peak SBF stack `1,728 B`).
-- `examples/08-prediction-market` - multi-outcome prediction market (`2` to `128` outcomes, multi-tx setup, `< 1 KiB` `dataSlice` odds, algebraic NegRisk `base_shares + deltas`, optimistic disputes; `81` Verus proofs; peak SBF stack `1,728 B`).
-- `examples/09-margin-account` - single-PDA cross-margin perp and borrow account (`107 B` empty, per-market SPL vaults, `edit_pair` perp trades, PnL settlement and liquidations, live `V1 -> V2` `migrate_from_prefix`; `90` Verus proofs; peak SBF stack `1,152 B`).
-- `examples/10-sparse-clmm` - single-PDA sparse dynamic bin CLMM (concentrated liquidity market maker; `36 B/bin` `Map<BinId, BinState>`, `222 B` `dataSlice` prefix, sparse-teleport swaps, exact-pull deposits, live position rent refunds, Rust `indexer/`; `132` Verus proofs; peak SBF stack `1,792 B`).
-- `examples/11-ore-clone` - faithful ORE v4 mining game (5x5 grid, `142 B` unified miner PDA, `42 B/round` archive, `Payer::Pda` auto-reload deploys, SHA-256 commit-reveal with void/refund fallback, 10% refining tax, 90/10 Buyback and Bury; `87` Verus proofs; peak SBF stack `1,984 B`).
+- `examples/01-todo-notes` - per-owner task board (`List<Task>`, `Str`, padded enum, `Handle::edit_grow`, capped `trim(Some(payer))`, safe close).
+- `examples/02-allowlist-vault` - SPL Token claim vault (`Map<Address, QuotaEntry>`, `Payer::Pda`, `CreateIdempotent`, `cpi_locked`, 1-atom close dust sweep, Anza `pinocchio-token`; Verus verified).
+- `examples/03-launchpad` - bonding-curve launchpad (126 B `dataSlice` prefix, `List<Str>`, `Map<Address, u64>`, isolated `sol_vault` PDA, `cpi_locked`, Rust indexer).
+- `examples/04-clob` - crankless inline-settling order book (4 PDAs, best-price-at-tail `Map<u128, OrderSlot>`, `pop_last_n`, batch requotes, `Swap`, Rust indexer; Verus verified).
+- `examples/05-agent-wallet` - single-PDA AI-agent wallet and multisig (3-level nesting, `Map`, `Set`, `List<u8>`, rolling windows, guardian epochs, strict `pinocchio-token` validation; Verus verified).
+- `examples/06-anchor-dropin` - Anchor `&mut [u8]` drop-in library + compiled SBF `.so` (`Map<Address, u64>`, `List<Str>`, `get_disjoint_mut`, `transform::migrate_legacy`, `@solana/kit` and Codama).
+- `examples/07-plugin-asset` - single-PDA plugin asset and RPG character (`125 B` `dataSlice` prefix, `Map<Str, AttrValue>`, `Map<PluginId, AssetPlugin>`, nested multi-handle P2P trades with `cpi_locked`, Codama + `blubber-client/json`; Verus verified).
+- `examples/08-prediction-market` - multi-outcome prediction market (`2` to `128` outcomes, multi-tx setup, `< 1 KiB` `dataSlice` odds, algebraic NegRisk `base_shares + deltas`, optimistic disputes, strict `pinocchio-token` validation; Verus verified).
+- `examples/09-margin-account` - strictly Drift-mirror single-PDA cross-margin perp and borrow account (`107 B` empty, per-market SPL vaults, multi-handle perp trades, PnL settlement and liquidations, live `V1 -> V2` `Handle::migrate` zero-filling new fixed fields on schema upgrades; Verus verified).
+- `examples/10-sparse-clmm` - single-PDA sparse dynamic bin CLMM on stateless `#[blubber::account(verus)]` (`0` mirror structs, `36 B/bin` `Map<BinId, BinState>`, `222 B` `dataSlice` prefix, sparse-teleport swaps, exact-pull deposits, `Handle::edit_bytes` Verus kernels, Rust `indexer/`).
+- `examples/11-ore-clone` - faithful ORE v4 mining game (5x5 grid, `142 B` unified miner PDA, `42 B/round` archive, `Payer::Pda` auto-reload deploys, SHA-256 commit-reveal with void/refund fallback, 10% refining tax, 90/10 Buyback and Bury; Verus verified).
+- `examples/12-percolator` - standalone Percolator-class perpetual clearinghouse on stateless `#[blubber::account(verus)]` (`0` mirror structs, `136 B` empty trader PDA, `ins_shares` @ offset `80..88`, dual SPL + Token-2022 vaults with exact post-CPI delta for upstream `percolator-lean` `#183`, linear PnL warmup (`percolator-lean` `#22`) + monotonic haircut, dead-share/epoch-invalidated LP insurance (`percolator-lean` `#24`), `O(1)` opposing ADL + lossless `wiped_epochs` (`percolator-lean` `#276`, `#449`), strict oracle bounds (`percolator-lean` `#82/#36/#78`), live `V1 -> V2` `Handle::migrate` closing upstream `percolator-lean` Bug C-1, `1M`-step soak; `256` Verus proofs).
 
 ## Rules for agents
 
 1. Import `AccountView`, `Address`, `ProgramError`, `ProgramResult` from `blubber::pinocchio_sdk`; use `blubber::entrypoint!` and `blubber::guard::*` directly (never add a separate `pinocchio` dep or local guard crate).
-2. Keep `#![forbid(unsafe_code)]` in every crate.
-3. Put all `#[blubber::account]` / `#[blubber::record]` types in `src/state.rs` using unified `List<T>`, `Map<K, V>`, and `Set<K>`, and pure `#![no_std]` maths in `src/logic.rs` (`08`, `09`, and `11` split handlers under `src/instructions/`); after schema edits run `cargo run -p xtask -- codegen` and `codegen --check`.
-4. Always end payload parsing with `cursor.finish()?` and propagate fallible Blubber getters/iterators with `?`.
-5. Use `pinocchio::account::<A>(state, id).authorize(...).grow(...).edit(...)` so auth runs before any resize or rent transfer. Pinocchio closures return `Result<R, ProgramError>` directly (no manual `-> ProgramResult` closure annotations needed), and `Map`/`Set` take keys uniformly by reference (`&key`).
-6. Use `cpi_locked` around SPL Token CPIs (cross-program calls) on `Pod` or small accounts (`O(1)`, ~100 CU: `02`, `04`, `05`, `09` `MarketRegistry`, `11` `Protocol`); on large variable UTF-8 or sorted-map accounts (`08` `Market`, `10` `Pool`), use strict CEI (checks-effects-interactions: commit all state edits before the CPI) with a pinned classic `pinocchio_token::ID` to avoid `O(N)` re-scans. Never call `.trim(RefundPolicy::IfRentExempt(recipient))` before a CPI that touches `recipient` without the trimmed PDA (trips Solana's `UnbalancedInstruction` check) - commit `.edit(...)` first, run the CPI, then call `.skip_auth().trim(...)` afterward.
-7. In TypeScript clients, use lazy `view` / `viewAccount` by default and `viewVerified` / `viewAccountVerified` when full-account validation is required.
-8. Mark non-trivial handlers `#[inline(never)]` and verify `scripts/sbf-stack-check.sh` on both `v0` and `v3`.
-9. After editing `src/logic.rs` in `02`, `04`, `05`, `07`, `08`, `09`, `10` or `11`, re-run `verus --crate-type=lib --no-cheating` on that file (`531` total verified: `02`: `8`, `04`: `63`, `05`: `25`, `07`: `45`, `08`: `81`, `09`: `90`, `10`: `132`, `11`: `87`).
+2. Keep `#![forbid(unsafe_code)]` in every crate; zero `.copy_within(` outside `blubber-core`.
+3. Put all `#[blubber::account([verus])]` / `#[blubber::record([fixed, ][verus])]` / `#[blubber::newtype([verus])]` types in `src/state.rs` and pure `#![no_std]` maths / stateless `&mut [u8]` kernels in `src/logic.rs`; after schema edits run `cargo run -p xtask -- codegen` and `codegen --check`.
+4. Always end payload parsing with `cursor.finish()?`, use generic `cursor.take::<T>()?`, and propagate fallible Blubber getters/iterators with `?`.
+5. Open every mutable account ONCE via `pinocchio::open::<A>(state, id, |view| { /* mandatory auth */ Ok(()) })` to obtain a persistent `Handle<'a, A>` (`40 B`), with mandatory authorization on every open.
+6. Use `h.edit(|m| ...)` for fixed-capacity edits, `h.edit_grow(payer, |m| ...)` for elastic variable-sized mutations (eliminating manual headroom bugs), and `h.trim(Some(recipient))` / `h.trim(None)` after CPIs.
+7. Wrap EVERY cross-program call while holding any `Handle` inside `pinocchio::cpi_locked` (1..=4 handles, fail-closed `O(1)` 2-phase unlock). Never call `h.trim(Some(recipient))` before a CPI touching `recipient` without the trimmed PDA.
+8. Validate SPL Token and Token-2022 accounts directly with Anza's `pinocchio_token` / `pinocchio_token_2022` (`Account::from_account_view`, enforcing `AccountState::Initialized`, `mint`, `owner`, `!has_delegate() && !has_close_authority()` on vaults, and strict fail-closed TLV allowlists for Token-2022).
+9. Run `cargo run -p xtask -- check-handlers` after editing any handler, and verify `scripts/sbf-stack-check.sh` on both `v0` and `v3` (`<= 3,840 B`).
+10. After editing `src/logic.rs` / `src/engine.rs` in verified examples, re-run Verus (`--no-cheating`), and `cargo verus verify -p <crate> -- --no-cheating --rlimit 60` for `10-sparse-clmm` and `12-percolator`.
 
 ## Verify commands
-
-Every command below must exit 0 with zero clippy/stack warnings, zero Verus errors, and all Mollusk + LiteSVM tests passing:
 
 ```bash
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --features sbf-tests -- -D warnings
 cargo run -p xtask -- codegen --check
+cargo run -p xtask -- check-handlers
+cargo run -p xtask -- check-docs
 cargo test --workspace
 SBF_OUT_DIR="$PWD/target/sbf-out-v0" bash scripts/sbf-stack-check.sh v0
 bash scripts/sbf-stack-check.sh v3
 SBF_OUT_DIR="$PWD/target/sbf-out" cargo test --workspace --features sbf-tests
-npm ci --ignore-scripts
 REQUIRE_SBF=1 npm test
-verus --crate-type=lib --no-cheating examples/02-allowlist-vault/src/logic.rs
-verus --crate-type=lib --no-cheating examples/04-clob/src/logic.rs
-verus --crate-type=lib --no-cheating examples/05-agent-wallet/src/logic.rs
-verus --crate-type=lib --no-cheating examples/07-plugin-asset/src/logic.rs
-verus --crate-type=lib --no-cheating examples/08-prediction-market/src/logic.rs
-verus --crate-type=lib --no-cheating examples/09-margin-account/src/logic.rs
-verus --crate-type=lib --no-cheating examples/10-sparse-clmm/src/logic.rs
-verus --crate-type=lib --no-cheating examples/11-ore-clone/src/logic.rs
 ```

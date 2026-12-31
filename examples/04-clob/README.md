@@ -6,7 +6,7 @@ A central limit order book built across 4 static PDAs (program-owned addresses) 
 
 Rent uses Solana's standard formula `((bytes + 128) * 6,960) / 1e9` SOL including two 165-byte SPL Token vaults ([Phoenix](https://github.com/Ellipsis-Labs/phoenix-v1) `6ae54af`, [Manifest](https://github.com/CKS-Systems/manifest) `5f4272e`):
 
-| Dimension | `04-clob` (Blubber `0.7.0`) | Phoenix v1 (`sokoban`) | Manifest (`hypertree`) |
+| Dimension | `04-clob` (Blubber `0.8.0`) | Phoenix v1 (`sokoban`) | Manifest (`hypertree`) |
 | --- | --- | --- | --- |
 | Core data structure | Three flat sorted `Map` arrays across separate PDAs, best price at tail | Three fixed-size array red-black trees in one account | Three interleaved red-black trees + free list in one dynamic account |
 | Bytes per order / seat | **64 B** order · **72 B** seat | 64 B order · 144 B + 128 B PDA seat | 80 B order · 80 B seat |
@@ -52,7 +52,7 @@ Blubber maps sort keys ascending, so encoding the best price and earliest sequen
 ## Why it's built this way
 
 - **Inline multi-seat settlement with zero heap:** `PlaceOrder` matches up to 16 fills off the opposite tail, settles maker and taker seats in one pass using `get_disjoint_mut`, and drops any remainder that would still cross after hitting `max_fills` so the book can never become crossed. `next_seq` starts at `1` and only advances when a resting order actually posts.
-- **Atomic 16-op market-maker requotes & crankless `Swap`:** `BatchUpdate` runs single-pass `remove_sorted` (strictly ascending keys, up to 16 cancels) and `extend_sorted` (up to 16 maker-only posts) in one book edit, using `Grow::None` whenever `post_len <= cancel_len`. Retail/aggregator takers use `Swap` to trade wallet-to-wallet inside `cpi_locked` (reentrancy-locked cross-program call) without opening a `Seats` entry.
+- **Atomic 16-op market-maker requotes & crankless `Swap`:** `BatchUpdate` runs single-pass `remove_sorted` (strictly ascending keys, up to 16 cancels) and `extend_sorted` (up to 16 maker-only posts) in one book edit, using `Handle::edit` (no resize) whenever `post_len <= cancel_len`. Retail/aggregator takers use `Swap` to trade wallet-to-wallet inside `cpi_locked` (reentrancy-locked cross-program call) without opening a `Seats` entry.
 - **Dust, overflow & per-seat order guards:** Rejects asks where `quote_atoms + taker_fee` overflows `u64`, rejects tiny bids whose single-lot quote value is eaten by fees, caps every seat at `128` resting orders, and aborts on self-trades when requested.
 - **Pause never traps user funds:** `SetPaused(true)` halts new orders, deposits and swaps while leaving `CancelOrder`, cancel-only `BatchUpdate`, `Withdraw`, and `CloseSeat` open. Authority eviction only removes *empty* seats while paused and permanently latches `closing = true` so the authority can't bounce pause to harvest pooled rent.
 - **4 KiB minimum spare threshold on shrink:** `ReclaimRent` only trims a book or seats PDA once idle spare bytes reach `4,096 B`, preventing resize thrashing while returning freed rent to `recipient`.
@@ -78,7 +78,7 @@ Blubber maps sort keys ascending, so encoding the best price and earliest sequen
 
 ## Formal proofs, Rust indexer & CU benchmarks
 
-- **Verus (`63` verified, `--no-cheating`):** Runs directly on [`src/logic.rs`](src/logic.rs) (the exact Rust compiled into the `.so` binary; peak SBF stack frame `2,816 B`, `<= 3,840 B` gate) proving price-time key round-trips and tail ordering, zero rounding drift across partial fills, ceiling fee bounds, `128`-order cap, ask overflow and dust-bid guards, base/quote/fee custody conservation across every fill/swap/cancel path, and close/shrink rules. Entrypoints, PDAs and CPIs are tested in Mollusk and LiteSVM.
+- **Verus (`63` verified, `--no-cheating`):** Runs directly on [`src/logic.rs`](src/logic.rs) (the exact Rust compiled into the `.so` binary; peak SBF stack frame `2,496 B`, `<= 3,840 B` gate) proving price-time key round-trips and tail ordering, zero rounding drift across partial fills, ceiling fee bounds, `128`-order cap, ask overflow and dust-bid guards, base/quote/fee custody conservation across every fill/swap/cancel path, and close/shrink rules. Entrypoints, PDAs and CPIs are tested in Mollusk and LiteSVM.
 - **CU (Solana compute cost) benchmarks:** Reproduce live SBF v3 CU numbers at `N = 500`, `2,048`, and `10,000` resting orders per side with:
   `SBF_OUT_DIR="$PWD/target/sbf-out" cargo test -p blubber-example-clob --features sbf-tests sbf_v3_clob_cu_benchmarks -- --nocapture`
 

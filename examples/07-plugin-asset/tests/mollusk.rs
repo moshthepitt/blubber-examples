@@ -537,7 +537,8 @@ fn full_lifecycle_metadata_attrs_plugins_p2p_trade_and_close() {
         payer = res.resulting_accounts[2].1.clone();
     }
 
-    let view = Asset::open_verified(&hero.data).unwrap();
+    Asset::verify(&hero.data).unwrap();
+    let view = Asset::open(&hero.data).unwrap();
     let attrs = view.attributes().unwrap();
     assert_eq!(attrs.len().unwrap(), 6);
     assert!(matches!(
@@ -641,7 +642,8 @@ fn full_lifecycle_metadata_attrs_plugins_p2p_trade_and_close() {
     );
     hero = res.resulting_accounts[0].1.clone();
     payer = res.resulting_accounts[2].1.clone();
-    let app_view = Asset::open_verified(&hero.data)
+    Asset::verify(&hero.data).unwrap();
+    let app_view = Asset::open(&hero.data)
         .unwrap()
         .plugins()
         .unwrap()
@@ -921,10 +923,10 @@ fn full_lifecycle_metadata_attrs_plugins_p2p_trade_and_close() {
 fn exploit_matrix_freeze_escrow_permanent_and_transfers() {
     let mollusk = mollusk_for(&PROGRAM, "blubber_example_plugin_asset");
     let sys = mollusk_svm::program::keyed_account_for_system_program();
-    let (pda1, mut a1, mut payer) = create_basic_asset(&mollusk, 10, ALICE, 128);
-    let (pda2, a2, _) = create_basic_asset(&mollusk, 11, BOB, 128);
+    let (alice_pda, mut alice_asset, mut payer) = create_basic_asset(&mollusk, 10, ALICE, 128);
+    let (bob_pda, bob_asset, _) = create_basic_asset(&mollusk, 11, BOB, 128);
 
-    // Give a1 a sword so we can test frozen item transfer blocking.
+    // Give alice_asset a sword so we can test frozen item transfer blocking.
     let sword = ItemStack {
         item_id: 1,
         qty: 3,
@@ -933,7 +935,7 @@ fn exploit_matrix_freeze_escrow_permanent_and_transfers() {
     };
     let res = mollusk.process_and_validate_instruction(
         &ix_set_attribute(
-            pda1,
+            alice_pda,
             AUTHORITY,
             PAYER,
             "sword",
@@ -941,20 +943,20 @@ fn exploit_matrix_freeze_escrow_permanent_and_transfers() {
             None,
         ),
         &[
-            (pda1, a1),
+            (alice_pda, alice_asset),
             (AUTHORITY, system_account(1_000_000)),
             (PAYER, payer),
             sys.clone(),
         ],
         &[Check::success()],
     );
-    a1 = res.resulting_accounts[0].1.clone();
+    alice_asset = res.resulting_accounts[0].1.clone();
     payer = res.resulting_accounts[2].1.clone();
 
     // Install active escrow freeze (`frozen = true, permanent = false`).
     let res = mollusk.process_and_validate_instruction(
         &ix_set_plugin(
-            pda1,
+            alice_pda,
             ALICE,
             PAYER,
             PluginId::FREEZE_DELEGATE.0,
@@ -965,28 +967,28 @@ fn exploit_matrix_freeze_escrow_permanent_and_transfers() {
             },
         ),
         &[
-            (pda1, a1),
+            (alice_pda, alice_asset),
             (ALICE, system_account(1_000_000)),
             (PAYER, payer),
             sys.clone(),
         ],
         &[Check::success()],
     );
-    a1 = res.resulting_accounts[0].1.clone();
+    alice_asset = res.resulting_accounts[0].1.clone();
     payer = res.resulting_accounts[2].1.clone();
 
     // Exploit 1: Owner tries to remove or overwrite active escrow FreezeDelegate -> blocked!
     assert_rejected_custom(
         &mollusk,
         &ix_set_plugin(
-            pda1,
+            alice_pda,
             ALICE,
             PAYER,
             PluginId::FREEZE_DELEGATE.0,
             PluginArg::Remove,
         ),
         &[
-            (pda1, a1.clone()),
+            (alice_pda, alice_asset.clone()),
             (ALICE, system_account(1_000_000)),
             (PAYER, payer.clone()),
             sys.clone(),
@@ -997,7 +999,7 @@ fn exploit_matrix_freeze_escrow_permanent_and_transfers() {
     assert_rejected_custom(
         &mollusk,
         &ix_set_plugin(
-            pda1,
+            alice_pda,
             ALICE,
             PAYER,
             PluginId::FREEZE_DELEGATE.0,
@@ -1008,7 +1010,7 @@ fn exploit_matrix_freeze_escrow_permanent_and_transfers() {
             },
         ),
         &[
-            (pda1, a1.clone()),
+            (alice_pda, alice_asset.clone()),
             (ALICE, system_account(1_000_000)),
             (PAYER, payer.clone()),
             sys.clone(),
@@ -1020,17 +1022,22 @@ fn exploit_matrix_freeze_escrow_permanent_and_transfers() {
     // Exploit 2: Frozen TransferOwner, TransferItem, and CloseAsset all blocked!
     assert_rejected_custom(
         &mollusk,
-        &ix_transfer_owner(pda1, ALICE, BOB),
-        &[(pda1, a1.clone()), (ALICE, system_account(1_000_000))],
+        &ix_transfer_owner(alice_pda, ALICE, BOB),
+        &[
+            (alice_pda, alice_asset.clone()),
+            (ALICE, system_account(1_000_000)),
+        ],
         PluginAssetError::AssetFrozen as u32,
         0,
     );
     assert_rejected_custom(
         &mollusk,
-        &ix_transfer_item(pda1, pda2, ALICE, BOB, PAYER, "sword", 1, None, None),
+        &ix_transfer_item(
+            alice_pda, bob_pda, ALICE, BOB, PAYER, "sword", 1, None, None,
+        ),
         &[
-            (pda1, a1.clone()),
-            (pda2, a2.clone()),
+            (alice_pda, alice_asset.clone()),
+            (bob_pda, bob_asset.clone()),
             (ALICE, system_account(1_000_000)),
             (BOB, system_account(1_000_000)),
             (PAYER, payer.clone()),
@@ -1041,9 +1048,9 @@ fn exploit_matrix_freeze_escrow_permanent_and_transfers() {
     );
     assert_rejected_custom(
         &mollusk,
-        &ix_close_asset(pda1, ALICE, PAYER),
+        &ix_close_asset(alice_pda, ALICE, PAYER),
         &[
-            (pda1, a1.clone()),
+            (alice_pda, alice_asset.clone()),
             (ALICE, system_account(1_000_000)),
             (PAYER, payer.clone()),
         ],
@@ -1054,17 +1061,21 @@ fn exploit_matrix_freeze_escrow_permanent_and_transfers() {
     // Exploit 3: Wrong delegate cannot unfreeze.
     assert_rejected_atomically(
         &mollusk,
-        &ix_edit_set_frozen(pda1, ATTACKER, false),
-        &[(pda1, a1.clone()), (ATTACKER, system_account(1_000_000))],
+        &ix_edit_set_frozen(alice_pda, ATTACKER, false),
+        &[
+            (alice_pda, alice_asset.clone()),
+            (ATTACKER, system_account(1_000_000)),
+        ],
         Error::from(ErrorKind::Unauthorized).into(),
         0,
     );
 
     // Exploit 4: Permanent freeze (`permanent = true, frozen = false`) cannot be removed/overwritten.
-    let (pda3, a3, payer3) = create_basic_asset(&mollusk, 12, ALICE, 128);
+    let (perm_freeze_pda, perm_freeze_asset, perm_freeze_payer) =
+        create_basic_asset(&mollusk, 12, ALICE, 128);
     let res = mollusk.process_and_validate_instruction(
         &ix_set_plugin(
-            pda3,
+            perm_freeze_pda,
             ALICE,
             PAYER,
             PluginId::FREEZE_DELEGATE.0,
@@ -1075,29 +1086,29 @@ fn exploit_matrix_freeze_escrow_permanent_and_transfers() {
             },
         ),
         &[
-            (pda3, a3),
+            (perm_freeze_pda, perm_freeze_asset),
             (ALICE, system_account(1_000_000)),
-            (PAYER, payer3),
+            (PAYER, perm_freeze_payer),
             sys.clone(),
         ],
         &[Check::success()],
     );
-    let a3 = res.resulting_accounts[0].1.clone();
-    let payer3 = res.resulting_accounts[2].1.clone();
+    let perm_freeze_asset = res.resulting_accounts[0].1.clone();
+    let perm_freeze_payer = res.resulting_accounts[2].1.clone();
 
     assert_rejected_custom(
         &mollusk,
         &ix_set_plugin(
-            pda3,
+            perm_freeze_pda,
             ALICE,
             PAYER,
             PluginId::FREEZE_DELEGATE.0,
             PluginArg::Remove,
         ),
         &[
-            (pda3, a3.clone()),
+            (perm_freeze_pda, perm_freeze_asset.clone()),
             (ALICE, system_account(1_000_000)),
-            (PAYER, payer3.clone()),
+            (PAYER, perm_freeze_payer.clone()),
             sys.clone(),
         ],
         PluginAssetError::FreezePluginLocked as u32,
@@ -1144,10 +1155,10 @@ fn exploit_matrix_items_occ_royalties_slots_and_guards() {
         0,
     );
 
-    let (pda1, mut a1, mut payer) = create_basic_asset(&mollusk, 20, ALICE, 256);
-    let (pda2, mut a2, _) = create_basic_asset(&mollusk, 21, BOB, 256);
+    let (alice_pda, mut alice_asset, mut payer) = create_basic_asset(&mollusk, 20, ALICE, 256);
+    let (bob_pda, mut bob_asset, _) = create_basic_asset(&mollusk, 21, BOB, 256);
 
-    // Damaged-item repair-merge exploit: a1 has durability 20, a2 has durability 100.
+    // Damaged-item repair-merge exploit: alice_asset has durability 20, bob_asset has durability 100.
     let damaged = ItemStack {
         item_id: 77,
         qty: 2,
@@ -1162,7 +1173,7 @@ fn exploit_matrix_items_occ_royalties_slots_and_guards() {
     };
     let res = mollusk.process_and_validate_instruction(
         &ix_set_attribute(
-            pda1,
+            alice_pda,
             AUTHORITY,
             PAYER,
             "blade",
@@ -1170,19 +1181,19 @@ fn exploit_matrix_items_occ_royalties_slots_and_guards() {
             None,
         ),
         &[
-            (pda1, a1),
+            (alice_pda, alice_asset),
             (AUTHORITY, system_account(1_000_000)),
             (PAYER, payer),
             sys.clone(),
         ],
         &[Check::success()],
     );
-    a1 = res.resulting_accounts[0].1.clone();
+    alice_asset = res.resulting_accounts[0].1.clone();
     payer = res.resulting_accounts[2].1.clone();
 
     let res = mollusk.process_and_validate_instruction(
         &ix_set_attribute(
-            pda2,
+            bob_pda,
             AUTHORITY,
             PAYER,
             "blade",
@@ -1190,22 +1201,24 @@ fn exploit_matrix_items_occ_royalties_slots_and_guards() {
             None,
         ),
         &[
-            (pda2, a2),
+            (bob_pda, bob_asset),
             (AUTHORITY, system_account(1_000_000)),
             (PAYER, payer),
             sys.clone(),
         ],
         &[Check::success()],
     );
-    a2 = res.resulting_accounts[0].1.clone();
+    bob_asset = res.resulting_accounts[0].1.clone();
     payer = res.resulting_accounts[2].1.clone();
 
     assert_rejected_custom(
         &mollusk,
-        &ix_transfer_item(pda1, pda2, ALICE, BOB, PAYER, "blade", 1, None, None),
+        &ix_transfer_item(
+            alice_pda, bob_pda, ALICE, BOB, PAYER, "blade", 1, None, None,
+        ),
         &[
-            (pda1, a1.clone()),
-            (pda2, a2.clone()),
+            (alice_pda, alice_asset.clone()),
+            (bob_pda, bob_asset.clone()),
             (ALICE, system_account(1_000_000)),
             (BOB, system_account(1_000_000)),
             (PAYER, payer.clone()),
@@ -1218,9 +1231,11 @@ fn exploit_matrix_items_occ_royalties_slots_and_guards() {
     // Duplicate src == dst rejected.
     assert_rejected_atomically(
         &mollusk,
-        &ix_transfer_item(pda1, pda1, ALICE, ALICE, PAYER, "blade", 1, None, None),
+        &ix_transfer_item(
+            alice_pda, alice_pda, ALICE, ALICE, PAYER, "blade", 1, None, None,
+        ),
         &[
-            (pda1, a1.clone()),
+            (alice_pda, alice_asset.clone()),
             (ALICE, system_account(1_000_000)),
             (PAYER, payer.clone()),
             sys.clone(),
@@ -1230,11 +1245,11 @@ fn exploit_matrix_items_occ_royalties_slots_and_guards() {
     );
 
     // Stale edit_gen OCC rejected on both SetAttribute and TransferItem.
-    let stale = read_edit_gen(&a1).wrapping_add(1);
+    let stale = read_edit_gen(&alice_asset).wrapping_add(1);
     assert_rejected_custom(
         &mollusk,
         &ix_set_attribute(
-            pda1,
+            alice_pda,
             AUTHORITY,
             PAYER,
             "hp",
@@ -1242,7 +1257,7 @@ fn exploit_matrix_items_occ_royalties_slots_and_guards() {
             Some(stale),
         ),
         &[
-            (pda1, a1.clone()),
+            (alice_pda, alice_asset.clone()),
             (AUTHORITY, system_account(1_000_000)),
             (PAYER, payer.clone()),
             sys.clone(),
@@ -1252,10 +1267,20 @@ fn exploit_matrix_items_occ_royalties_slots_and_guards() {
     );
     assert_rejected_custom(
         &mollusk,
-        &ix_transfer_item(pda1, pda2, ALICE, BOB, PAYER, "blade", 1, Some(stale), None),
+        &ix_transfer_item(
+            alice_pda,
+            bob_pda,
+            ALICE,
+            BOB,
+            PAYER,
+            "blade",
+            1,
+            Some(stale),
+            None,
+        ),
         &[
-            (pda1, a1.clone()),
-            (pda2, a2.clone()),
+            (alice_pda, alice_asset.clone()),
+            (bob_pda, bob_asset.clone()),
             (ALICE, system_account(1_000_000)),
             (BOB, system_account(1_000_000)),
             (PAYER, payer.clone()),
@@ -1292,7 +1317,7 @@ fn exploit_matrix_items_occ_royalties_slots_and_guards() {
         assert_rejected_custom(
             &mollusk,
             &ix_set_plugin(
-                pda1,
+                alice_pda,
                 AUTHORITY,
                 PAYER,
                 PluginId::ROYALTIES.0,
@@ -1302,7 +1327,7 @@ fn exploit_matrix_items_occ_royalties_slots_and_guards() {
                 },
             ),
             &[
-                (pda1, a1.clone()),
+                (alice_pda, alice_asset.clone()),
                 (AUTHORITY, system_account(1_000_000)),
                 (PAYER, payer.clone()),
                 sys.clone(),
@@ -1316,7 +1341,7 @@ fn exploit_matrix_items_occ_royalties_slots_and_guards() {
     assert_rejected_custom(
         &mollusk,
         &ix_set_plugin(
-            pda1,
+            alice_pda,
             AUTHORITY,
             PAYER,
             PluginId::FREEZE_DELEGATE.0,
@@ -1326,7 +1351,7 @@ fn exploit_matrix_items_occ_royalties_slots_and_guards() {
             },
         ),
         &[
-            (pda1, a1.clone()),
+            (alice_pda, alice_asset.clone()),
             (AUTHORITY, system_account(1_000_000)),
             (PAYER, payer.clone()),
             sys.clone(),
@@ -1337,7 +1362,7 @@ fn exploit_matrix_items_occ_royalties_slots_and_guards() {
     assert_rejected_custom(
         &mollusk,
         &ix_set_plugin(
-            pda1,
+            alice_pda,
             AUTHORITY,
             PAYER,
             50,
@@ -1348,7 +1373,7 @@ fn exploit_matrix_items_occ_royalties_slots_and_guards() {
             },
         ),
         &[
-            (pda1, a1.clone()),
+            (alice_pda, alice_asset.clone()),
             (AUTHORITY, system_account(1_000_000)),
             (PAYER, payer.clone()),
             sys.clone(),
@@ -1358,12 +1383,15 @@ fn exploit_matrix_items_occ_royalties_slots_and_guards() {
     );
 
     // Trailing garbage byte rejected.
-    let mut bad_ix = ix_transfer_owner(pda1, ALICE, BOB);
+    let mut bad_ix = ix_transfer_owner(alice_pda, ALICE, BOB);
     bad_ix.data.push(0xFF);
     assert_rejected_atomically(
         &mollusk,
         &bad_ix,
-        &[(pda1, a1.clone()), (ALICE, system_account(1_000_000))],
+        &[
+            (alice_pda, alice_asset.clone()),
+            (ALICE, system_account(1_000_000)),
+        ],
         ProgramError::InvalidInstructionData,
         0,
     );
@@ -1371,7 +1399,7 @@ fn exploit_matrix_items_occ_royalties_slots_and_guards() {
     // Shrink refund rent-exemption guard: underfunded 0-byte payer receives no dust below rent-exempt.
     let res = mollusk.process_and_validate_instruction(
         &ix_set_attribute(
-            pda1,
+            alice_pda,
             AUTHORITY,
             PAYER,
             "note",
@@ -1379,30 +1407,34 @@ fn exploit_matrix_items_occ_royalties_slots_and_guards() {
             None,
         ),
         &[
-            (pda1, a1),
+            (alice_pda, alice_asset),
             (AUTHORITY, system_account(1_000_000)),
             (PAYER, payer),
             sys.clone(),
         ],
         &[Check::success()],
     );
-    a1 = res.resulting_accounts[0].1.clone();
+    alice_asset = res.resulting_accounts[0].1.clone();
     let min_zero = rent_exempt_minimum(&mollusk, 0);
     let dust_auth = system_account(1);
-    let lamports_before = a1.lamports;
+    let lamports_before = alice_asset.lamports;
     let res = mollusk.process_and_validate_instruction(
-        &ix_set_attribute(pda1, AUTHORITY, AUTHORITY, "note", None, None),
-        &[(pda1, a1), (AUTHORITY, dust_auth), sys.clone()],
+        &ix_set_attribute(alice_pda, AUTHORITY, AUTHORITY, "note", None, None),
+        &[
+            (alice_pda, alice_asset),
+            (AUTHORITY, dust_auth),
+            sys.clone(),
+        ],
         &[Check::success()],
     );
-    let shrunk_a1 = &res.resulting_accounts[0].1;
+    let shrunk_alice_asset = &res.resulting_accounts[0].1;
     let post_auth = &res.resulting_accounts[1].1;
     assert!(
         post_auth.lamports == 1 || post_auth.lamports >= min_zero,
         "IfRentExempt must never leave recipient between 1 and rent-exempt minimum"
     );
     if post_auth.lamports == 1 {
-        assert_eq!(shrunk_a1.lamports, lamports_before);
+        assert_eq!(shrunk_alice_asset.lamports, lamports_before);
     }
 }
 
@@ -1442,7 +1474,8 @@ fn scale_100_plus_attrs_and_24_kib_zero_heap_live_edits() {
         asset = res.resulting_accounts[0].1.clone();
         payer = res.resulting_accounts[2].1.clone();
     }
-    let view = Asset::open_verified(&asset.data).unwrap();
+    Asset::verify(&asset.data).unwrap();
+    let view = Asset::open(&asset.data).unwrap();
     assert_eq!(view.attributes().unwrap().len().unwrap(), 105);
 
     // 2. Grow a single Asset past 24 KiB (4 x 6,400 B AppData slots = 25.6+ KiB) and edit live with 0 B heap.
@@ -1498,8 +1531,9 @@ fn scale_100_plus_attrs_and_24_kib_zero_heap_live_edits() {
     );
     let cu_big_edit = res_big_attr.compute_units_consumed;
     let big_after = &res_big_attr.resulting_accounts[0].1;
+    Asset::verify(&big_after.data).unwrap();
     assert!(matches!(
-        Asset::open_verified(&big_after.data)
+        Asset::open(&big_after.data)
             .unwrap()
             .attributes()
             .unwrap()
@@ -1510,7 +1544,7 @@ fn scale_100_plus_attrs_and_24_kib_zero_heap_live_edits() {
 
     // Benchmark table across core SBF operations.
     let (bench_pda, mut b_acc, mut b_payer) = create_basic_asset(&mollusk, 700, ALICE, 512);
-    let (bench_pda2, mut b_acc2, _) = create_basic_asset(&mollusk, 701, BOB, 512);
+    let (dst_bench_pda, mut dst_bench_acc, _) = create_basic_asset(&mollusk, 701, BOB, 512);
     let create_res = mollusk.process_and_validate_instruction(
         &ix_create_asset(
             asset_pda(&AUTHORITY, 702).0,
@@ -1580,11 +1614,19 @@ fn scale_100_plus_attrs_and_24_kib_zero_heap_live_edits() {
 
     let r_trade_new = mollusk.process_and_validate_instruction(
         &ix_transfer_item(
-            bench_pda, bench_pda2, ALICE, BOB, PAYER, "potion", 3, None, None,
+            bench_pda,
+            dst_bench_pda,
+            ALICE,
+            BOB,
+            PAYER,
+            "potion",
+            3,
+            None,
+            None,
         ),
         &[
             (bench_pda, b_acc),
-            (bench_pda2, b_acc2),
+            (dst_bench_pda, dst_bench_acc),
             (ALICE, system_account(1_000_000)),
             (BOB, system_account(1_000_000)),
             (PAYER, b_payer),
@@ -1593,16 +1635,24 @@ fn scale_100_plus_attrs_and_24_kib_zero_heap_live_edits() {
         &[Check::success()],
     );
     b_acc = r_trade_new.resulting_accounts[0].1.clone();
-    b_acc2 = r_trade_new.resulting_accounts[1].1.clone();
+    dst_bench_acc = r_trade_new.resulting_accounts[1].1.clone();
     b_payer = r_trade_new.resulting_accounts[4].1.clone();
 
     let r_trade_merge = mollusk.process_and_validate_instruction(
         &ix_transfer_item(
-            bench_pda, bench_pda2, ALICE, BOB, PAYER, "potion", 2, None, None,
+            bench_pda,
+            dst_bench_pda,
+            ALICE,
+            BOB,
+            PAYER,
+            "potion",
+            2,
+            None,
+            None,
         ),
         &[
             (bench_pda, b_acc),
-            (bench_pda2, b_acc2),
+            (dst_bench_pda, dst_bench_acc),
             (ALICE, system_account(1_000_000)),
             (BOB, system_account(1_000_000)),
             (PAYER, b_payer),
@@ -1611,7 +1661,7 @@ fn scale_100_plus_attrs_and_24_kib_zero_heap_live_edits() {
         &[Check::success(), Check::inner_instruction_count(0)],
     );
     b_acc = r_trade_merge.resulting_accounts[0].1.clone();
-    b_acc2 = r_trade_merge.resulting_accounts[1].1.clone();
+    dst_bench_acc = r_trade_merge.resulting_accounts[1].1.clone();
     b_payer = r_trade_merge.resulting_accounts[4].1.clone();
 
     let r_freeze_ins = mollusk.process_and_validate_instruction(
@@ -1646,16 +1696,19 @@ fn scale_100_plus_attrs_and_24_kib_zero_heap_live_edits() {
     );
 
     let r_xfer_owner = mollusk.process_and_validate_instruction(
-        &ix_transfer_owner(bench_pda2, BOB, ALICE),
-        &[(bench_pda2, b_acc2), (BOB, system_account(1_000_000))],
+        &ix_transfer_owner(dst_bench_pda, BOB, ALICE),
+        &[
+            (dst_bench_pda, dst_bench_acc),
+            (BOB, system_account(1_000_000)),
+        ],
         &[Check::success(), Check::inner_instruction_count(0)],
     );
-    let b_acc2 = r_xfer_owner.resulting_accounts[0].1.clone();
+    let dst_bench_acc = r_xfer_owner.resulting_accounts[0].1.clone();
 
     let r_close = mollusk.process_and_validate_instruction(
-        &ix_close_asset(bench_pda2, ALICE, PAYER),
+        &ix_close_asset(dst_bench_pda, ALICE, PAYER),
         &[
-            (bench_pda2, b_acc2),
+            (dst_bench_pda, dst_bench_acc),
             (ALICE, system_account(1_000_000)),
             (PAYER, system_account(1_000_000)),
         ],
@@ -1702,7 +1755,7 @@ fn read_used_len(acc: &Account) -> u32 {
 }
 
 #[test]
-fn red_team_regressions_domain_siphoning_chunk_widen_and_zero_cpi_overwrites() {
+fn security_invariants_domain_siphoning_chunk_widen_and_zero_cpi_overwrites() {
     let mollusk = mollusk_for(&PROGRAM, "blubber_example_plugin_asset");
     let sys = mollusk_svm::program::keyed_account_for_system_program();
 
@@ -2229,7 +2282,7 @@ fn red_team_regressions_domain_siphoning_chunk_widen_and_zero_cpi_overwrites() {
     );
     let wide_after = &res.resulting_accounts[0].1;
     assert!(wide_after.data.len() > 33_000);
-    assert!(Asset::open_verified(&wide_after.data).is_ok());
+    assert!(Asset::verify(&wide_after.data).is_ok());
 
     // 7. Removing a missing attribute on a prepaid asset (`spare_bytes = 512`) preserves `data_len` & `lamports`.
     let (prepaid_pda, prepaid, prepaid_payer) = create_basic_asset(&mollusk, 850, ALICE, 512);
@@ -2288,7 +2341,8 @@ fn red_team_regressions_domain_siphoning_chunk_widen_and_zero_cpi_overwrites() {
     let swap_after = &res.resulting_accounts[0].1;
     assert_eq!(swap_after.data.len(), swap_len);
     assert_eq!(swap_after.lamports, swap_lamports);
-    let swap_view = Asset::open_verified(&swap_after.data).unwrap();
+    Asset::verify(&swap_after.data).unwrap();
+    let swap_view = Asset::open(&swap_after.data).unwrap();
     assert_eq!(swap_view.name().unwrap(), s64);
     assert_eq!(swap_view.uri().unwrap(), "");
 
@@ -2476,4 +2530,51 @@ fn red_team_regressions_domain_siphoning_chunk_widen_and_zero_cpi_overwrites() {
     );
     assert!(spare_after.data.len() > read_used_len(spare_after) as usize);
     let _ = farm_payer;
+}
+
+/// Verification: `test_support::Harness` passes all probes (including spare-hit
+/// fake `system_program` / unsigned payer checks) on `07-plugin-asset`.
+#[test]
+fn harness_audit_create_and_set_attribute_passes() {
+    use test_support::{Harness, Hint, SchemaSpec};
+
+    let mut h = Harness::new(
+        PROGRAM,
+        "blubber_example_plugin_asset",
+        &[SchemaSpec::of::<Asset>()],
+    );
+    let (asset_key, _) = asset_pda(&AUTHORITY, 77);
+    h.fund(AUTHORITY, 10_000_000);
+    h.fund(PAYER, 100_000_000);
+
+    h.audit_with(
+        &ix_create_asset(
+            asset_key,
+            AUTHORITY,
+            PAYER,
+            77,
+            ALICE,
+            None,
+            "Sword",
+            "https://a",
+            0,
+        ),
+        &[
+            Hint::Pda(0, &[ASSET_SEED, AUTHORITY.as_ref(), &77u64.to_le_bytes()]),
+            Hint::AnySigner(2),
+            Hint::AllowAlias(1, 2),
+        ],
+    );
+
+    h.audit_with(
+        &ix_update_metadata(
+            asset_key,
+            AUTHORITY,
+            PAYER,
+            Some("Excalibur"),
+            None,
+            TagArg::None,
+        ),
+        &[Hint::AnySigner(2), Hint::AllowAlias(1, 2)],
+    );
 }

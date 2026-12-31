@@ -1,4 +1,4 @@
-//! Faithful ORE v4 (`ore-api 3.9+`) protocol clone built with Pinocchio and Blubber.
+//! Faithful ORE v4 (`ore-api 3.9+`) protocol clone built with Pinocchio and Blubber (`0.8.0`).
 //!
 //! Architecture (`#![no_std]`, `#![forbid(unsafe_code)]`, zero heap):
 //! - [`Protocol`] (`[b"protocol"]`, constant `890 B`): global config, SHA-256 commit-reveal,
@@ -26,11 +26,10 @@ pub use state::{
 };
 
 pub(crate) use blubber::guard::{
-    check_spl_token_account, require_all_distinct, require_authority, require_canonical_pda,
-    require_distinct, require_pda_address_with_bump, require_pda_with_bump, require_program,
-    require_signer, require_system_program, IxCursor,
+    require_authority, require_canonical_pda, require_distinct, require_pda, require_program,
+    require_signer, IxCursor,
 };
-pub(crate) use blubber::pinocchio::{self, Grow, Payer, RefundPolicy, StateAuth};
+pub(crate) use blubber::pinocchio::{self, Handle, Payer};
 pub(crate) use blubber::pinocchio_sdk::{
     address::address_eq,
     cpi::{Seed, Signer},
@@ -59,16 +58,12 @@ pub const SOL_VAULT_SEED: &[u8] = b"sol_vault";
 /// PDA seed prefix for [`MinerAccount`] (`[MINER_SEED, authority]`).
 pub const MINER_SEED: &[u8] = b"miner";
 
-/// Wire size of one `Map<RoundId, RoundResult>` entry (`8 + 34 = 42 B`).
-pub(crate) const ROUND_ARCHIVE_ENTRY_BYTES: u32 = RoundId::SIZE + RoundResult::SIZE;
 /// Wire size of one `Map<BetKey, SquareBet>` entry (`8 + 24 = 32 B`).
 pub(crate) const BET_ENTRY_BYTES: u32 = BetKey::SIZE + SquareBet::SIZE;
-/// Delta when switching `Option<AutomationConfig>` from `None` (`1 B`) to `Some` (`63 B`).
-pub(crate) const AUTOMATION_GROW_BYTES: u32 = AutomationConfig::SIZE;
 
 blubber::entrypoint!(process_instruction, 12);
 
-/// Program custom error codes (`0xC001..`, disjoint from Blubber's `0xB101..=0xB121`).
+/// Program custom error codes (`0xC001..`, disjoint from Blubber's `0xB101..=0xB126`).
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OreError {
@@ -125,7 +120,7 @@ pub fn process_instruction(
     data: &[u8],
 ) -> ProgramResult {
     let mut cur = IxCursor::new(data);
-    match cur.take_u8()? {
+    match cur.take::<u8>()? {
         0 => ix_initialize(program_id, accounts, cur),
         1 => ix_create_miner(program_id, accounts, cur),
         2 => ix_deploy(program_id, accounts, cur),
@@ -171,7 +166,7 @@ pub(crate) fn verify_protocol_pda(
     protocol_addr: &Address,
     program_id: &Address,
 ) -> ProgramResult {
-    require_pda_address_with_bump(protocol_addr, program_id, &[PROTOCOL_SEED], p.bump())
+    require_pda(protocol_addr, program_id, &[PROTOCOL_SEED], p.bump())
 }
 
 #[inline(always)]
@@ -180,7 +175,12 @@ pub(crate) fn verify_sol_vault_pda(
     sol_vault: &AccountView,
     program_id: &Address,
 ) -> ProgramResult {
-    require_pda_with_bump(sol_vault, program_id, &[SOL_VAULT_SEED], sol_vault_bump)
+    require_pda(
+        sol_vault.address(),
+        program_id,
+        &[SOL_VAULT_SEED],
+        sol_vault_bump,
+    )
 }
 
 #[inline(always)]
@@ -191,7 +191,7 @@ pub(crate) fn verify_archive_pda(
     program_id: &Address,
 ) -> ProgramResult {
     require_authority(a.protocol(), protocol_addr)?;
-    require_pda_address_with_bump(archive_addr, program_id, &[ARCHIVE_SEED], a.bump())
+    require_pda(archive_addr, program_id, &[ARCHIVE_SEED], a.bump())
 }
 
 #[inline(always)]
@@ -201,12 +201,36 @@ pub(crate) fn verify_miner_pda(
     program_id: &Address,
 ) -> ProgramResult {
     let auth = m.authority();
-    require_pda_address_with_bump(
+    require_pda(
         miner_addr,
         program_id,
         &[MINER_SEED, auth.as_ref()],
         m.bump(),
     )
+}
+
+/// Validate a classic SPL Token account via `pinocchio_token::state::Account`.
+#[inline(never)]
+pub(crate) fn require_spl_token_account(
+    account: &AccountView,
+    expected_mint: &Address,
+    expected_owner: &Address,
+    reject_authorities: bool,
+) -> Result<u64, ProgramError> {
+    if !account.owned_by(&pinocchio_token::ID) {
+        return Err(ProgramError::IllegalOwner);
+    }
+    let state = pinocchio_token::state::Account::from_account_view(account)?;
+    if state.state() != Ok(pinocchio_token::state::AccountState::Initialized)
+        || !address_eq(state.mint(), expected_mint)
+        || !address_eq(state.owner(), expected_owner)
+    {
+        return Err(ProgramError::InvalidAccountData);
+    }
+    if reject_authorities && (state.has_delegate() || state.has_close_authority()) {
+        return Err(blubber::Error::from(ErrorKind::Unauthorized).into());
+    }
+    Ok(state.amount())
 }
 
 /// Validate a fresh classic SPL Token mint (82 B): initialized, `decimals == 11`,
@@ -235,62 +259,50 @@ pub(crate) fn require_ore_vault(
     protocol_addr: &Address,
 ) -> Result<u64, ProgramError> {
     require_authority(*expected_vault, ore_vault.address())?;
-    let state = pinocchio_token::state::Account::from_account_view(ore_vault)?;
-    if !state.is_initialized()
-        || state.is_frozen()
-        || !address_eq(state.mint(), expected_mint)
-        || !address_eq(state.owner(), protocol_addr)
-    {
-        return Err(ProgramError::InvalidAccountData);
-    }
-    if state.has_delegate() || state.has_close_authority() {
-        return Err(blubber::Error::from(ErrorKind::Unauthorized).into());
-    }
-    Ok(state.amount())
+    require_spl_token_account(ore_vault, expected_mint, protocol_addr, true)
 }
 
 /// Shared validator for `ClaimOre` (`stake_mode = false`) and `ManageStake` (`stake_mode = true`).
-/// Returns `(protocol_bump, ore_vault_balance, global_q48_factor, authority_addr)`.
+/// Opens an authenticated `Handle<'a, Protocol>` and returns
+/// `(protocol_h, protocol_bump, ore_vault_balance, global_q48_factor, authority_addr)`.
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn verify_miner_ore_context(
-    program_id: &Address,
-    protocol: &AccountView,
+pub(crate) fn open_miner_ore_context<'a>(
+    program_id: &'a Address,
+    protocol: &'a mut AccountView,
     ore_vault: &AccountView,
     miner: &AccountView,
     authority: &AccountView,
     miner_ore_ata: &AccountView,
     token_program: &AccountView,
     stake_mode: bool,
-) -> Result<(u8, u64, u128, Address), ProgramError> {
+) -> Result<(Handle<'a, Protocol>, u8, u64, u128, Address), ProgramError> {
     let authority_addr = *require_signer(authority)?;
-    require_all_distinct(&[protocol, ore_vault, miner, miner_ore_ata])?;
+    let protocol_addr = *protocol.address();
+    require_distinct(&[
+        &protocol_addr,
+        ore_vault.address(),
+        miner.address(),
+        miner_ore_ata.address(),
+    ])?;
     require_program(token_program, &pinocchio_token::ID)?;
 
-    let (bump, ore_mint, ore_vault_expected, global_factor) =
-        pinocchio::account_readonly::<Protocol>(protocol, program_id).read(|p| {
-            verify_protocol_pda(&p, protocol.address(), program_id)?;
-            let factor = if stake_mode {
-                p.stake_yield_factor()
-            } else {
-                p.refined_ore_factor()
-            };
-            Ok((p.bump(), p.ore_mint(), p.ore_vault(), factor))
-        })?;
+    let protocol_h = pinocchio::open::<Protocol>(protocol, program_id, |p| {
+        verify_protocol_pda(&p, &protocol_addr, program_id)
+    })?;
 
-    let vault_bal = require_ore_vault(
-        ore_vault,
-        &ore_vault_expected,
-        &ore_mint,
-        protocol.address(),
-    )?;
-    let _ = check_spl_token_account(
-        miner_ore_ata,
-        &pinocchio_token::ID,
-        &ore_mint,
-        Some(&authority_addr),
-    )?;
-    Ok((bump, vault_bal, global_factor, authority_addr))
+    let (bump, ore_mint, ore_vault_expected, global_factor) = protocol_h.read(|p| {
+        let factor = if stake_mode {
+            p.stake_yield_factor()
+        } else {
+            p.refined_ore_factor()
+        };
+        Ok((p.bump(), p.ore_mint(), p.ore_vault(), factor))
+    })?;
+
+    let vault_bal = require_ore_vault(ore_vault, &ore_vault_expected, &ore_mint, &protocol_addr)?;
+    let _ = require_spl_token_account(miner_ore_ata, &ore_mint, &authority_addr, false)?;
+    Ok((protocol_h, bump, vault_bal, global_factor, authority_addr))
 }
 
 #[inline(never)]
@@ -315,30 +327,18 @@ pub(crate) fn transfer_sol_from_vault(
 }
 
 #[inline(never)]
-pub(crate) fn protocol_cpi_locked<R>(
-    protocol: &mut AccountView,
-    program_id: &Address,
-    bump: u8,
-    cpi: impl FnOnce(&mut AccountView, &[Signer<'_, '_>]) -> Result<R, ProgramError>,
-) -> Result<R, ProgramError> {
-    let bump_slice = [bump];
-    let seeds = [Seed::from(PROTOCOL_SEED), Seed::from(&bump_slice)];
-    let signers = [Signer::from(&seeds)];
-    pinocchio::account::<Protocol>(protocol, program_id)
-        .skip_auth()
-        .cpi_locked(|protocol_view, _lock| cpi(protocol_view, &signers))
-}
-
-#[inline(never)]
-pub(crate) fn transfer_ore_from_vault(
-    protocol: &mut AccountView,
-    program_id: &Address,
+pub(crate) fn transfer_ore_from_vault_locked(
+    protocol_h: &mut Handle<'_, Protocol>,
+    miner_h: &mut Handle<'_, MinerAccount>,
     bump: u8,
     ore_vault: &AccountView,
     dst_ata: &AccountView,
     amount: u64,
 ) -> ProgramResult {
-    protocol_cpi_locked(protocol, program_id, bump, |protocol_view, signers| {
-        SplTransfer::new(ore_vault, dst_ata, protocol_view, amount).invoke_signed(signers)
+    let bump_slice = [bump];
+    let seeds = [Seed::from(PROTOCOL_SEED), Seed::from(&bump_slice)];
+    let signers = [Signer::from(&seeds)];
+    pinocchio::cpi_locked((protocol_h, miner_h), |[protocol_view, _miner_view]| {
+        SplTransfer::new(ore_vault, dst_ata, protocol_view, amount).invoke_signed(&signers)
     })
 }

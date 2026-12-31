@@ -20,11 +20,13 @@ jobs:
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets --features sbf-tests --locked -- -D warnings
       - run: cargo run --locked -p xtask -- codegen --check
+      - run: cargo run --locked -p xtask -- check-handlers
+      - run: cargo run --locked -p xtask -- check-docs
       - run: cargo test --workspace --locked
       - name: Check minimum Rust on program libraries
         run: |
           rustup toolchain install 1.89.0 --profile minimal
-          cargo +1.89.0 check --locked --lib -p blubber-example-todo-notes -p blubber-example-allowlist-vault -p blubber-example-launchpad -p blubber-example-clob -p blubber-example-agent-wallet -p blubber-example-anchor-dropin -p blubber-example-plugin-asset -p blubber-example-prediction-market -p blubber-example-margin-account -p blubber-example-sparse-clmm -p blubber-example-ore-clone -p blubber-example-launchpad-indexer -p blubber-example-clob-indexer -p blubber-example-sparse-clmm-indexer
+          cargo +1.89.0 check --locked --lib -p blubber-example-todo-notes -p blubber-example-allowlist-vault -p blubber-example-launchpad -p blubber-example-clob -p blubber-example-agent-wallet -p blubber-example-anchor-dropin -p blubber-example-plugin-asset -p blubber-example-prediction-market -p blubber-example-margin-account -p blubber-example-sparse-clmm -p blubber-example-ore-clone -p blubber-example-percolator -p blubber-example-launchpad-indexer -p blubber-example-clob-indexer -p blubber-example-sparse-clmm-indexer
 
   sbf-v0-stack:
     runs-on: ubuntu-latest
@@ -146,6 +148,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       VERUS_VERSION: 0.2026.10.18.7d82994
+      RUSTUP_TOOLCHAIN: 1.99.1
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -203,13 +206,22 @@ jobs:
           out=$(verus --crate-type=lib --no-cheating examples/09-margin-account/src/logic.rs)
           printf '%s\n' "$out"
           grep -Eq 'verification results:: [1-9][0-9]* verified, 0 errors' <<<"$out"
-      - name: Verify 10-sparse-clmm/src/logic.rs directly with Verus
+      - name: Pre-compile vstd and verify blubber-core dependency for Verus
         run: |
-          out=$(verus --crate-type=lib --no-cheating examples/10-sparse-clmm/src/logic.rs)
+          cargo verus verify --locked -p blubber-example-sparse-clmm -- --rlimit 60
+          cargo clean -p blubber-example-sparse-clmm
+      - name: Verify 10-sparse-clmm via cargo verus verify (stateless account(verus))
+        run: |
+          out=$(cargo verus verify --locked --fwd-verus-args-to roots -p blubber-example-sparse-clmm -- --no-cheating --rlimit 60)
           printf '%s\n' "$out"
           grep -Eq 'verification results:: [1-9][0-9]* verified, 0 errors' <<<"$out"
       - name: Verify 11-ore-clone/src/logic.rs directly with Verus
         run: |
           out=$(verus --crate-type=lib --no-cheating examples/11-ore-clone/src/logic.rs)
+          printf '%s\n' "$out"
+          grep -Eq 'verification results:: [1-9][0-9]* verified, 0 errors' <<<"$out"
+      - name: Verify 12-percolator via cargo verus verify (stateless account(verus))
+        run: |
+          out=$(cargo verus verify --locked --fwd-verus-args-to roots -p blubber-example-percolator -- --no-cheating --rlimit 60)
           printf '%s\n' "$out"
           grep -Eq 'verification results:: [1-9][0-9]* verified, 0 errors' <<<"$out"

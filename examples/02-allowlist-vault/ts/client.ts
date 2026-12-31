@@ -216,6 +216,7 @@ export function closeVaultInstruction(params: {
   rentPayer: Address;
   authority: TransactionSigner;
   destination: Address;
+  destinationAta: Address;
 }): SignedInstruction {
   return {
     programAddress: params.programAddress,
@@ -225,6 +226,7 @@ export function closeVaultInstruction(params: {
       { address: params.rentPayer, role: AccountRole.WRITABLE },
       { address: params.authority.address, role: AccountRole.READONLY_SIGNER, signer: params.authority },
       { address: params.destination, role: AccountRole.WRITABLE },
+      { address: params.destinationAta, role: AccountRole.WRITABLE },
       { address: TOKEN_PROGRAM_ADDRESS, role: AccountRole.READONLY },
       { address: SYSTEM_PROGRAM_ADDRESS, role: AccountRole.READONLY },
     ],

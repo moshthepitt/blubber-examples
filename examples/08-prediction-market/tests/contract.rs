@@ -121,7 +121,8 @@ fn market_layout_dataslice_under_1kib_and_zero_shift_update_evidence() {
         "UpdateEvidence must shift 0 B of preceding sibling fields"
     );
 
-    let view = Market::open_verified(&backing).unwrap();
+    Market::verify(&backing).unwrap();
+    let view = Market::open(&backing).unwrap();
     match view.resolution().unwrap() {
         ResolutionStateRef::Proposed {
             outcome,
@@ -163,7 +164,8 @@ fn host_portfolio_roundtrip() {
         Ok(())
     })
     .unwrap();
-    let view = UserPortfolio::open_verified(&buf).unwrap();
+    UserPortfolio::verify(&buf).unwrap();
+    let view = UserPortfolio::open(&buf).unwrap();
     let pos = view.markets().unwrap().get(&addr(10)).unwrap().unwrap();
     assert_eq!(pos.base_shares(), 1_000);
     assert_eq!(pos.deltas().unwrap().get(&0).unwrap(), Some(-1_000));
@@ -283,8 +285,9 @@ fn borsh_32kib_heap_oom_vs_blubber_zero_heap_at_100_outcomes() {
         Ok(())
     })
     .unwrap();
+    Market::verify(&blubber_buf[..used]).unwrap();
     assert_eq!(
-        Market::open_verified(&blubber_buf[..used])
+        Market::open(&blubber_buf[..used])
             .unwrap()
             .reserves()
             .unwrap()
@@ -443,7 +446,7 @@ fn rent_comparison_table() {
 }
 
 #[test]
-fn logic_round_a_edge_invariants_and_128_55b_headroom() {
+fn logic_edge_invariants_and_128_55b_headroom() {
     // 1. UpdateEvidence liveness window boundary (`now < proposed_ts + liveness_secs`).
     assert_eq!(logic::check_can_update_evidence(1_599, 1_000, 600), Ok(()));
     assert_eq!(
@@ -519,8 +522,9 @@ fn logic_round_a_edge_invariants_and_128_55b_headroom() {
         Ok(())
     })
     .unwrap();
+    Market::verify(&buf).unwrap();
     assert_eq!(
-        Market::open_verified(&buf)
+        Market::open(&buf)
             .unwrap()
             .outcome_labels()
             .unwrap()

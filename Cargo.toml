@@ -17,6 +17,7 @@ members = [
     "examples/10-sparse-clmm",
     "examples/10-sparse-clmm/indexer",
     "examples/11-ore-clone",
+    "examples/12-percolator",
 ]
 
 [workspace.package]
@@ -24,12 +25,14 @@ edition = "2021"
 license = "Apache-2.0"
 
 [workspace.dependencies]
-blubber = { version = "0.7.0", default-features = false, features = ["derive", "pinocchio"] }
-blubber-codegen = "0.7.0"
+blubber = { version = "0.8.0", default-features = false, features = ["derive", "pinocchio"] }
+blubber-core = { version = "0.8.0", default-features = false }
+blubber-codegen = "0.8.0"
 borsh = { version = "1.9.0", features = ["derive"] }
 test-support = { path = "crates/test-support" }
 pinocchio-system = { version = "0.7", default-features = false }
 pinocchio-token = { version = "0.8", default-features = false }
+pinocchio-token-2022 = { version = "0.5", default-features = false }
 pinocchio-associated-token-account = { version = "0.5", default-features = false }
 vstd = { version = "=0.0.0-2026-10-18-0147", default-features = false }
 # Host-only test dependencies (never linked into SBF .so builds):

@@ -104,6 +104,7 @@ describe('02-allowlist-vault live LiteSVM E2E', () => {
     const [rentPayerPda] = await findRentPayerPda(vaultPda, PROGRAM_ID);
     const vaultAta = await findAta(vaultPda, mint.address);
     const aliceAta = await findAta(alice.address, mint.address);
+    const authorityAta = await findAta(authority.address, mint.address);
 
     // Seed SPL mint, rent payer PDA balance, and Alice's ATA in LiteSVM.
     client.svm.airdrop(rentPayerPda, lamports(5_000_000n));
@@ -118,6 +119,14 @@ describe('02-allowlist-vault live LiteSVM E2E', () => {
     client.svm.setAccount({
       address: aliceAta,
       data: makeSplTokenAccountData(mint.address, alice.address, 0n),
+      executable: false,
+      lamports: lamports(2_500_000n),
+      programAddress: TOKEN_PROGRAM_ADDRESS,
+      space: 165n,
+    });
+    client.svm.setAccount({
+      address: authorityAta,
+      data: makeSplTokenAccountData(mint.address, authority.address, 0n),
       executable: false,
       lamports: lamports(2_500_000n),
       programAddress: TOKEN_PROGRAM_ADDRESS,
@@ -397,6 +406,7 @@ describe('02-allowlist-vault live LiteSVM E2E', () => {
         rentPayer: rentPayerPda,
         authority,
         destination: authority.address,
+        destinationAta: authorityAta,
       }),
     );
     assert.equal(client.svm.getAccount(vaultPda).exists, false);

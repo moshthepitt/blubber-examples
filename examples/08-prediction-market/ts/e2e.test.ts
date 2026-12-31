@@ -287,8 +287,8 @@ describe('08-prediction-market live LiteSVM E2E', () => {
 
       // Alice: BuyNo on outcome 1 and BuyNo on outcome 2 -> then O(1) ReleaseCollateral NegRisk merge!
       const afterBuyYes = decodeLiveOdds(h.getAccountData(market100).subarray(0, marketLiveOddsSliceLength(100)));
-      const qNo1 = quoteBuyNo(afterBuyYes.reserves, 1, 50_000n, 100, afterBuyYes.totalSets);
-      assert.ok(qNo1 !== null);
+      const quoteNoOutcome1 = quoteBuyNo(afterBuyYes.reserves, 1, 50_000n, 100, afterBuyYes.totalSets);
+      assert.ok(quoteNoOutcome1 !== null);
       await h.send(
         alice,
         tradeInstruction({
@@ -300,14 +300,14 @@ describe('08-prediction-market live LiteSVM E2E', () => {
           trader: alice,
           side: TradeSide.BuyNo,
           outcome: 1,
-          amount: qNo1.drain,
-          limit: qNo1.grossCollateral,
+          amount: quoteNoOutcome1.drain,
+          limit: quoteNoOutcome1.grossCollateral,
         }),
       );
 
-      const afterNo1 = decodeLiveOdds(h.getAccountData(market100).subarray(0, marketLiveOddsSliceLength(100)));
-      const qNo2 = quoteBuyNo(afterNo1.reserves, 2, 50_000n, 100, afterNo1.totalSets);
-      assert.ok(qNo2 !== null);
+      const afterNoOutcome1 = decodeLiveOdds(h.getAccountData(market100).subarray(0, marketLiveOddsSliceLength(100)));
+      const quoteNoOutcome2 = quoteBuyNo(afterNoOutcome1.reserves, 2, 50_000n, 100, afterNoOutcome1.totalSets);
+      assert.ok(quoteNoOutcome2 !== null);
       await h.send(
         alice,
         tradeInstruction({
@@ -319,8 +319,8 @@ describe('08-prediction-market live LiteSVM E2E', () => {
           trader: alice,
           side: TradeSide.BuyNo,
           outcome: 2,
-          amount: qNo2.drain,
-          limit: qNo2.grossCollateral,
+          amount: quoteNoOutcome2.drain,
+          limit: quoteNoOutcome2.grossCollateral,
         }),
       );
 

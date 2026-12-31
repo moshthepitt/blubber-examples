@@ -8,7 +8,7 @@ This single-PDA (program-owned address) plugin asset and RPG character fixes all
 
 Measured in [`tests/contract.rs`](tests/contract.rs) against Metaplex Core (`4e67f52`) wire layout and Solana's rent formula `((bytes + 128) * 6,960) / 1e9` SOL:
 
-| Dimension | `07-plugin-asset` (Blubber `0.7.0`) | Metaplex Core (`4e67f52`) | Fixed `[Slot; 64]` ECS / 1-PDA/item | Borsh |
+| Dimension | `07-plugin-asset` (Blubber `0.8.0`) | Metaplex Core (`4e67f52`) | Fixed `[Slot; 64]` ECS / 1-PDA/item | Borsh |
 | --- | --- | --- | --- | --- |
 | Update 1 attribute at 100 attrs | **27 B** constant delta (`8,667 CU`) | **2,704 B** (hits `1,232 B` tx cliff at **34 attrs / 922 B**) | Fixed slot only / extra account per item | Full rewrite |
 | Fresh character spawn rent | **181 B (`0.00215 SOL`)** | ~100 B bare (no slots) | `2,173 B` (`0.01601 SOL`, **86.6% saved**) | Dynamic |
@@ -18,7 +18,7 @@ Measured in [`tests/contract.rs`](tests/contract.rs) against Metaplex Core (`4e6
 | RPC prefix filter (`dataSlice`) | **125 B** fixed prefix (`frozen`, `royalty_bps` mirrored) | Must parse plugin registry | Fixed offset | Full decode |
 | `unsafe` in `src/` / formal proofs | **0 `unsafe`**, **45 Verus** (`src/logic.rs`) | **15 `unsafe`**, Audits | Varies | 6 `unsafe`, None |
 
-- **Where `07-plugin-asset` wins:** Single-key delta updates never hit Solana's `1,232 B` transaction wall; burning an asset gives back 100% of your SOL instead of leaking `0.00090 SOL` per burn; `edit_pair` trades `ItemStack`s between two characters atomically in zero CPIs (cross-program calls) without repairing damaged durability; third-party `AppData` delegates can write payloads without anyone siphoning anyone else's rent; and you get generated `@solana/kit`, Codama (`ts/codama-accounts.ts`), and lossless `blubber-client/json` clients out of the box.
+- **Where `07-plugin-asset` wins:** Single-key delta updates never hit Solana's `1,232 B` transaction wall; burning an asset gives back 100% of your SOL instead of leaking `0.00090 SOL` per burn; nested `Handle::edit` trades `ItemStack`s between two characters atomically in zero CPIs (cross-program calls) without repairing damaged durability; third-party `AppData` delegates can write payloads without anyone siphoning anyone else's rent; and you get generated `@solana/kit`, Codama (`ts/codama-accounts.ts`), and lossless `blubber-client/json` clients straight from Rust.
 - **Where Metaplex Core still wins:** A completely bare 0-attribute, 0-plugin asset is ~50 B smaller than our `153 B` minimum header; Metaplex Core ships a larger built-in plugin catalog (edition masters, royalties enforcement hooks, marketplace plugins) and existing DAS/wallet ecosystem support. Also, shifting trailing bytes inside a `25.6 KiB` asset costs `213,768 CU`, so huge assets need a `SetComputeUnitLimit` instruction above Solana's default `200,000 CU`.
 
 ## Measured SBF v3 CU (compute units)
@@ -36,7 +36,7 @@ Measured in [`tests/contract.rs`](tests/contract.rs) against Metaplex Core (`4e6
 | `TransferOwner` (fixed prefix) | `2,140 CU` |
 | `CloseAsset` (tombstone + 100% drain) | `2,369 CU` |
 
-Peak SBF stack frame (`v0` & `v3`): `1,728 B` (`<= 3,840 B` gate). Verus (`--no-cheating` on [`src/logic.rs`](src/logic.rs)): `45` verified, `0` errors.
+Peak SBF stack frame (`v0` & `v3`): `1,600 B` (`<= 3,840 B` gate). Verus (`--no-cheating` on [`src/logic.rs`](src/logic.rs)): `45` verified, `0` errors.
 
 ## Account layout
 
@@ -76,10 +76,10 @@ One `Asset` PDA (`seeds = ["asset", update_authority, asset_id_le]`) packs a `12
 
 ## Why it's built this way
 
-- **Constant-size single-key edits + OCC (optimistic concurrency check):** `SetAttribute` updates one entry in `Map<Str, AttrValue>` with a `27 B` payload, optionally checks `expected_edit_gen` to reject stale writes, and skips resizes (`Grow::None`, zero System CPIs) on same-size or smaller overwrites.
+- **Constant-size single-key edits + OCC (optimistic concurrency check):** `SetAttribute` updates one entry in `Map<Str, AttrValue>` with a `27 B` payload, optionally checks `expected_edit_gen` to reject stale writes, and skips resizes (`Handle::edit`, zero System CPIs) on same-size or smaller overwrites.
 - **Bijective plugin slots + mirrored header flags:** Slot `1` is always `FreezeDelegate`, slot `2` is always `Royalties`, and slots `>= 100` are third-party `AppData`. Editing a plugin syncs `frozen` and `royalty_bps` in the `125 B` fixed prefix atomically so RPC `memcmp` filters and `dataSlice(0, 125)` readers never touch the plugin map.
-- **Zero-CPI P2P (peer-to-peer) item trades:** `TransferItem` uses `blubber::pinocchio::edit_pair` to trade `ItemStack` or `Text` entries between two assets in the same `(update_authority, collection)` domain. Matching `(item_id, durability, level)` stacks merge in place with zero CPIs (preventing free damaged-item repair exploits), and `src` shrink rent refunds only when `payer == src_owner`.
-- **Two-way `AppData` rent protection:** `EditPlugin::WriteAppData` lets a delegated `authority` rewrite its `payload` without owner or `update_authority` signing, trimming with `RefundPolicy::Keep`. While any `AppData` plugin is installed, every shrinking edit on `Asset` also uses `RefundPolicy::Keep` so neither `owner` nor `update_authority` can farm third-party `AppData` rent either.
+- **Zero-CPI P2P (peer-to-peer) item trades:** `TransferItem` opens two authenticated `Handle<Asset>`s and nests `src_h.edit(|src| dst_h.edit(|dst| ...))` to trade `ItemStack` or `Text` entries between two assets in the same `(update_authority, collection)` domain. Matching `(item_id, durability, level)` stacks merge in place with zero CPIs (preventing free damaged-item repair exploits), and `src` shrink rent refunds only when `payer == src_owner`.
+- **Two-way `AppData` rent protection:** `EditPlugin::WriteAppData` lets a delegated `authority` rewrite its `payload` without owner or `update_authority` signing, trimming with `Handle::trim(None)`. While any `AppData` plugin is installed, every shrinking edit on `Asset` also uses `Handle::trim(None)` so neither `owner` nor `update_authority` can farm third-party `AppData` rent either.
 - **Permanent freeze actually means permanent:** `SetPlugin` blocks overwriting or removing `FREEZE_DELEGATE` if `permanent || frozen`, and `CloseAsset` rejects closing any asset that is `frozen` or carries a `permanent: true` `FreezeDelegate`.
 
 ## Instructions
@@ -90,9 +90,9 @@ One `Asset` PDA (`seeds = ["asset", update_authority, asset_id_le]`) packs a `12
 | `1` `UpdateMetadata` | Updates `name`, `uri`, and `tags` (`Set<Str>`); keeps spare bytes on grow/no-op and trims on shrink. |
 | `2` `SetAttribute` | Upserts or removes one `attributes` entry with optional `expected_edit_gen` OCC; skips resize on same-size or smaller overwrites. |
 | `3` `SetPlugin` | Installs, replaces, or removes a plugin in its bijective `PluginId` slot (`owner` controls `FREEZE_DELEGATE` unless `permanent \|\| frozen`; `update_authority` controls `ROYALTIES` and `AppData`) and syncs `frozen` / `royalty_bps`. |
-| `4` `EditPlugin` | Edits an installed plugin in place (`SetFrozen`, `EditRoyalties`, or `WriteAppData`); `WriteAppData` trims with `RefundPolicy::Keep`. |
-| `5` `TransferItem` | Moves `ItemStack` quantities or `Text` items between two assets in the same `(update_authority, collection)` domain via `edit_pair`. |
-| `6` `TransferOwner` | Updates `owner` in the fixed prefix when `!frozen` (`Grow::None`, zero CPIs). |
+| `4` `EditPlugin` | Edits an installed plugin in place (`SetFrozen`, `EditRoyalties`, or `WriteAppData`); `WriteAppData` trims with `Handle::trim(None)`. |
+| `5` `TransferItem` | Moves `ItemStack` quantities or `Text` items between two assets in the same `(update_authority, collection)` domain via nested `Handle::edit`. |
+| `6` `TransferOwner` | Updates `owner` in the fixed prefix when `!frozen` (`Handle::edit`, zero CPIs). |
 | `7` `CloseAsset` | Requires `!frozen` and no `permanent: true` `FreezeDelegate`, writes the `[0xFF; 8]` tombstone, and drains `100%` of rent to `destination`. |
 
 ## Run the checks

@@ -6,8 +6,8 @@ pub(crate) fn ix_init_margin_v1(
     accounts: &mut [AccountView],
     mut cur: IxCursor<'_>,
 ) -> ProgramResult {
-    let subaccount_id = cur.take_u16()?;
-    let initial_deposit = cur.take_u64()?;
+    let subaccount_id = cur.take::<u16>()?;
+    let initial_deposit = cur.take::<u64>()?;
     let label = cur.take_str_u16()?;
     cur.finish()?;
     if label.len() > MAX_LABEL_LEN {
@@ -35,26 +35,23 @@ pub(crate) fn ix_init_margin_v1(
 
     let owner_addr = *require_signer(owner)?;
     let registry_addr = *registry.address();
-    require_distinct(registry, margin)?;
-    require_distinct(margin, owner)?;
+    require_distinct(&[registry.address(), margin.address(), owner.address()])?;
 
     let (_, _, quote_cfg) = read_market_cfg(registry, program_id, QUOTE_MARKET_ID)?;
     let sub_le = subaccount_id.to_le_bytes();
-    let bump = require_canonical_pda(
-        margin,
-        program_id,
-        &[
-            MARGIN_SEED,
-            registry_addr.as_ref(),
-            owner_addr.as_ref(),
-            &sub_le,
-        ],
-    )?;
+    let margin_seeds: [&[u8]; 4] = [
+        MARGIN_SEED,
+        registry_addr.as_ref(),
+        owner_addr.as_ref(),
+        &sub_le,
+    ];
+    let bump = require_canonical_pda(margin.address(), program_id, &margin_seeds)?;
 
     let mut init_spots = [(QUOTE_MARKET_ID, SpotPos { balance: 0 })];
     let mut spot_len = 0usize;
     let mut new_net_opt = None;
     if let Some((ref owner_quote_ata, ref quote_vault_ata, ref token_program)) = spl {
+        require_writable(registry)?;
         let (_, owner_bal) = verify_spot_cpi_accounts(
             &quote_cfg,
             &registry_addr,
@@ -74,15 +71,7 @@ pub(crate) fn ix_init_margin_v1(
         new_net_opt = Some(new_net);
     }
 
-    let bump_slice = [bump];
-    let margin_seeds: [&[u8]; 5] = [
-        MARGIN_SEED,
-        registry_addr.as_ref(),
-        owner_addr.as_ref(),
-        &sub_le,
-        &bump_slice,
-    ];
-    pinocchio::create::<MarginAccountV1>(
+    let mut margin_h = pinocchio::create::<MarginAccountV1>(
         margin,
         program_id,
         Payer::Signer {
@@ -90,9 +79,7 @@ pub(crate) fn ix_init_margin_v1(
             system_program,
         },
         0,
-        StateAuth::PdaWithBump {
-            seeds_with_bump: &margin_seeds,
-        },
+        Some(&margin_seeds),
         MarginAccountV1Init {
             registry: registry_addr,
             owner: owner_addr,
@@ -105,12 +92,13 @@ pub(crate) fn ix_init_margin_v1(
     )?;
 
     if let (Some(new_net), Some((owner_quote_ata, quote_vault_ata, _))) = (new_net_opt, spl) {
-        set_market_net_balance(registry, program_id, QUOTE_MARKET_ID, new_net)?;
-        pinocchio::account::<MarketRegistry>(registry, program_id)
-            .skip_auth()
-            .cpi_locked(|_reg_view, _lock| {
-                Transfer::new(owner_quote_ata, quote_vault_ata, owner, initial_deposit).invoke()
-            })?;
+        let mut reg_h = pinocchio::open::<MarketRegistry>(registry, program_id, |reg| {
+            verify_registry_pda(&reg, &registry_addr, None, program_id)
+        })?;
+        set_market_net_balance(&mut reg_h, QUOTE_MARKET_ID, new_net)?;
+        pinocchio::cpi_locked((&mut reg_h, &mut margin_h), |[_reg_v, _margin_v]| {
+            Transfer::new(owner_quote_ata, quote_vault_ata, owner, initial_deposit).invoke()
+        })?;
     }
     Ok(())
 }
@@ -136,25 +124,16 @@ pub(crate) fn ix_upgrade_v1_to_v2(
     };
 
     let margin_addr = *margin.address();
-    pinocchio::account_readonly::<MarginAccountV1>(margin, program_id).read(|v1| {
+    let v1 = pinocchio::open::<MarginAccountV1>(margin, program_id, |v1| {
         let (reg, owner, sub_le) = (v1.registry(), v1.owner(), v1.subaccount_id().to_le_bytes());
-        require_pda_address_with_bump(
+        require_pda(
             &margin_addr,
             program_id,
             &[MARGIN_SEED, reg.as_ref(), owner.as_ref(), &sub_le],
             v1.bump(),
         )
     })?;
-
-    let _ = pinocchio::account::<MarginAccountV1>(margin, program_id)
-        .skip_auth()
-        .grow(Grow::Spare {
-            bytes: V1_TO_V2_PREFIX_DELTA,
-            payer,
-        })?;
-
-    let mut data = margin.try_borrow_mut()?;
-    let _ = migrate_v1_to_v2_bytes(&mut data)?;
+    let _v2 = v1.migrate::<MarginAccountV2>(payer, map_v1_to_v2_prefix)?;
     Ok(())
 }
 
@@ -164,9 +143,9 @@ pub(crate) fn ix_init_margin(
     accounts: &mut [AccountView],
     mut cur: IxCursor<'_>,
 ) -> ProgramResult {
-    let subaccount_id = cur.take_u16()?;
+    let subaccount_id = cur.take::<u16>()?;
     let margin_mode = parse_margin_mode(&mut cur)?;
-    let max_margin_ratio_bps = cur.take_u16()?;
+    let max_margin_ratio_bps = cur.take::<u16>()?;
     let label = cur.take_str_u16()?;
     cur.finish()?;
 
@@ -179,7 +158,7 @@ pub(crate) fn ix_init_margin(
 
     let (registry, margin, owner, payer) = match accounts {
         [registry, margin, owner, system_program] => {
-            require_system_program(system_program)?;
+            require_program(system_program, &pinocchio_system::ID)?;
             (registry, margin, owner, Payer::Prepaid)
         }
         [registry, margin, owner, payer, system_program] => (
@@ -195,37 +174,23 @@ pub(crate) fn ix_init_margin(
     };
     let owner_addr = *require_signer(owner)?;
     let registry_addr = *registry.address();
-    require_distinct(registry, margin)?;
-    require_distinct(margin, owner)?;
+    require_distinct(&[registry.address(), margin.address(), owner.address()])?;
     verify_registry_and_mode(registry, margin_mode, program_id)?;
 
     let sub_le = subaccount_id.to_le_bytes();
-    let bump = require_canonical_pda(
-        margin,
-        program_id,
-        &[
-            MARGIN_SEED,
-            registry_addr.as_ref(),
-            owner_addr.as_ref(),
-            &sub_le,
-        ],
-    )?;
-    let bump_slice = [bump];
-    let margin_seeds: [&[u8]; 5] = [
+    let margin_seeds: [&[u8]; 4] = [
         MARGIN_SEED,
         registry_addr.as_ref(),
         owner_addr.as_ref(),
         &sub_le,
-        &bump_slice,
     ];
-    pinocchio::create::<MarginAccountV2>(
+    let bump = require_canonical_pda(margin.address(), program_id, &margin_seeds)?;
+    let _margin_h = pinocchio::create::<MarginAccountV2>(
         margin,
         program_id,
         payer,
         0,
-        StateAuth::PdaWithBump {
-            seeds_with_bump: &margin_seeds,
-        },
+        Some(&margin_seeds),
         MarginAccountV2Init {
             registry: registry_addr,
             owner: owner_addr,
@@ -239,14 +204,15 @@ pub(crate) fn ix_init_margin(
             perps: &[],
             label,
         },
-    )
+    )?;
+    Ok(())
 }
 
 /// Unified SPL spot `Deposit` (`is_withdraw = false`) and `Withdraw` (`is_withdraw = true`).
 ///
-/// Opens `MarketRegistry` once for preflight validation + health checks before any resize CPI,
-/// commits state under CEI, executes the SPL transfer under `O(1)` `MarketRegistry::cpi_locked`,
-/// and trims zeroed spot entries with `owner_refund` AFTER the CPI.
+/// Validates registry, SPL accounts, and health BEFORE any resize CPI, commits state under CEI,
+/// executes the SPL transfer under `O(1)` dual-handle `cpi_locked`, and trims zeroed spot entries
+/// AFTER the CPI.
 #[inline(never)]
 pub(crate) fn spot_transfer_ix(
     program_id: &Address,
@@ -259,8 +225,8 @@ pub(crate) fn spot_transfer_ix(
     else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
-    let market_id = MarketId(cur.take_u16()?);
-    let amount = cur.take_u64()?;
+    let market_id = MarketId(cur.take::<u16>()?);
+    let amount = cur.take::<u64>()?;
     cur.finish()?;
     if !is_withdraw && amount == 0 {
         return Err(MarginError::ZeroAmount.into());
@@ -269,46 +235,46 @@ pub(crate) fn spot_transfer_ix(
     let owner_addr = *require_signer(owner)?;
     let registry_addr = *registry.address();
     let margin_addr = *margin.address();
-    require_distinct(registry, margin)?;
+    require_distinct(&[registry.address(), margin.address()])?;
 
-    let (admin_addr, reg_bump, new_bal, new_net, need_bytes) = pinocchio::account_readonly::<
-        MarketRegistry,
-    >(registry, program_id)
-    .read(|reg| {
-        verify_registry_pda(&reg, &registry_addr, None, program_id)?;
-        let markets = reg.markets()?;
-        let cfg = markets
-            .get(&market_id)?
-            .ok_or(MarginError::MarketNotFound)?;
-        let (vault_bal, owner_bal) = verify_spot_cpi_accounts(
-            &cfg,
-            &registry_addr,
-            &owner_addr,
-            owner_ata,
-            vault_ata,
-            token_program,
-        )?;
-        if is_withdraw {
-            if vault_bal < amount {
-                return Err(MarginError::InsufficientVaultLiquidity.into());
+    let mut margin_h = pinocchio::open::<MarginAccountV2>(margin, program_id, |m| {
+        verify_margin_v2_pda(
+            &m,
+            &margin_addr,
+            Some(&registry_addr),
+            Some(&owner_addr),
+            program_id,
+        )
+    })?;
+
+    let (admin_addr, reg_bump, new_bal, new_net, needs_grow) =
+        pinocchio::read::<MarketRegistry, _>(registry, program_id, |reg| {
+            verify_registry_pda(&reg, &registry_addr, None, program_id)?;
+            let markets = reg.markets()?;
+            let cfg = markets
+                .get(&market_id)?
+                .ok_or(MarginError::MarketNotFound)?;
+            let (vault_bal, owner_bal) = verify_spot_cpi_accounts(
+                &cfg,
+                &registry_addr,
+                &owner_addr,
+                owner_ata,
+                vault_ata,
+                token_program,
+            )?;
+            if is_withdraw {
+                if vault_bal < amount {
+                    return Err(MarginError::InsufficientVaultLiquidity.into());
+                }
+            } else if owner_bal < amount {
+                return Err(ProgramError::InsufficientFunds);
             }
-        } else if owner_bal < amount {
-            return Err(ProgramError::InsufficientFunds);
-        }
 
-        let (nb, nn, bytes) = pinocchio::account_readonly::<MarginAccountV2>(margin, program_id)
-            .read(|m| {
-                verify_margin_v2_pda(
-                    &m,
-                    &margin_addr,
-                    Some(&registry_addr),
-                    Some(&owner_addr),
-                    program_id,
-                )?;
+            let (nb, nn, grow) = margin_h.read(|m| {
                 check_mode_allows_market(m.margin_mode()?, market_id)?;
-                let (old_spot, bytes) = match m.spots()?.get(&market_id)? {
-                    Some(s) => (s.balance, 0u32),
-                    None => (0, SPOT_ENTRY_BYTES),
+                let (old_spot, is_new) = match m.spots()?.get(&market_id)? {
+                    Some(s) => (s.balance, false),
+                    None => (0, true),
                 };
                 let (nb, nn) = if is_withdraw {
                     logic::apply_withdraw(old_spot, cfg.net_balance, amount, m.reduce_only()?)
@@ -323,25 +289,28 @@ pub(crate) fn spot_transfer_ix(
                         eval_margin_health(&spots, &perps, &markets, Some((market_id, nb)), None)?;
                     check_healthy_with_cap(health, m.max_margin_ratio_bps())?;
                 }
-                Ok((nb, nn, if nb == 0 { 0 } else { bytes }))
+                Ok((nb, nn, is_new && nb != 0))
             })?;
-        Ok((reg.admin(), reg.bump(), nb, nn, bytes))
+            Ok((reg.admin(), reg.bump(), nb, nn, grow))
+        })?;
+
+    require_writable(registry)?;
+    if needs_grow {
+        margin_h.edit_grow(
+            Payer::Signer {
+                payer,
+                system_program,
+            },
+            |mut m| set_spot_balance(&mut m, market_id, new_bal),
+        )?;
+    } else {
+        margin_h.edit(|mut m| set_spot_balance(&mut m, market_id, new_bal))?;
+    }
+
+    let mut reg_h = pinocchio::open::<MarketRegistry>(registry, program_id, |reg| {
+        verify_registry_pda(&reg, &registry_addr, None, program_id)
     })?;
-
-    grow_v2_if_needed(
-        margin,
-        program_id,
-        need_bytes,
-        Payer::Signer {
-            payer,
-            system_program,
-        },
-    )?;
-
-    pinocchio::account::<MarginAccountV2>(margin, program_id)
-        .skip_auth()
-        .edit(|mut m| set_spot_balance(&mut m, market_id, new_bal))?;
-    set_market_net_balance(registry, program_id, market_id, new_net)?;
+    set_market_net_balance(&mut reg_h, market_id, new_net)?;
 
     if is_withdraw {
         let bump_slice = [reg_bump];
@@ -351,23 +320,19 @@ pub(crate) fn spot_transfer_ix(
             Seed::from(&bump_slice),
         ];
         let signer = Signer::from(&seeds);
-        pinocchio::account::<MarketRegistry>(registry, program_id)
-            .skip_auth()
-            .cpi_locked(|reg_view, _lock| {
-                Transfer::new(vault_ata, owner_ata, reg_view, amount).invoke_signed(&[signer])
-            })?;
+        pinocchio::cpi_locked((&mut reg_h, &mut margin_h), |[reg_view, _margin_view]| {
+            Transfer::new(vault_ata, owner_ata, reg_view, amount).invoke_signed(&[signer])
+        })?;
     } else {
-        pinocchio::account::<MarketRegistry>(registry, program_id)
-            .skip_auth()
-            .cpi_locked(|_reg_view, _lock| {
-                Transfer::new(owner_ata, vault_ata, owner, amount).invoke()
-            })?;
+        pinocchio::cpi_locked((&mut reg_h, &mut margin_h), |[_reg_view, _margin_view]| {
+            Transfer::new(owner_ata, vault_ata, owner, amount).invoke()
+        })?;
     }
-    let _ = pinocchio::account::<MarginAccountV2>(margin, program_id)
-        .skip_auth()
-        .trim(owner_refund(owner))?;
+    let refund = owner.is_writable().then_some(owner);
+    let _ = margin_h.trim(refund)?;
     Ok(())
 }
+
 #[inline(never)]
 pub(crate) fn ix_update_config(
     program_id: &Address,
@@ -378,8 +343,8 @@ pub(crate) fn ix_update_config(
         return Err(ProgramError::NotEnoughAccountKeys);
     };
     let margin_mode = parse_margin_mode(&mut cur)?;
-    let max_margin_ratio_bps = cur.take_u16()?;
-    let reduce_only = cur.take_bool()?;
+    let max_margin_ratio_bps = cur.take::<u16>()?;
+    let reduce_only = cur.take::<bool>()?;
     let label = cur.take_str_u16()?;
     cur.finish()?;
     if max_margin_ratio_bps > BPS_DENOM as u16 {
@@ -392,54 +357,58 @@ pub(crate) fn ix_update_config(
     let owner_addr = *require_signer(owner)?;
     let registry_addr = *registry.address();
     let margin_addr = *margin.address();
-    require_distinct(registry, margin)?;
-    require_distinct(margin, owner)?;
+    require_distinct(&[registry.address(), margin.address(), owner.address()])?;
     verify_registry_and_mode(registry, margin_mode, program_id)?;
 
-    let extra_label_bytes = pinocchio::account_readonly::<MarginAccountV2>(margin, program_id)
-        .read(|m| {
-            verify_margin_v2_pda(
-                &m,
-                &margin_addr,
-                Some(&registry_addr),
-                Some(&owner_addr),
-                program_id,
-            )?;
-            if let MarginMode::Isolated { market } = margin_mode {
-                for item in m.spots()?.iter()? {
-                    let (mid, _) = item?;
-                    if mid != QUOTE_MARKET_ID && mid != market {
-                        return Err(MarginError::IsolatedModeViolation.into());
-                    }
-                }
-                for item in m.perps()?.iter()? {
-                    let (mid, _) = item?;
-                    if mid != market {
-                        return Err(MarginError::IsolatedModeViolation.into());
-                    }
+    let mut margin_h = pinocchio::open::<MarginAccountV2>(margin, program_id, |m| {
+        verify_margin_v2_pda(
+            &m,
+            &margin_addr,
+            Some(&registry_addr),
+            Some(&owner_addr),
+            program_id,
+        )
+    })?;
+
+    let needs_grow = margin_h.read(|m| {
+        if let MarginMode::Isolated { market } = margin_mode {
+            for item in m.spots()?.iter()? {
+                let (mid, _) = item?;
+                if mid != QUOTE_MARKET_ID && mid != market {
+                    return Err(MarginError::IsolatedModeViolation.into());
                 }
             }
-            Ok(label.len().saturating_sub(m.label()?.len()) as u32)
-        })?;
+            for item in m.perps()?.iter()? {
+                let (mid, _) = item?;
+                if mid != market {
+                    return Err(MarginError::IsolatedModeViolation.into());
+                }
+            }
+        }
+        Ok(label.len() > m.label()?.len())
+    })?;
 
-    grow_v2_if_needed(
-        margin,
-        program_id,
-        extra_label_bytes,
-        Payer::Signer {
-            payer,
-            system_program,
-        },
-    )?;
-    pinocchio::account::<MarginAccountV2>(margin, program_id)
-        .skip_auth()
-        .edit_and_trim(owner_refund(owner), |mut m| {
-            m.set_margin_mode(margin_mode);
-            m.set_max_margin_ratio_bps(max_margin_ratio_bps);
-            m.set_reduce_only(reduce_only);
-            m.label().set(label)?;
-            Ok(())
-        })
+    let apply = |mut m: MarginAccountV2Mut<'_>| -> ProgramResult {
+        m.set_margin_mode(margin_mode);
+        m.set_max_margin_ratio_bps(max_margin_ratio_bps);
+        m.set_reduce_only(reduce_only);
+        m.label().set(label)?;
+        Ok(())
+    };
+    if needs_grow {
+        margin_h.edit_grow(
+            Payer::Signer {
+                payer,
+                system_program,
+            },
+            apply,
+        )?;
+    } else {
+        margin_h.edit(apply)?;
+    }
+    let refund = owner.is_writable().then_some(owner);
+    let _ = margin_h.trim(refund)?;
+    Ok(())
 }
 
 #[inline(never)]
@@ -455,16 +424,15 @@ pub(crate) fn ix_close_margin(
 
     let owner_addr = *require_signer(owner)?;
     let margin_addr = *margin.address();
-    require_distinct(margin, owner)?;
-    require_distinct(margin, destination)?;
+    require_distinct(&[margin.address(), owner.address()])?;
+    require_distinct(&[margin.address(), destination.address()])?;
 
-    pinocchio::account::<MarginAccountV2>(margin, program_id)
-        .authorize(|m| {
-            verify_margin_v2_pda(&m, &margin_addr, None, Some(&owner_addr), program_id)?;
-            if !m.spots()?.is_empty()? || !m.perps()?.is_empty()? {
-                return Err(MarginError::AccountNotEmpty.into());
-            }
-            Ok(())
-        })?
-        .close(destination)
+    pinocchio::open::<MarginAccountV2>(margin, program_id, |m| {
+        verify_margin_v2_pda(&m, &margin_addr, None, Some(&owner_addr), program_id)?;
+        if !m.spots()?.is_empty()? || !m.perps()?.is_empty()? {
+            return Err(MarginError::AccountNotEmpty.into());
+        }
+        Ok(())
+    })?
+    .close(destination)
 }

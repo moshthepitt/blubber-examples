@@ -110,7 +110,8 @@ fn host_three_level_nested_slice_store_roundtrip() {
     })
     .unwrap();
 
-    let view = AgentWallet::open_verified(&backing).unwrap();
+    AgentWallet::verify(&backing).unwrap();
+    let view = AgentWallet::open(&backing).unwrap();
     assert_eq!(view.owner(), owner);
     assert_eq!(view.salt(), 42);
     assert_eq!(view.active_sessions(), 1);
@@ -435,7 +436,8 @@ fn borsh_32kib_heap_oom_comparison_vs_blubber() {
         Ok(())
     })
     .unwrap();
-    let v = AgentWallet::open_verified(&blubber_buf[..blubber_used]).unwrap();
+    AgentWallet::verify(&blubber_buf[..blubber_used]).unwrap();
+    let v = AgentWallet::open(&blubber_buf[..blubber_used]).unwrap();
     let updated_win = v
         .sessions()
         .unwrap()

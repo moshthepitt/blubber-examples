@@ -687,8 +687,8 @@ pub fn verify_asset_lifecycle(src_qty: u32, dst_qty: u32, move_qty: u32, gen: u1
 
     // 3. Freeze lock + mirror sync.
     let f0 = FreezeState { frozen: false, permanent: true };
-    let lock0 = can_replace_or_remove_freeze(Some(f0));
-    assert(lock0.is_err());
+    let lock_before_freeze = can_replace_or_remove_freeze(Some(f0));
+    assert(lock_before_freeze.is_err());
     let f1 = plan_set_frozen(f0, true);
     assert(f1.permanent);
     let m1 = mirrored_frozen(Some(f1));
@@ -699,8 +699,8 @@ pub fn verify_asset_lifecycle(src_qty: u32, dst_qty: u32, move_qty: u32, gen: u1
     assert(f2.permanent);
     let m2 = mirrored_frozen(Some(f2));
     assert(!m2);
-    let lock2 = can_replace_or_remove_freeze(Some(f2));
-    assert(lock2.is_err());
+    let lock_after_unfreeze = can_replace_or_remove_freeze(Some(f2));
+    assert(lock_after_unfreeze.is_err());
     let gate2 = require_unfrozen(m2);
     assert(gate2.is_ok());
 

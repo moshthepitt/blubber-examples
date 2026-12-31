@@ -8,7 +8,7 @@ This example runs `2` to `128` categorical outcomes in **one `Market` PDA (progr
 
 Measured in [`tests/contract.rs`](tests/contract.rs) using Solana's rent formula `((bytes + 128) * 6,960) / 1e9` SOL against standard SPL Mint (`82 B`) and SPL Token Account (`165 B`) baselines:
 
-| Dimension | `08-prediction-market` (Blubber `0.7.0`) | `N`-mint + `N`-ATA incumbent |
+| Dimension | `08-prediction-market` (Blubber `0.8.0`) | `N`-mint + `N`-ATA incumbent |
 | --- | --- | --- |
 | Market setup (`N = 100` outcomes) | **1 Market PDA + 1 vault** (`2,431 B`, **0.01870 SOL**) | 100 mints + 100 pool ATAs (`25,121 B`, `0.35480 SOL`, **19.0x more**) |
 | 1,000 `NO` / NegRisk traders (`N = 100`) | **1,000 portfolio PDAs** (`128 KiB`, **1.78176 SOL**) | 99,000 trader ATAs (`16.3 MB`, `201.88872 SOL`, **113.3x more**) |
@@ -35,7 +35,7 @@ Measured live in `tests/mollusk.rs::sbf_v3_cu_benchmark_table` across `N = 2`, `
 | `ResolveMarket` | `8,875 CU` | `10,375 CU` | `8,878 CU` | `7,370 CU` |
 | `Redeem` | `10,884 CU` | `12,416 CU` | `10,919 CU` | `9,422 CU` |
 
-Peak SBF stack frame (`v0` & `v3`): `1,728 B` (`<= 3,840 B` gate). Verus (`--no-cheating` on [`src/logic.rs`](src/logic.rs)): `81` verified, `0` errors.
+Peak SBF stack frame (`v0` & `v3`): `1,600 B` (`<= 3,840 B` gate). Verus (`--no-cheating` on [`src/logic.rs`](src/logic.rs)): `81` verified, `0` errors.
 
 ## Account layout
 
@@ -84,7 +84,7 @@ Each market uses one `Market` PDA (`seeds = ["market", authority, market_id_le]`
 - **Streaming `O(N)` FPMM (fixed-product market maker) with zero stack arrays:** `BuyYes`, `SellYes`, and `BuyNo` stream over `reserves` in pure `u128` without allocating `[u64; 128]` stack arrays. `SellYes` and `BuyNo` share `fpmm_drain_step` with an early overflow guard, and [`ts/client.ts`](ts/client.ts) ships exact off-chain quoting (`quoteBuyYes`, `quoteSellYes`, `quoteBuyNo`).
 - **Multi-tx setup inside `1,232 B`:** Passing `initial_liquidity == 0` to `CreateMarket` leaves the market unseeded so `AddOutcomes` appends batches of 25 unique labels across transactions until the final batch seeds liquidity and opens trading.
 - **Incarnation-bound positions & dust-proof cleanup:** Every `MarketPosition` snapshots `(created_slot, close_ts)`, so closing and recreating a `(authority, market_id)` PDA can never honor old shares. `Redeem` purges stale entries with `0` tokens transferred, and `Invalid` `1/N` floor dust (`< N` smallest units) sweeps cleanly to `authority` on `CloseMarket` even if someone sends unsolicited SOL dust to the PDA.
-- **Optimistic + arbiter resolution with rent protection:** Markets require `bond_amount >= 1` and unique non-empty outcome labels, block self-disputes and post-liveness evidence edits, trim `DisputeOutcome` with `RefundPolicy::Keep` (blocking proposer rent siphoning), and send freed resolution rent to `bond_recipient` on `ResolveMarket` (falling back to `RefundPolicy::Keep` if `bond_recipient` is executable so settlement can never freeze). Every vault CPI runs after all state commits and rejects any vault ATA with a delegate or close authority.
+- **Optimistic + arbiter resolution with rent protection:** Markets require `bond_amount >= 1` and unique non-empty outcome labels, block self-disputes and post-liveness evidence edits, trim `DisputeOutcome` with `Handle::trim(None)` (blocking proposer rent siphoning), and send freed resolution rent to `bond_recipient` on `ResolveMarket` (falling back to `Handle::trim(None)` if `bond_recipient` is executable so settlement can never freeze). Every vault CPI runs after all state commits and rejects any vault ATA with a delegate or close authority.
 
 ## Instructions
 
@@ -100,7 +100,7 @@ Handlers live in [`src/instructions/`](src/instructions/mod.rs) (`setup.rs`, `tr
 | `5` `ProposeOutcome` | Submits a winning outcome (`Some(k)`) or `Invalid` (`None`) + `evidence_uri` after `close_ts` with `bond_amount`. |
 | `6` `UpdateEvidence` | Proposer updates non-empty `evidence_uri` in place within liveness via `as_proposed_mut()` (`0 B` shifted). |
 | `7` `DisputeOutcome` | Non-proposer challenges before `proposed_ts + liveness_secs` with a matching bond. |
-| `8` `ResolveMarket` | Permissionless finalization after liveness, or arbiter ruling on `Disputed`; pays the bond, snapshots claims, and refunds freed rent to `bond_recipient` (or `Keep` if executable). |
+| `8` `ResolveMarket` | Permissionless finalization after liveness, or arbiter ruling on `Disputed`; pays the bond, snapshots claims, and refunds freed rent to `bond_recipient` (or `trim(None)` if executable). |
 | `9` `Redeem` | Pays `Resolved` winning shares or `Invalid` `1/N` share value, deletes the market entry from `UserPortfolio`, and refunds rent. |
 | `10` `WithdrawLpAndFees` | Authority withdraws `lp_claimable + accrued_fees` once settled. |
 | `11` `CloseMarket` | Closes an unseeded or settled (`lp_withdrawn` and `outstanding_claims < min_claimable_units`) market, sweeps dust, closes the vault ATA, and writes `[0xFF; 8]`. |

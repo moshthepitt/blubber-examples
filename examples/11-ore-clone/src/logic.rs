@@ -1387,7 +1387,7 @@ proof fn lemma_solo_interval_uniqueness(
 {
 }
 
-/// Theorem 3: Independent Return floor-solvency — for any two losing bets summing to `d1 + d2`,
+/// Theorem 3: Independent Return floor-solvency: for any two losing bets summing to `d1 + d2`,
 /// `floor(9*d1/10) + floor(9*d2/10) <= floor(9*(d1 + d2)/10) <= (d1 + d2) - floor((d1 + d2)/10)`.
 #[cfg(verus_only)]
 proof fn lemma_independent_return_floor_solvency(d1: int, d2: int)
@@ -1404,7 +1404,7 @@ proof fn lemma_independent_return_floor_solvency(d1: int, d2: int)
         requires d1 >= 0, d2 >= 0;
 }
 
-/// Theorem 4: Split pro-rata ORE floor conservation — two winners with masses `m1, m2` (`m1 + m2 <= W`)
+/// Theorem 4: Split pro-rata ORE floor conservation: two winners with masses `m1, m2` (`m1 + m2 <= W`)
 /// never claim more than `reward`.
 #[cfg(verus_only)]
 proof fn lemma_split_ore_conservation(reward: int, m1: int, m2: int, winning_mass: int)
@@ -1424,7 +1424,7 @@ proof fn lemma_split_ore_conservation(reward: int, m1: int, m2: int, winning_mas
         requires reward >= 0, m1 >= 0, m2 >= 0, winning_mass > 0, m1 + m2 <= winning_mass;
 }
 
-/// Theorem 5: Q80.48 factor distribution conservation — for any two holders with weights `w1 + w2 <= W`,
+/// Theorem 5: Q80.48 factor distribution conservation: for any two holders with weights `w1 + w2 <= W`,
 /// their Q80.48 accrued shares from `delta = floor((reward * 2^48) / W)` sum to at most `reward`.
 #[cfg(verus_only)]
 proof fn lemma_q48_distribution_conservation(reward: int, w1: int, w2: int, total_w: int)
@@ -1535,7 +1535,7 @@ pub fn verify_round_lifecycle_solvency(
             - (rp.vault_cut as int) - (bury.fees_to_sweep as int));
 }
 
-/// Theorem 7: Two-miner refining-tax conservation — Alice claims unrefined ORE while Bob holds
+/// Theorem 7: Two-miner refining-tax conservation: Alice claims unrefined ORE while Bob holds
 /// unclaimed ORE; Bob's settled refined accrual never exceeds Alice's tax, and when Bob then
 /// claims as the last claimer, Bob's tax routes cleanly to `motherlode_ore` with zero loss.
 #[cfg(verus_only)]
@@ -1544,8 +1544,8 @@ pub fn verify_refining_tax_two_miners(alice_ore: u64, bob_ore: u64)
         10 <= alice_ore && alice_ore <= 1_000_000_000_000,
         10 <= bob_ore && bob_ore <= 1_000_000_000_000,
 {
-    let total0 = alice_ore + bob_ore;
-    let c1 = match plan_claim_ore(alice_ore, 0, total0, 0, 0, 0, true, true) {
+    let initial_total = alice_ore + bob_ore;
+    let c1 = match plan_claim_ore(alice_ore, 0, initial_total, 0, 0, 0, true, true) {
         Ok(c) => c,
         Err(_) => { assert(false); return; },
     };
@@ -1581,7 +1581,7 @@ pub fn verify_refining_tax_two_miners(alice_ore: u64, bob_ore: u64)
             + (c2.payout as int)
             + (c2.next_total_refined_ore as int)
             + (c2.next_motherlode_ore as int)
-            == (total0 as int)
+            == (initial_total as int)
     );
 }
 

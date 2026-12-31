@@ -45,7 +45,7 @@ fn host_slice_store_lifecycle_and_enum_mutators() {
     };
 
     let mut backing = vec![0u8; 4_096];
-    let used0 = Asset::init(
+    let initial_used = Asset::init(
         &mut backing,
         AssetInit {
             owner,
@@ -63,7 +63,7 @@ fn host_slice_store_lifecycle_and_enum_mutators() {
         },
     )
     .unwrap();
-    assert_eq!(used0, Asset::MIN_ACCOUNT_LEN);
+    assert_eq!(initial_used, Asset::MIN_ACCOUNT_LEN);
     assert_eq!(Asset::MIN_ACCOUNT_LEN, 153);
     assert_eq!(Asset::FIXED_PREFIX_LEN, 109);
 
@@ -154,7 +154,8 @@ fn host_slice_store_lifecycle_and_enum_mutators() {
     .unwrap();
     assert_eq!(gen_after, gen_before.wrapping_add(1));
 
-    let view = Asset::open_verified(&backing).unwrap();
+    Asset::verify(&backing).unwrap();
+    let view = Asset::open(&backing).unwrap();
     assert!(view.frozen().unwrap());
     assert_eq!(view.royalty_bps(), 250);
     assert_eq!(view.name().unwrap(), "Paladin");
@@ -587,7 +588,7 @@ proptest! {
 
         let val = AttrValueInit::Text(&text);
         let val_len = <AttrValue as Schema>::measure(&val).unwrap();
-        let headroom = Map::<Str, AttrValue>::insert_var_bytes(key.len() as u32, val_len).unwrap() as usize;
+        let headroom = Map::<Str, AttrValue>::entry_bytes(key.len() as u32, val_len).unwrap() as usize;
 
         let after = Asset::edit(&mut backing, |mut a| {
             a.attributes().upsert(&key, val)?;
@@ -626,7 +627,7 @@ proptest! {
             payload: &payload,
         };
         let val_len = <AssetPlugin as Schema>::measure(&init).unwrap();
-        let headroom = Map::<PluginId, AssetPlugin>::insert_var_bytes(2, val_len).unwrap() as usize;
+        let headroom = Map::<PluginId, AssetPlugin>::entry_bytes(2, val_len).unwrap() as usize;
 
         let after = Asset::edit(&mut backing, |mut a| {
             a.plugins().upsert(&PluginId(100), init)?;

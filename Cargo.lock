@@ -350,9 +350,9 @@ dependencies = [
 
 [[package]]
 name = "blubber"
-version = "0.7.0"
+version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8572c67adde8084e73e31251623b9f6bacb827131373fcfae6ceaace06234ebc"
+checksum = "2465f5c8355fd84f20206beb986782fb0d6cdadaf5d95caa9a84a20dc41df80c"
 dependencies = [
  "blubber-core",
  "blubber-derive",
@@ -365,9 +365,9 @@ dependencies = [
 
 [[package]]
 name = "blubber-codegen"
-version = "0.7.0"
+version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7e65654a32a01d9866eb2d0cd01e396ddb934354d8eddc098d09caa4179eea00"
+checksum = "9576bbf8c91db582b21c8933f69456a0678b4a360c422cd12cd47dfe49ab8891"
 dependencies = [
  "serde",
  "serde_json",
@@ -375,9 +375,9 @@ dependencies = [
 
 [[package]]
 name = "blubber-core"
-version = "0.7.0"
+version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7bcdd6dbcfc372fe6b093c504fa28a235a3d945383945c4caaff50b67fd20f8d"
+checksum = "4a3cc26e97c3114c803d3f5497574d077dd5b9b335ce8635857b2c1a222f8fa5"
 dependencies = [
  "solana-program-error",
  "vstd",
@@ -385,9 +385,9 @@ dependencies = [
 
 [[package]]
 name = "blubber-derive"
-version = "0.7.0"
+version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "da9ef2b763f565d93cb6a8fa1572393677850d7a6f85f8bd0d6a3c71892fa01f"
+checksum = "50f308b1e926c0bc22bd427d067289f8b83f1b62293c9fc588ff37b082ad5312"
 dependencies = [
  "proc-macro-crate",
  "proc-macro2",
@@ -440,6 +440,12 @@ name = "blubber-example-anchor-dropin"
 version = "0.1.0"
 dependencies = [
  "blubber",
+ "pinocchio",
+ "solana-account",
+ "solana-instruction 4.0.0",
+ "solana-pubkey 4.4.0",
+ "solana-sdk-ids",
+ "test-support",
 ]
 
 [[package]]
@@ -536,6 +542,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "blubber-example-percolator"
+version = "0.1.0"
+dependencies = [
+ "blubber",
+ "blubber-codegen",
+ "blubber-core",
+ "mollusk-svm",
+ "mollusk-svm-programs-token",
+ "pinocchio-system",
+ "pinocchio-token",
+ "pinocchio-token-2022",
+ "proptest",
+ "solana-account",
+ "solana-instruction 4.0.0",
+ "solana-pubkey 4.4.0",
+ "solana-sdk-ids",
+ "test-support",
+ "vstd",
+]
+
+[[package]]
 name = "blubber-example-plugin-asset"
 version = "0.1.0"
 dependencies = [
@@ -579,6 +606,7 @@ version = "0.1.0"
 dependencies = [
  "blubber",
  "blubber-codegen",
+ "blubber-core",
  "mollusk-svm",
  "mollusk-svm-programs-token",
  "pinocchio-system",
@@ -1821,6 +1849,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "pinocchio-token-2022"
+version = "0.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "83593465ade5caf35f6bcc3fc73d9df3fbef597ccc22b26b43a750171cf6d0a1"
+dependencies = [
+ "pinocchio-token",
+ "solana-account-view",
+ "solana-address 2.10.0",
+ "solana-instruction-view",
+ "solana-nullable",
+ "solana-program-error",
+ "solana-zero-copy",
+]
+
+[[package]]
 name = "pkcs8"
 version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2386,6 +2429,7 @@ dependencies = [
  "solana-atomic-u64",
  "solana-define-syscall 5.4.0",
  "solana-ed25519",
+ "solana-nullable",
  "solana-program-error",
  "solana-sanitize",
  "solana-sha256-hasher",
@@ -2855,6 +2899,12 @@ dependencies = [
  "solana-nonce",
  "solana-sdk-ids",
 ]
+
+[[package]]
+name = "solana-nullable"
+version = "1.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "454ec9d43a2c132157cdd80437f33a36a425060a5cd1eb9765c6fc3a66af0ef9"
 
 [[package]]
 name = "solana-packet"
@@ -3542,6 +3592,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "solana-zero-copy"
+version = "1.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "369c96063ef15bc310508155ad57bc527c64d814e46ac02d9ebb751a41eb8ea1"
+
+[[package]]
 name = "spki"
 version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3656,6 +3712,7 @@ dependencies = [
  "blubber-codegen",
  "mollusk-svm",
  "mollusk-svm-programs-token",
+ "proptest",
  "solana-account",
  "solana-instruction 4.0.0",
  "solana-program-runtime",
@@ -4054,6 +4111,7 @@ dependencies = [
  "blubber-example-launchpad",
  "blubber-example-margin-account",
  "blubber-example-ore-clone",
+ "blubber-example-percolator",
  "blubber-example-plugin-asset",
  "blubber-example-prediction-market",
  "blubber-example-sparse-clmm",

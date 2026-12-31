@@ -4,7 +4,12 @@
 #![forbid(unsafe_code)]
 
 use blubber::pinocchio_sdk::error::ProgramError;
-use blubber::{Error, ErrorKind};
+use blubber::{Account as BlubberAccount, Error, ErrorKind};
+
+fn open_verified<A: BlubberAccount>(bytes: &[u8]) -> blubber::Result<A::Ref<'_>> {
+    A::verify(bytes)?;
+    A::open(bytes)
+}
 use blubber_example_margin_account::{
     MarginAccountV1, MarginAccountV2, MarginError, MarginMode, MarketId, MarketRegistry,
     FLAG_PAUSED, FLAG_PERP, FLAG_SPOT, MARGIN_SEED, QUOTE_MARKET_ID, REGISTRY_SEED,
@@ -519,7 +524,7 @@ fn setup_registry_and_sol(
         (SOL_MINT, spl_mint_account(&ADMIN, 1_000_000 * ONE_BASE, 6)),
     ];
     up_accounts.extend(keyed_system_programs());
-    let res2 = mollusk.process_and_validate_instruction(
+    let sol_market_res = mollusk.process_and_validate_instruction(
         &ix_upsert_market(
             reg,
             ADMIN,
@@ -540,11 +545,11 @@ fn setup_registry_and_sol(
     );
     (
         reg,
-        find_acc(&res2.resulting_accounts, &reg).clone(),
+        find_acc(&sol_market_res.resulting_accounts, &reg).clone(),
         usdc_vault,
         usdc_vault_acc,
         sol_vault,
-        find_acc(&res2.resulting_accounts, &sol_vault).clone(),
+        find_acc(&sol_market_res.resulting_accounts, &sol_vault).clone(),
     )
 }
 
@@ -602,7 +607,7 @@ fn full_lifecycle_v1_upgrade_settle_liquidate_and_cu_benchmarks() {
     alice_usdc_acc = find_acc(&r_v1.resulting_accounts, &alice_usdc).clone();
     usdc_vault_acc = find_acc(&r_v1.resulting_accounts, &usdc_vault).clone();
     assert_eq!(token_balance(&usdc_vault_acc), 100 * ONE_USD);
-    let v1_view = MarginAccountV1::open_verified(&alice_v1_acc.data).unwrap();
+    let v1_view = open_verified::<MarginAccountV1>(&alice_v1_acc.data).unwrap();
     assert_eq!(v1_view.label().unwrap(), "v1-alice-subaccount");
 
     // 2. Permissionless UpgradeV1ToV2 (keeper pays, no Alice signature!).
@@ -621,7 +626,7 @@ fn full_lifecycle_v1_upgrade_settle_liquidate_and_cu_benchmarks() {
     );
     let mut alice_acc = find_acc(&r_upg.resulting_accounts, &alice_m).clone();
     assert_eq!(alice_acc.data.len(), alice_v1_acc.data.len() + 8);
-    let v2_view = MarginAccountV2::open_verified(&alice_acc.data).unwrap();
+    let v2_view = open_verified::<MarginAccountV2>(&alice_acc.data).unwrap();
     assert_eq!(v2_view.label().unwrap(), "v1-alice-subaccount");
     assert_eq!(v2_view.margin_mode().unwrap(), MarginMode::Cross);
     assert_eq!(
@@ -865,7 +870,7 @@ fn full_lifecycle_v1_upgrade_settle_liquidate_and_cu_benchmarks() {
     );
     bob_acc = find_acc(&r_set.resulting_accounts, &bob_m).clone();
     alice_acc = find_acc(&r_set.resulting_accounts, &alice_m).clone();
-    let bob_v2 = MarginAccountV2::open_verified(&bob_acc.data).unwrap();
+    let bob_v2 = open_verified::<MarginAccountV2>(&bob_acc.data).unwrap();
     assert_eq!(
         bob_v2
             .spots()
@@ -876,7 +881,7 @@ fn full_lifecycle_v1_upgrade_settle_liquidate_and_cu_benchmarks() {
             .balance,
         (482 * ONE_USD) as i64
     );
-    let alice_v2 = MarginAccountV2::open_verified(&alice_acc.data).unwrap();
+    let alice_v2 = open_verified::<MarginAccountV2>(&alice_acc.data).unwrap();
     assert_eq!(
         alice_v2
             .spots()
@@ -1014,7 +1019,7 @@ fn full_lifecycle_v1_upgrade_settle_liquidate_and_cu_benchmarks() {
     );
     alice_acc = find_acc(&r_ls.resulting_accounts, &alice_m).clone();
     assert_eq!(alice_acc.lamports, alice_lamports_before_liq);
-    let alice_after_ls = MarginAccountV2::open_verified(&alice_acc.data).unwrap();
+    let alice_after_ls = open_verified::<MarginAccountV2>(&alice_acc.data).unwrap();
     assert_eq!(alice_after_ls.liquidation_count(), 2);
     assert!(alice_after_ls
         .spots()
@@ -1273,7 +1278,7 @@ fn exploit_matrix_isolated_reduce_only_paused_bankruptcy_and_perp_only_liq() {
     let alice_usdc_acc = spl_token_account(&USDC_MINT, &ALICE, 100 * ONE_USD);
     let bob_usdc_acc = spl_token_account(&USDC_MINT, &BOB, 1_000 * ONE_USD);
 
-    let r_d1 = mollusk.process_and_validate_instruction(
+    let alice_deposit_res = mollusk.process_and_validate_instruction(
         &ix_deposit(reg, iso_m, ALICE, alice_usdc, usdc_vault, 0, 25 * ONE_USD),
         &[
             (reg, reg_acc.clone()),
@@ -1287,9 +1292,9 @@ fn exploit_matrix_isolated_reduce_only_paused_bankruptcy_and_perp_only_liq() {
         ],
         &[Check::success()],
     );
-    reg_acc = find_acc(&r_d1.resulting_accounts, &reg).clone();
-    iso_acc = find_acc(&r_d1.resulting_accounts, &iso_m).clone();
-    usdc_vault_acc = find_acc(&r_d1.resulting_accounts, &usdc_vault).clone();
+    reg_acc = find_acc(&alice_deposit_res.resulting_accounts, &reg).clone();
+    iso_acc = find_acc(&alice_deposit_res.resulting_accounts, &iso_m).clone();
+    usdc_vault_acc = find_acc(&alice_deposit_res.resulting_accounts, &usdc_vault).clone();
 
     let (bob_m, _) = margin_pda(&reg, &BOB, 0);
     let r_bm = mollusk.process_and_validate_instruction(
@@ -1304,7 +1309,7 @@ fn exploit_matrix_isolated_reduce_only_paused_bankruptcy_and_perp_only_liq() {
         &[Check::success()],
     );
     let mut bob_acc = find_acc(&r_bm.resulting_accounts, &bob_m).clone();
-    let r_d2 = mollusk.process_and_validate_instruction(
+    let bob_deposit_res = mollusk.process_and_validate_instruction(
         &ix_deposit(reg, bob_m, BOB, bob_usdc, usdc_vault, 0, 500 * ONE_USD),
         &[
             (reg, reg_acc.clone()),
@@ -1318,9 +1323,9 @@ fn exploit_matrix_isolated_reduce_only_paused_bankruptcy_and_perp_only_liq() {
         ],
         &[Check::success()],
     );
-    reg_acc = find_acc(&r_d2.resulting_accounts, &reg).clone();
-    bob_acc = find_acc(&r_d2.resulting_accounts, &bob_m).clone();
-    usdc_vault_acc = find_acc(&r_d2.resulting_accounts, &usdc_vault).clone();
+    reg_acc = find_acc(&bob_deposit_res.resulting_accounts, &reg).clone();
+    bob_acc = find_acc(&bob_deposit_res.resulting_accounts, &bob_m).clone();
+    usdc_vault_acc = find_acc(&bob_deposit_res.resulting_accounts, &usdc_vault).clone();
 
     // 5. Self-trade duplicate account rejected!
     assert_rejected_atomically(
@@ -1597,7 +1602,7 @@ fn exploit_matrix_isolated_reduce_only_paused_bankruptcy_and_perp_only_liq() {
     );
     iso_acc = find_acc(&r_pliq.resulting_accounts, &iso_m).clone();
     bob_acc = find_acc(&r_pliq.resulting_accounts, &bob_m).clone();
-    let iso_v2 = MarginAccountV2::open_verified(&iso_acc.data).unwrap();
+    let iso_v2 = open_verified::<MarginAccountV2>(&iso_acc.data).unwrap();
     let iso_perp = iso_v2
         .perps()
         .unwrap()
@@ -1759,14 +1764,15 @@ fn exploit_matrix_isolated_reduce_only_paused_bankruptcy_and_perp_only_liq() {
         &[Check::success()],
     );
     let bk_final =
-        MarginAccountV2::open_verified(&find_acc(&r_bk_abs.resulting_accounts, &bk_m).data)
+        open_verified::<MarginAccountV2>(&find_acc(&r_bk_abs.resulting_accounts, &bk_m).data)
             .unwrap();
     assert!(bk_final.spots().unwrap().is_empty().unwrap());
     assert!(bk_final.perps().unwrap().is_empty().unwrap());
 }
 
 #[test]
-fn redteam_regressions_phantom_pnl_perp_params_off_oracle_immutability_repay_and_prepaid_upgrade() {
+fn security_regressions_phantom_pnl_perp_params_off_oracle_immutability_repay_and_prepaid_upgrade()
+{
     let mollusk = setup_mollusk();
     let (reg, mut reg_acc, usdc_vault, mut usdc_vault_acc, _sol_vault, _sol_vault_acc) =
         setup_registry_and_sol(&mollusk);
@@ -2037,8 +2043,8 @@ fn redteam_regressions_phantom_pnl_perp_params_off_oracle_immutability_repay_and
     );
     sub_b_acc = find_acc(&r_cap_settle.resulting_accounts, &sub_b).clone();
     sub_a_acc = find_acc(&r_cap_settle.resulting_accounts, &sub_a).clone();
-    let sub_a_view = MarginAccountV2::open_verified(&sub_a_acc.data).unwrap();
-    let sub_b_view = MarginAccountV2::open_verified(&sub_b_acc.data).unwrap();
+    let sub_a_view = open_verified::<MarginAccountV2>(&sub_a_acc.data).unwrap();
+    let sub_b_view = open_verified::<MarginAccountV2>(&sub_b_acc.data).unwrap();
     assert_eq!(
         sub_a_view
             .spots()
@@ -2291,7 +2297,7 @@ fn redteam_regressions_phantom_pnl_perp_params_off_oracle_immutability_repay_and
     let repaid_acc = find_acc(&r_cr.resulting_accounts, &repay_m);
     assert_eq!(repaid_acc.data.len(), len_with_borrow - 10);
     assert!(find_acc(&r_cr.resulting_accounts, &CHARLIE).lamports > 1_000_000_000);
-    let repaid_v2 = MarginAccountV2::open_verified(&repaid_acc.data).unwrap();
+    let repaid_v2 = open_verified::<MarginAccountV2>(&repaid_acc.data).unwrap();
     assert!(repaid_v2
         .spots()
         .unwrap()
@@ -2321,7 +2327,7 @@ fn redteam_regressions_phantom_pnl_perp_params_off_oracle_immutability_repay_and
     );
     let v2_after_upg = find_acc(&r_prepaid_upg.resulting_accounts, &v1_pda).clone();
     assert_eq!(
-        MarginAccountV2::open_verified(&v2_after_upg.data)
+        open_verified::<MarginAccountV2>(&v2_after_upg.data)
             .unwrap()
             .label()
             .unwrap(),
@@ -2336,21 +2342,27 @@ fn redteam_regressions_phantom_pnl_perp_params_off_oracle_immutability_repay_and
         0,
     );
 
-    // 7. Codex regression: duplicate spot mint across two MarketIds rejected (0x9001).
-    let (reg2, mut reg2_acc, usdc_v2, mut usdc_v2_acc, sol_v2, sol_v2_acc) =
-        setup_registry_and_sol(&mollusk);
+    // 7. Duplicate spot mint across two MarketIds rejected (0x9001).
+    let (
+        fresh_reg,
+        mut fresh_reg_acc,
+        fresh_usdc_vault,
+        mut fresh_usdc_vault_acc,
+        fresh_sol_vault,
+        fresh_sol_vault_acc,
+    ) = setup_registry_and_sol(&mollusk);
     let mut dup_accs = vec![
-        (reg2, reg2_acc.clone()),
+        (fresh_reg, fresh_reg_acc.clone()),
         (ADMIN, system_account(1_000_000_000)),
         (PAYER, system_account(10_000_000_000)),
-        (sol_v2, sol_v2_acc),
+        (fresh_sol_vault, fresh_sol_vault_acc),
         (SOL_MINT, spl_mint_account(&ADMIN, 1_000_000 * ONE_BASE, 6)),
     ];
     dup_accs.extend(keyed_system_programs());
     assert_rejected_custom(
         &mollusk,
         &ix_upsert_market(
-            reg2,
+            fresh_reg,
             ADMIN,
             7, // new MarketId attempting to reuse SOL_MINT!
             SOL_MINT,
@@ -2362,17 +2374,17 @@ fn redteam_regressions_phantom_pnl_perp_params_off_oracle_immutability_repay_and
             11_000,
             500,
             FLAG_SPOT | FLAG_PERP,
-            Some(sol_v2),
+            Some(fresh_sol_vault),
         ),
         &dup_accs,
         MarginError::InvalidMarketParams as u32,
         0,
     );
 
-    // 8. Codex regression: zero-quote perp fill (base = 1, price = 500_000) rejected (0x9008).
+    // 8. Zero-quote perp fill (base = 1, price = 500_000) rejected (0x9008).
     let r_half = mollusk.process_and_validate_instruction(
         &ix_upsert_market(
-            reg2,
+            fresh_reg,
             ADMIN,
             8,
             Pubkey::default(),
@@ -2387,22 +2399,22 @@ fn redteam_regressions_phantom_pnl_perp_params_off_oracle_immutability_repay_and
             None,
         ),
         &[
-            (reg2, reg2_acc.clone()),
+            (fresh_reg, fresh_reg_acc.clone()),
             (ADMIN, system_account(1_000_000_000)),
             (PAYER, system_account(10_000_000_000)),
             mollusk_svm::program::keyed_account_for_system_program(),
         ],
         &[Check::success()],
     );
-    reg2_acc = find_acc(&r_half.resulting_accounts, &reg2).clone();
+    fresh_reg_acc = find_acc(&r_half.resulting_accounts, &fresh_reg).clone();
 
-    let (cx_a, _) = margin_pda(&reg2, &ALICE, 88);
-    let (cx_b, _) = margin_pda(&reg2, &BOB, 88);
+    let (cx_a, _) = margin_pda(&fresh_reg, &ALICE, 88);
+    let (cx_b, _) = margin_pda(&fresh_reg, &BOB, 88);
     let mut cx_a_acc = find_acc(
         &mollusk
             .process_and_validate_instruction(
                 &ix_init_margin(
-                    reg2,
+                    fresh_reg,
                     cx_a,
                     ALICE,
                     Some(PAYER),
@@ -2412,7 +2424,7 @@ fn redteam_regressions_phantom_pnl_perp_params_off_oracle_immutability_repay_and
                     "",
                 ),
                 &[
-                    (reg2, reg2_acc.clone()),
+                    (fresh_reg, fresh_reg_acc.clone()),
                     (cx_a, Account::default()),
                     (ALICE, system_account(1_000_000_000)),
                     (PAYER, system_account(10_000_000_000)),
@@ -2427,9 +2439,18 @@ fn redteam_regressions_phantom_pnl_perp_params_off_oracle_immutability_repay_and
     let mut cx_b_acc = find_acc(
         &mollusk
             .process_and_validate_instruction(
-                &ix_init_margin(reg2, cx_b, BOB, Some(PAYER), 88, MarginMode::Cross, 0, ""),
+                &ix_init_margin(
+                    fresh_reg,
+                    cx_b,
+                    BOB,
+                    Some(PAYER),
+                    88,
+                    MarginMode::Cross,
+                    0,
+                    "",
+                ),
                 &[
-                    (reg2, reg2_acc.clone()),
+                    (fresh_reg, fresh_reg_acc.clone()),
                     (cx_b, Account::default()),
                     (BOB, system_account(1_000_000_000)),
                     (PAYER, system_account(10_000_000_000)),
@@ -2448,29 +2469,29 @@ fn redteam_regressions_phantom_pnl_perp_params_off_oracle_immutability_repay_and
     ] {
         let ata = derive_ata_address(&owner, &USDC_MINT);
         let r = mollusk.process_and_validate_instruction(
-            &ix_deposit(reg2, m_key, owner, ata, usdc_v2, 0, amt),
+            &ix_deposit(fresh_reg, m_key, owner, ata, fresh_usdc_vault, 0, amt),
             &[
-                (reg2, reg2_acc.clone()),
+                (fresh_reg, fresh_reg_acc.clone()),
                 (m_key, m_acc.clone()),
                 (owner, system_account(1_000_000_000)),
                 (ata, spl_token_account(&USDC_MINT, &owner, 10_000)),
-                (usdc_v2, usdc_v2_acc.clone()),
+                (fresh_usdc_vault, fresh_usdc_vault_acc.clone()),
                 (PAYER, system_account(10_000_000_000)),
                 mollusk_svm::program::keyed_account_for_system_program(),
                 mollusk_token::keyed_account(),
             ],
             &[Check::success()],
         );
-        reg2_acc = find_acc(&r.resulting_accounts, &reg2).clone();
+        fresh_reg_acc = find_acc(&r.resulting_accounts, &fresh_reg).clone();
         *m_acc = find_acc(&r.resulting_accounts, &m_key).clone();
-        usdc_v2_acc = find_acc(&r.resulting_accounts, &usdc_v2).clone();
+        fresh_usdc_vault_acc = find_acc(&r.resulting_accounts, &fresh_usdc_vault).clone();
     }
 
     assert_rejected_custom(
         &mollusk,
-        &ix_trade_perp(reg2, cx_a, cx_b, ALICE, BOB, 8, 1, 500_000),
+        &ix_trade_perp(fresh_reg, cx_a, cx_b, ALICE, BOB, 8, 1, 500_000),
         &[
-            (reg2, reg2_acc.clone()),
+            (fresh_reg, fresh_reg_acc.clone()),
             (cx_a, cx_a_acc.clone()),
             (cx_b, cx_b_acc.clone()),
             (ALICE, system_account(1_000_000_000)),
@@ -2482,11 +2503,11 @@ fn redteam_regressions_phantom_pnl_perp_params_off_oracle_immutability_repay_and
         0,
     );
 
-    // 9. Codex regression: healthy leverage-cap-compliant account (price = 1_500_000, weights = 5_000,
+    // 9. Healthy leverage-cap-compliant account (price = 1_500_000, weights = 5_000,
     // cap = 6_000, quote = 2, long base = 2, entry = -3) CANNOT use risk-reducing exemption to breach cap!
     let r_m9 = mollusk.process_and_validate_instruction(
         &ix_upsert_market(
-            reg2,
+            fresh_reg,
             ADMIN,
             9,
             Pubkey::default(),
@@ -2501,19 +2522,19 @@ fn redteam_regressions_phantom_pnl_perp_params_off_oracle_immutability_repay_and
             None,
         ),
         &[
-            (reg2, reg2_acc.clone()),
+            (fresh_reg, fresh_reg_acc.clone()),
             (ADMIN, system_account(1_000_000_000)),
             (PAYER, system_account(10_000_000_000)),
             mollusk_svm::program::keyed_account_for_system_program(),
         ],
         &[Check::success()],
     );
-    reg2_acc = find_acc(&r_m9.resulting_accounts, &reg2).clone();
+    fresh_reg_acc = find_acc(&r_m9.resulting_accounts, &fresh_reg).clone();
 
-    let r_open2 = mollusk.process_and_validate_instruction(
-        &ix_trade_perp(reg2, cx_a, cx_b, ALICE, BOB, 9, 2, 1_500_000),
+    let r_open_cap = mollusk.process_and_validate_instruction(
+        &ix_trade_perp(fresh_reg, cx_a, cx_b, ALICE, BOB, 9, 2, 1_500_000),
         &[
-            (reg2, reg2_acc.clone()),
+            (fresh_reg, fresh_reg_acc.clone()),
             (cx_a, cx_a_acc),
             (cx_b, cx_b_acc),
             (ALICE, system_account(1_000_000_000)),
@@ -2523,16 +2544,16 @@ fn redteam_regressions_phantom_pnl_perp_params_off_oracle_immutability_repay_and
         ],
         &[Check::success()],
     );
-    cx_a_acc = find_acc(&r_open2.resulting_accounts, &cx_a).clone();
-    cx_b_acc = find_acc(&r_open2.resulting_accounts, &cx_b).clone();
+    cx_a_acc = find_acc(&r_open_cap.resulting_accounts, &cx_a).clone();
+    cx_b_acc = find_acc(&r_open_cap.resulting_accounts, &cx_b).clone();
 
     // Selling 1 unit at mark (1_500_000) floors quote credit to 1 -> equity = 1, notional = 2 (50% < 60% cap):
     // MUST BE REJECTED with LeverageCapExceeded (0x900B, 0 inner ix)!
     assert_rejected_custom(
         &mollusk,
-        &ix_trade_perp(reg2, cx_b, cx_a, BOB, ALICE, 9, 1, 1_500_000),
+        &ix_trade_perp(fresh_reg, cx_b, cx_a, BOB, ALICE, 9, 1, 1_500_000),
         &[
-            (reg2, reg2_acc),
+            (fresh_reg, fresh_reg_acc),
             (cx_b, cx_b_acc),
             (cx_a, cx_a_acc),
             (BOB, system_account(1_000_000_000)),
@@ -2614,7 +2635,7 @@ fn thirty_concurrent_positions_in_one_pda() {
             ));
         }
     }
-    let reg_view = MarketRegistry::open_verified(&reg_acc.data).unwrap();
+    let reg_view = open_verified::<MarketRegistry>(&reg_acc.data).unwrap();
     assert_eq!(reg_view.markets().unwrap().len().unwrap(), 16);
 
     // Initialize Alice & Bob V2 accounts.
@@ -2704,7 +2725,7 @@ fn thirty_concurrent_positions_in_one_pda() {
     // Deposit SOL (market 1) on Alice.
     let alice_sol = derive_ata_address(&ALICE, &SOL_MINT);
     let sol_vault = derive_ata_address(&reg, &SOL_MINT);
-    let r_s1 = mollusk.process_and_validate_instruction(
+    let sol_deposit_res = mollusk.process_and_validate_instruction(
         &ix_deposit(
             reg, alice_m, ALICE, alice_sol, sol_vault, SOL_MARKET, ONE_BASE,
         ),
@@ -2723,8 +2744,8 @@ fn thirty_concurrent_positions_in_one_pda() {
         ],
         &[Check::success()],
     );
-    reg_acc = find_acc(&r_s1.resulting_accounts, &reg).clone();
-    alice_acc = find_acc(&r_s1.resulting_accounts, &alice_m).clone();
+    reg_acc = find_acc(&sol_deposit_res.resulting_accounts, &reg).clone();
+    alice_acc = find_acc(&sol_deposit_res.resulting_accounts, &alice_m).clone();
 
     for (m_id, mint, vault_ata, vault_acc) in spot_mints {
         let alice_ata = derive_ata_address(&ALICE, &mint);
@@ -2772,7 +2793,7 @@ fn thirty_concurrent_positions_in_one_pda() {
         last_cu = r.compute_units_consumed;
     }
 
-    let final_v2 = MarginAccountV2::open_verified(&alice_acc.data).unwrap();
+    let final_v2 = open_verified::<MarginAccountV2>(&alice_acc.data).unwrap();
     assert_eq!(final_v2.spots().unwrap().len().unwrap(), 15);
     assert_eq!(final_v2.perps().unwrap().len().unwrap(), 15);
     assert_eq!(alice_acc.data.len(), 647);
@@ -2784,7 +2805,7 @@ fn thirty_concurrent_positions_in_one_pda() {
 }
 
 #[test]
-fn round_a_redteam_exploits_and_flat_perp_self_settle() {
+fn exploits_and_flat_perp_self_settle() {
     let mollusk = setup_mollusk();
     let (reg, mut reg_acc, usdc_vault, mut usdc_vault_acc, _sol_vault, _sol_vault_acc) =
         setup_registry_and_sol(&mollusk);
@@ -2804,7 +2825,7 @@ fn round_a_redteam_exploits_and_flat_perp_self_settle() {
         find_acc(&r.resulting_accounts, &m).clone()
     };
 
-    // 1. CRITICAL-1 Exploit A: Delta-neutral straddle (Sub A / Sub B / Sub C) cannot print
+    // 1. Delta-neutral straddle (Sub A / Sub B / Sub C) cannot print
     // unbacked Liquidate::Perp bonus when Sub A is bankrupt (equity <= 0 -> bonus == 0)!
     let (sub_a, _) = margin_pda(&reg, &ATTACKER, 0);
     let (sub_b, _) = margin_pda(&reg, &ATTACKER, 1);
@@ -2905,10 +2926,10 @@ fn round_a_redteam_exploits_and_flat_perp_self_settle() {
         &[Check::success()],
     );
     let sub_a_after =
-        MarginAccountV2::open_verified(&find_acc(&r_liq_bk.resulting_accounts, &sub_a).data)
+        open_verified::<MarginAccountV2>(&find_acc(&r_liq_bk.resulting_accounts, &sub_a).data)
             .unwrap();
     let sub_c_after =
-        MarginAccountV2::open_verified(&find_acc(&r_liq_bk.resulting_accounts, &sub_c).data)
+        open_verified::<MarginAccountV2>(&find_acc(&r_liq_bk.resulting_accounts, &sub_c).data)
             .unwrap();
     assert_eq!(
         sub_a_after
@@ -2931,7 +2952,7 @@ fn round_a_redteam_exploits_and_flat_perp_self_settle() {
         -(60 * ONE_USD as i64)
     );
 
-    // 2. CRITICAL-1 Exploit B + LOW-1: 0%-weight spot token ($100 nominal, 0 maint weight)
+    // 2. 0%-weight spot token ($100 nominal, 0 maint weight)
     // CANNOT back SettlePnl (0x9010) AND CANNOT mask off-oracle risk-reducing TradePerp bleed (0x900A)!
     let junk_mint = Pubkey::new_from_array([0xA9; 32]);
     let junk_vault = derive_ata_address(&reg, &junk_mint);
@@ -3000,7 +3021,7 @@ fn round_a_redteam_exploits_and_flat_perp_self_settle() {
     let bob_usdc = derive_ata_address(&BOB, &USDC_MINT);
 
     // Alice deposits $20 USDC + 1 JUNK ($100 nominal, 0% weight); Bob deposits $200 USDC.
-    let r_d1 = mollusk.process_and_validate_instruction(
+    let loser_usdc_deposit_res = mollusk.process_and_validate_instruction(
         &ix_deposit(reg, z_loser, ALICE, alice_usdc, usdc_vault, 0, 20 * ONE_USD),
         &[
             (reg, reg_acc.clone()),
@@ -3017,9 +3038,9 @@ fn round_a_redteam_exploits_and_flat_perp_self_settle() {
         ],
         &[Check::success()],
     );
-    reg_acc = find_acc(&r_d1.resulting_accounts, &reg).clone();
-    z_loser_acc = find_acc(&r_d1.resulting_accounts, &z_loser).clone();
-    usdc_vault_acc = find_acc(&r_d1.resulting_accounts, &usdc_vault).clone();
+    reg_acc = find_acc(&loser_usdc_deposit_res.resulting_accounts, &reg).clone();
+    z_loser_acc = find_acc(&loser_usdc_deposit_res.resulting_accounts, &z_loser).clone();
+    usdc_vault_acc = find_acc(&loser_usdc_deposit_res.resulting_accounts, &usdc_vault).clone();
 
     let r_dj = mollusk.process_and_validate_instruction(
         &ix_deposit(reg, z_loser, ALICE, alice_junk, junk_vault, 3, ONE_BASE),
@@ -3038,7 +3059,7 @@ fn round_a_redteam_exploits_and_flat_perp_self_settle() {
     reg_acc = find_acc(&r_dj.resulting_accounts, &reg).clone();
     z_loser_acc = find_acc(&r_dj.resulting_accounts, &z_loser).clone();
 
-    let r_d2 = mollusk.process_and_validate_instruction(
+    let winner_usdc_deposit_res = mollusk.process_and_validate_instruction(
         &ix_deposit(reg, z_win, BOB, bob_usdc, usdc_vault, 0, 200 * ONE_USD),
         &[
             (reg, reg_acc.clone()),
@@ -3052,9 +3073,9 @@ fn round_a_redteam_exploits_and_flat_perp_self_settle() {
         ],
         &[Check::success()],
     );
-    reg_acc = find_acc(&r_d2.resulting_accounts, &reg).clone();
-    z_win_acc = find_acc(&r_d2.resulting_accounts, &z_win).clone();
-    usdc_vault_acc = find_acc(&r_d2.resulting_accounts, &usdc_vault).clone();
+    reg_acc = find_acc(&winner_usdc_deposit_res.resulting_accounts, &reg).clone();
+    z_win_acc = find_acc(&winner_usdc_deposit_res.resulting_accounts, &z_win).clone();
+    usdc_vault_acc = find_acc(&winner_usdc_deposit_res.resulting_accounts, &usdc_vault).clone();
 
     // Open +1 SOL-PERP on Alice vs -1 on Bob @ $100, then crash SOL to $78 ->
     // Alice has +$20 USDC, 1 JUNK ($100 nominal, $0 maint), perp PnL = -$22, maint_req = $7.80 ->
@@ -3110,7 +3131,7 @@ fn round_a_redteam_exploits_and_flat_perp_self_settle() {
     );
     reg_acc = find_acc(&r_sol78.resulting_accounts, &reg).clone();
 
-    // LOW-1: Closing at -5% off-oracle ($75) bleeds $3 -> new_maint = 20 - 25 = -5 < 0 & equity drops 98 -> 95!
+    // Closing at -5% off-oracle ($75) bleeds $3 -> new_maint = 20 - 25 = -5 < 0 & equity drops 98 -> 95!
     // MUST BE REJECTED (0x900A, 0 inner ix) even though JUNK keeps nominal equity = +$95 > 0!
     assert_rejected_custom(
         &mollusk,
@@ -3137,7 +3158,7 @@ fn round_a_redteam_exploits_and_flat_perp_self_settle() {
         0,
     );
 
-    // CRITICAL-1 Exploit B: SettlePnl settles ONLY $20 USDC (`eval_spot_maint_e6`), NOT $22!
+    // SettlePnl settles ONLY $20 USDC (`eval_spot_maint_e6`), NOT $22!
     // 0%-weight JUNK contributes $0 backing!
     let r_zset = mollusk.process_and_validate_instruction(
         &ix_settle_pnl(reg, z_loser, z_win, None, SOL_MARKET, 100 * ONE_USD),
@@ -3150,7 +3171,7 @@ fn round_a_redteam_exploits_and_flat_perp_self_settle() {
     );
     z_loser_acc = find_acc(&r_zset.resulting_accounts, &z_loser).clone();
     z_win_acc = find_acc(&r_zset.resulting_accounts, &z_win).clone();
-    let zl_after = MarginAccountV2::open_verified(&z_loser_acc.data).unwrap();
+    let zl_after = open_verified::<MarginAccountV2>(&z_loser_acc.data).unwrap();
     assert!(zl_after
         .spots()
         .unwrap()
@@ -3170,7 +3191,7 @@ fn round_a_redteam_exploits_and_flat_perp_self_settle() {
         0,
     );
 
-    // 3. MEDIUM-1: UpsertMarket rejects excessive single-tick funding jump (|diff| > price_e6)!
+    // 3. UpsertMarket rejects excessive single-tick funding jump (|diff| > price_e6)!
     assert_rejected_custom(
         &mollusk,
         &ix_upsert_market(
@@ -3198,7 +3219,7 @@ fn round_a_redteam_exploits_and_flat_perp_self_settle() {
         0,
     );
 
-    // 4. HIGH-1: 1.5 SOL funding tick (+1 micro-USDC/SOL) -> long gets -2, short gets +1 ->
+    // 4. 1.5 SOL funding tick (+1 micro-USDC/SOL) -> long gets -2, short gets +1 ->
     // round-trip flatten -> pairwise SettlePnl settles 1 -> long still has flat perp (-1 dust) ->
     // owner-signed SettlePnl flat-perp self-settle clears it -> Withdraw -> CloseMargin SUCCEEDS!
     let (f_long, _) = margin_pda(&reg, &ALICE, 71);
@@ -3228,7 +3249,7 @@ fn round_a_redteam_exploits_and_flat_perp_self_settle() {
         usdc_vault_acc = find_acc(&r.resulting_accounts, &usdc_vault).clone();
     }
     // Open 1.5 SOL @ $78
-    let r_f1 = mollusk.process_and_validate_instruction(
+    let funding_open_res = mollusk.process_and_validate_instruction(
         &ix_trade_perp(
             reg,
             f_long,
@@ -3250,8 +3271,8 @@ fn round_a_redteam_exploits_and_flat_perp_self_settle() {
         ],
         &[Check::success()],
     );
-    f_long_acc = find_acc(&r_f1.resulting_accounts, &f_long).clone();
-    f_short_acc = find_acc(&r_f1.resulting_accounts, &f_short).clone();
+    f_long_acc = find_acc(&funding_open_res.resulting_accounts, &f_long).clone();
+    f_short_acc = find_acc(&funding_open_res.resulting_accounts, &f_short).clone();
 
     // Tick cum_funding by +1 micro-USDC/SOL: long delta = floor(-1.5) = -2, short delta = floor(+1.5) = +1!
     let r_tick = mollusk.process_and_validate_instruction(
@@ -3281,7 +3302,7 @@ fn round_a_redteam_exploits_and_flat_perp_self_settle() {
     reg_acc = find_acc(&r_tick.resulting_accounts, &reg).clone();
 
     // Round-trip flatten 1.5 SOL @ $78 -> long has (0, -2), short has (0, +1).
-    let r_f2 = mollusk.process_and_validate_instruction(
+    let funding_close_res = mollusk.process_and_validate_instruction(
         &ix_trade_perp(
             reg,
             f_short,
@@ -3303,8 +3324,8 @@ fn round_a_redteam_exploits_and_flat_perp_self_settle() {
         ],
         &[Check::success()],
     );
-    f_long_acc = find_acc(&r_f2.resulting_accounts, &f_long).clone();
-    f_short_acc = find_acc(&r_f2.resulting_accounts, &f_short).clone();
+    f_long_acc = find_acc(&funding_close_res.resulting_accounts, &f_long).clone();
+    f_short_acc = find_acc(&funding_close_res.resulting_accounts, &f_short).clone();
 
     // Pairwise SettlePnl settles 1 micro-USDC -> short is now clean, long still has unmatchable (0, -1)!
     let r_fp = mollusk.process_and_validate_instruction(
@@ -3332,7 +3353,7 @@ fn round_a_redteam_exploits_and_flat_perp_self_settle() {
     );
     reg_acc = find_acc(&r_self.resulting_accounts, &reg).clone();
     f_long_acc = find_acc(&r_self.resulting_accounts, &f_long).clone();
-    let fl_v2 = MarginAccountV2::open_verified(&f_long_acc.data).unwrap();
+    let fl_v2 = open_verified::<MarginAccountV2>(&f_long_acc.data).unwrap();
     assert!(fl_v2.perps().unwrap().is_empty().unwrap());
     let rem_usdc = fl_v2
         .spots()
@@ -3373,7 +3394,7 @@ fn round_a_redteam_exploits_and_flat_perp_self_settle() {
     );
     assert_eq!(find_acc(&r_fcl.resulting_accounts, &f_long).lamports, 0);
 
-    // 5. HIGH-2: Organic ETH ($1,670, maint_asset_w = 9_000, liq_bonus = 500) / USDC dust liquidation:
+    // 5. Organic ETH ($1,670, maint_asset_w = 9_000, liq_bonus = 500) / USDC dust liquidation:
     // Borrower deposits 1 micro-ETH @ $2,000, borrows 1,580 micro-USDC -> ETH drops to $1,670 ->
     // maint = 1,503 - 1,580 = -77 < 0; raw_seize = 0, yet 100% debt repay clears BOTH to 0!
     let eth_vault = derive_ata_address(&reg, &ETH_MINT);
@@ -3485,7 +3506,7 @@ fn round_a_redteam_exploits_and_flat_perp_self_settle() {
         &[Check::success()],
     );
     let dust_final =
-        MarginAccountV2::open_verified(&find_acc(&r_dliq.resulting_accounts, &dust_m).data)
+        open_verified::<MarginAccountV2>(&find_acc(&r_dliq.resulting_accounts, &dust_m).data)
             .unwrap();
     assert!(dust_final
         .spots()
@@ -3505,7 +3526,7 @@ fn round_a_redteam_exploits_and_flat_perp_self_settle() {
     );
     assert!(dust_final.perps().unwrap().is_empty().unwrap());
 
-    // 6. Round B regressions on `ix_settle_flat_perp`:
+    // 6. Regressions on `ix_settle_flat_perp`:
     //    (a) `min_payout` slippage guard blocks front-run surplus drain (`InsufficientVaultLiquidity`)
     //        and leaves `perps[SOL_MARKET]` intact!
     //    (b) Positive flat-perp write-off (`paid < claim`) enforces `check_healthy_with_cap`,
@@ -3585,7 +3606,7 @@ fn round_a_redteam_exploits_and_flat_perp_self_settle() {
 
     // Alice opens +1 SOL-PERP vs Bob @ $100, SOL rallies to $110, Alice closes @ $110 ->
     // Alice now holds flat positive perp `base = 0, quote_entry = +$10`!
-    let r_o1 = mollusk.process_and_validate_instruction(
+    let flat_open_res = mollusk.process_and_validate_instruction(
         &ix_trade_perp(
             reg_b,
             win_m,
@@ -3607,8 +3628,8 @@ fn round_a_redteam_exploits_and_flat_perp_self_settle() {
         ],
         &[Check::success()],
     );
-    win_acc = find_acc(&r_o1.resulting_accounts, &win_m).clone();
-    lose_acc = find_acc(&r_o1.resulting_accounts, &lose_m).clone();
+    win_acc = find_acc(&flat_open_res.resulting_accounts, &win_m).clone();
+    lose_acc = find_acc(&flat_open_res.resulting_accounts, &lose_m).clone();
 
     let r_s110 = mollusk.process_and_validate_instruction(
         &ix_upsert_market(
@@ -3636,7 +3657,7 @@ fn round_a_redteam_exploits_and_flat_perp_self_settle() {
     );
     reg_b_acc = find_acc(&r_s110.resulting_accounts, &reg_b).clone();
 
-    let r_c1 = mollusk.process_and_validate_instruction(
+    let flat_close_res = mollusk.process_and_validate_instruction(
         &ix_trade_perp(
             reg_b,
             lose_m,
@@ -3658,7 +3679,7 @@ fn round_a_redteam_exploits_and_flat_perp_self_settle() {
         ],
         &[Check::success()],
     );
-    win_acc = find_acc(&r_c1.resulting_accounts, &win_m).clone();
+    win_acc = find_acc(&flat_close_res.resulting_accounts, &win_m).clone();
 
     // (a) Vault surplus == 0 < claim ($10): calling flat-perp self-settle with `min_payout = $10`
     // MUST FAIL with `InsufficientVaultLiquidity` (0x9009, 0 inner ix), keeping +$10 perp intact!
@@ -3754,7 +3775,7 @@ fn round_a_redteam_exploits_and_flat_perp_self_settle() {
 }
 
 #[test]
-fn round_c_flat_perp_shield_and_fair_spot_conversion_regressions() {
+fn flat_perp_shield_and_fair_spot_conversion_regressions() {
     let mollusk = setup_mollusk();
     let (reg, mut reg_acc, usdc_vault, mut usdc_vault_acc, sol_vault, mut sol_vault_acc) =
         setup_registry_and_sol(&mollusk);
@@ -3832,7 +3853,7 @@ fn round_c_flat_perp_shield_and_fair_spot_conversion_regressions() {
         find_acc(&r.resulting_accounts, &m).clone()
     };
 
-    // 1. Round C [HIGH]: Unbacked flat positive perp (+$3,200 SOL-PERP) does NOT shield
+    // 1. Unbacked flat positive perp (+$3,200 SOL-PERP) does NOT shield
     // underwater spot borrow (6 ETH @ $850 vs -$6,400 USDC) from Liquidate::Spot AND does NOT
     // poison-pill Liquidate::Spot bankruptcy absorption after all 6 ETH is seized!
     let (sh_m, _) = margin_pda(&reg, &ALICE, 90);
@@ -3943,7 +3964,7 @@ fn round_c_flat_perp_shield_and_fair_spot_conversion_regressions() {
 
     // Alice opens +32 SOL-PERP vs Bob @ $100, SOL rallies to $200, Alice closes @ $200 ->
     // Alice holds unsettled flat positive perp `+$3,200`!
-    let r_t1 = mollusk.process_and_validate_instruction(
+    let shield_open_res = mollusk.process_and_validate_instruction(
         &ix_trade_perp(
             reg,
             sh_m,
@@ -3965,8 +3986,8 @@ fn round_c_flat_perp_shield_and_fair_spot_conversion_regressions() {
         ],
         &[Check::success()],
     );
-    sh_acc = find_acc(&r_t1.resulting_accounts, &sh_m).clone();
-    liq_acc = find_acc(&r_t1.resulting_accounts, &liq_m).clone();
+    sh_acc = find_acc(&shield_open_res.resulting_accounts, &sh_m).clone();
+    liq_acc = find_acc(&shield_open_res.resulting_accounts, &liq_m).clone();
 
     let r_s200 = mollusk.process_and_validate_instruction(
         &ix_upsert_market(
@@ -3994,7 +4015,7 @@ fn round_c_flat_perp_shield_and_fair_spot_conversion_regressions() {
     );
     reg_acc = find_acc(&r_s200.resulting_accounts, &reg).clone();
 
-    let r_t2 = mollusk.process_and_validate_instruction(
+    let shield_close_res = mollusk.process_and_validate_instruction(
         &ix_trade_perp(
             reg,
             liq_m,
@@ -4016,8 +4037,8 @@ fn round_c_flat_perp_shield_and_fair_spot_conversion_regressions() {
         ],
         &[Check::success()],
     );
-    sh_acc = find_acc(&r_t2.resulting_accounts, &sh_m).clone();
-    liq_acc = find_acc(&r_t2.resulting_accounts, &liq_m).clone();
+    sh_acc = find_acc(&shield_close_res.resulting_accounts, &sh_m).clone();
+    liq_acc = find_acc(&shield_close_res.resulting_accounts, &liq_m).clone();
 
     // ETH crashes to $850 -> 6 ETH spot maint = $4,590 vs -$6,400 USDC -> maint = -$1,810 < 0!
     // Unsettled +$3,200 flat perp contributes 0 maint and CANNOT shield Alice!
@@ -4077,7 +4098,8 @@ fn round_c_flat_perp_shield_and_fair_spot_conversion_regressions() {
     );
     liq_acc = find_acc(&r_sh_bk.resulting_accounts, &liq_m).clone();
     let sh_final =
-        MarginAccountV2::open_verified(&find_acc(&r_sh_bk.resulting_accounts, &sh_m).data).unwrap();
+        open_verified::<MarginAccountV2>(&find_acc(&r_sh_bk.resulting_accounts, &sh_m).data)
+            .unwrap();
     assert!(sh_final.spots().unwrap().is_empty().unwrap());
 
     // Reset SOL @ $100, ETH @ $2,000 for spot conversion tests below.
@@ -4112,7 +4134,7 @@ fn round_c_flat_perp_shield_and_fair_spot_conversion_regressions() {
         reg_acc = find_acc(&r.resulting_accounts, &reg).clone();
     }
 
-    // 2. Round C [MEDIUM-a]: Flooring boundary (1 micro-ETH @ $1,671.111 vs -1,503 micro-USDC
+    // 2. Flooring boundary (1 micro-ETH @ $1,671.111 vs -1,503 micro-USDC
     // + underwater perp) succeeds at fair `repay = 1,592` micro-USDC!
     let (fb_m, _) = margin_pda(&reg, &CHARLIE, 91);
     let mut fb_acc = init_v2(fb_m, CHARLIE, 91, &reg_acc);
@@ -4244,7 +4266,7 @@ fn round_c_flat_perp_shield_and_fair_spot_conversion_regressions() {
     );
     liq_acc = find_acc(&r_fbl.resulting_accounts, &liq_m).clone();
     let fb_v2 =
-        MarginAccountV2::open_verified(&find_acc(&r_fbl.resulting_accounts, &fb_m).data).unwrap();
+        open_verified::<MarginAccountV2>(&find_acc(&r_fbl.resulting_accounts, &fb_m).data).unwrap();
     assert_eq!(
         fb_v2
             .spots()
@@ -4256,7 +4278,7 @@ fn round_c_flat_perp_shield_and_fair_spot_conversion_regressions() {
         93
     );
 
-    // 3. Round C [MEDIUM-b]: Multi-debt pure-spot deadlock (zero-USDC variant: 2 micro-ETH
+    // 3. Multi-debt pure-spot deadlock (zero-USDC variant: 2 micro-ETH
     // @ $1,670 vs -32 micro-SOL @ $100 -> NO USDC slot! Exercises borrower 10 B pre-grow!)
     for (mid, mint, px) in [
         (SOL_MARKET, SOL_MINT, 100 * ONE_USD),
@@ -4372,7 +4394,7 @@ fn round_c_flat_perp_shield_and_fair_spot_conversion_regressions() {
     );
     md_acc = find_acc(&r_conv.resulting_accounts, &md_m).clone();
     liq_acc = find_acc(&r_conv.resulting_accounts, &liq_m).clone();
-    let md_mid = MarginAccountV2::open_verified(&md_acc.data).unwrap();
+    let md_mid = open_verified::<MarginAccountV2>(&md_acc.data).unwrap();
     assert_eq!(
         md_mid
             .spots()
@@ -4409,7 +4431,7 @@ fn round_c_flat_perp_shield_and_fair_spot_conversion_regressions() {
     );
     liq_acc = find_acc(&r_sol_clr.resulting_accounts, &liq_m).clone();
     let md_after =
-        MarginAccountV2::open_verified(&find_acc(&r_sol_clr.resulting_accounts, &md_m).data)
+        open_verified::<MarginAccountV2>(&find_acc(&r_sol_clr.resulting_accounts, &md_m).data)
             .unwrap();
     assert!(
         md_after
@@ -4422,7 +4444,7 @@ fn round_c_flat_perp_shield_and_fair_spot_conversion_regressions() {
             > -26
     );
 
-    // 4. Round C [MEDIUM-c]: 0%-weight collateral (1 atom @ $1.00/atom, 20% bonus, -1 micro-USDC):
+    // 4. 0%-weight collateral (1 atom @ $1.00/atom, 20% bonus, -1 micro-USDC):
     // Liquidate with max_repay = 1 REJECTED (0x9012, 0 inner ix — NO 1,000,000x over-seizure!),
     // succeeds ONLY at fair repay = 833,334 micro-USDC!
     let (zw_m, _) = margin_pda(&reg, &CHARLIE, 93);
@@ -4546,7 +4568,8 @@ fn round_c_flat_perp_shield_and_fair_spot_conversion_regressions() {
     );
     liq_acc = find_acc(&r_zw_ok.resulting_accounts, &liq_m).clone();
     let zw_final =
-        MarginAccountV2::open_verified(&find_acc(&r_zw_ok.resulting_accounts, &zw_m).data).unwrap();
+        open_verified::<MarginAccountV2>(&find_acc(&r_zw_ok.resulting_accounts, &zw_m).data)
+            .unwrap();
     assert_eq!(
         zw_final
             .spots()
@@ -4564,7 +4587,7 @@ fn round_c_flat_perp_shield_and_fair_spot_conversion_regressions() {
         .unwrap()
         .is_none());
 
-    // 5. Round D [HIGH]: Compound double-bonus ping-pong (100 COLL @ $0.90/atom 20%-bonus vs
+    // 5. Compound double-bonus ping-pong (100 COLL @ $0.90/atom 20%-bonus vs
     // -$55 DEBT @ $1.00/atom 20%-bonus, 0 USDC): Leg 1 Liquidate(QUOTE, COLL) charges exact
     // $0.90 (0% bonus, $0 equity loss), blocking 44% stacked bonus drain!
     let coll20_mint = Pubkey::new_from_array([0xAB; 32]);
@@ -4707,7 +4730,7 @@ fn round_c_flat_perp_shield_and_fair_spot_conversion_regressions() {
         &[Check::success()],
     );
     let pp_after =
-        MarginAccountV2::open_verified(&find_acc(&r_pp_leg1.resulting_accounts, &pp_m).data)
+        open_verified::<MarginAccountV2>(&find_acc(&r_pp_leg1.resulting_accounts, &pp_m).data)
             .unwrap();
     assert_eq!(
         pp_after
@@ -4732,7 +4755,7 @@ fn round_c_flat_perp_shield_and_fair_spot_conversion_regressions() {
 }
 
 #[test]
-fn round_e_cross_market_surplus_recovery_and_zero_w_multi_atom_conversion() {
+fn cross_market_surplus_recovery_and_zero_w_multi_atom_conversion() {
     let mollusk = setup_mollusk();
     let (reg, mut reg_acc, usdc_vault, mut usdc_vault_acc, _sol_vault, _sol_vault_acc) =
         setup_registry_and_sol(&mollusk);
@@ -4826,7 +4849,7 @@ fn round_e_cross_market_surplus_recovery_and_zero_w_multi_atom_conversion() {
     };
 
     // =========================================================================
-    // 1. Round E [HIGH-1]: Cross-Market Surplus Drain Recovery
+    // 1. Cross-Market Surplus Drain Recovery
     // =========================================================================
     let (alice_m, _) = margin_pda(&reg, &ALICE, 100);
     let (bob_m, _) = margin_pda(&reg, &BOB, 100);
@@ -4890,7 +4913,7 @@ fn round_e_cross_market_surplus_recovery_and_zero_w_multi_atom_conversion() {
         usdc_vault_acc = find_acc(&r.resulting_accounts, &usdc_vault).clone();
     }
 
-    let r_de1 = mollusk.process_and_validate_instruction(
+    let eth_open_res = mollusk.process_and_validate_instruction(
         &ix_trade_perp(
             reg,
             dave_m,
@@ -4912,10 +4935,10 @@ fn round_e_cross_market_surplus_recovery_and_zero_w_multi_atom_conversion() {
         ],
         &[Check::success()],
     );
-    dave_acc = find_acc(&r_de1.resulting_accounts, &dave_m).clone();
-    eve_acc = find_acc(&r_de1.resulting_accounts, &eve_m).clone();
+    dave_acc = find_acc(&eth_open_res.resulting_accounts, &dave_m).clone();
+    eve_acc = find_acc(&eth_open_res.resulting_accounts, &eve_m).clone();
 
-    let r_ab1 = mollusk.process_and_validate_instruction(
+    let sol_open_res = mollusk.process_and_validate_instruction(
         &ix_trade_perp(
             reg,
             bob_m,
@@ -4937,8 +4960,8 @@ fn round_e_cross_market_surplus_recovery_and_zero_w_multi_atom_conversion() {
         ],
         &[Check::success()],
     );
-    bob_acc = find_acc(&r_ab1.resulting_accounts, &bob_m).clone();
-    alice_acc = find_acc(&r_ab1.resulting_accounts, &alice_m).clone();
+    bob_acc = find_acc(&sol_open_res.resulting_accounts, &bob_m).clone();
+    alice_acc = find_acc(&sol_open_res.resulting_accounts, &alice_m).clone();
 
     for (mid, mint, px) in [
         (ETH_MARKET, ETH_MINT, 1_830 * ONE_USD),
@@ -4971,7 +4994,7 @@ fn round_e_cross_market_surplus_recovery_and_zero_w_multi_atom_conversion() {
         reg_acc = find_acc(&r.resulting_accounts, &reg).clone();
     }
 
-    let r_de2 = mollusk.process_and_validate_instruction(
+    let eth_close_res = mollusk.process_and_validate_instruction(
         &ix_trade_perp(
             reg,
             eve_m,
@@ -4993,10 +5016,10 @@ fn round_e_cross_market_surplus_recovery_and_zero_w_multi_atom_conversion() {
         ],
         &[Check::success()],
     );
-    dave_acc = find_acc(&r_de2.resulting_accounts, &dave_m).clone();
-    eve_acc = find_acc(&r_de2.resulting_accounts, &eve_m).clone();
+    dave_acc = find_acc(&eth_close_res.resulting_accounts, &dave_m).clone();
+    eve_acc = find_acc(&eth_close_res.resulting_accounts, &eve_m).clone();
 
-    let r_ab2 = mollusk.process_and_validate_instruction(
+    let sol_close_res = mollusk.process_and_validate_instruction(
         &ix_trade_perp(
             reg,
             alice_m,
@@ -5018,8 +5041,8 @@ fn round_e_cross_market_surplus_recovery_and_zero_w_multi_atom_conversion() {
         ],
         &[Check::success()],
     );
-    bob_acc = find_acc(&r_ab2.resulting_accounts, &bob_m).clone();
-    alice_acc = find_acc(&r_ab2.resulting_accounts, &alice_m).clone();
+    bob_acc = find_acc(&sol_close_res.resulting_accounts, &bob_m).clone();
+    alice_acc = find_acc(&sol_close_res.resulting_accounts, &alice_m).clone();
 
     // Keeper CANNOT touch positive Bob (Unauthorized), while flat negative perps (Dave) are
     // permissionlessly realizable up to `spot_maint` just like bilateral `SettlePnl`!
@@ -5049,7 +5072,7 @@ fn round_e_cross_market_surplus_recovery_and_zero_w_multi_atom_conversion() {
     );
     reg_acc = find_acc(&r_dave_s.resulting_accounts, &reg).clone();
 
-    // Round H: Bob on SOL-PERP CANNOT steal Dave's ETH-PERP surplus (SOL.perp_surplus_e6 == 0)!
+    // Bob on SOL-PERP CANNOT steal Dave's ETH-PERP surplus (SOL.perp_surplus_e6 == 0)!
     assert_rejected_custom(
         &mollusk,
         &ix_settle_flat_perp(
@@ -5092,7 +5115,7 @@ fn round_e_cross_market_surplus_recovery_and_zero_w_multi_atom_conversion() {
     );
     reg_acc = find_acc(&r_eve_claim.resulting_accounts, &reg).clone();
     let eve_final =
-        MarginAccountV2::open_verified(&find_acc(&r_eve_claim.resulting_accounts, &eve_m).data)
+        open_verified::<MarginAccountV2>(&find_acc(&r_eve_claim.resulting_accounts, &eve_m).data)
             .unwrap();
     assert_eq!(
         eve_final
@@ -5123,7 +5146,7 @@ fn round_e_cross_market_surplus_recovery_and_zero_w_multi_atom_conversion() {
     reg_acc = find_acc(&r_keep_realize.resulting_accounts, &reg).clone();
     alice_acc = find_acc(&r_keep_realize.resulting_accounts, &alice_m).clone();
     assert!(alice_acc.lamports >= alice_lamps_before);
-    let a_mid = MarginAccountV2::open_verified(&alice_acc.data).unwrap();
+    let a_mid = open_verified::<MarginAccountV2>(&alice_acc.data).unwrap();
     assert_eq!(
         a_mid
             .spots()
@@ -5217,7 +5240,7 @@ fn round_e_cross_market_surplus_recovery_and_zero_w_multi_atom_conversion() {
     );
     reg_acc = find_acc(&r_bob_claim.resulting_accounts, &reg).clone();
     let bob_final =
-        MarginAccountV2::open_verified(&find_acc(&r_bob_claim.resulting_accounts, &bob_m).data)
+        open_verified::<MarginAccountV2>(&find_acc(&r_bob_claim.resulting_accounts, &bob_m).data)
             .unwrap();
     assert_eq!(
         bob_final
@@ -5231,7 +5254,7 @@ fn round_e_cross_market_surplus_recovery_and_zero_w_multi_atom_conversion() {
     );
 
     // =========================================================================
-    // 2. Round E [HIGH-2]: 0%-Weight Multi-Atom Oracle Conversion ($1.00 & $0.10)
+    // 2. 0%-Weight Multi-Atom Oracle Conversion ($1.00 & $0.10)
     // =========================================================================
     let (m_alice, _) = margin_pda(&reg, &ALICE, 101);
     let (m_bob, _) = margin_pda(&reg, &BOB, 101);
@@ -5302,7 +5325,7 @@ fn round_e_cross_market_surplus_recovery_and_zero_w_multi_atom_conversion() {
         usdc_vault_acc = find_acc(&r.resulting_accounts, &usdc_vault).clone();
     }
 
-    let r_m_tr1 = mollusk.process_and_validate_instruction(
+    let meme_open_res = mollusk.process_and_validate_instruction(
         &ix_trade_perp(
             reg,
             m_alice,
@@ -5324,8 +5347,8 @@ fn round_e_cross_market_surplus_recovery_and_zero_w_multi_atom_conversion() {
         ],
         &[Check::success()],
     );
-    m_alice_acc = find_acc(&r_m_tr1.resulting_accounts, &m_alice).clone();
-    m_bob_acc = find_acc(&r_m_tr1.resulting_accounts, &m_bob).clone();
+    m_alice_acc = find_acc(&meme_open_res.resulting_accounts, &m_alice).clone();
+    m_bob_acc = find_acc(&meme_open_res.resulting_accounts, &m_bob).clone();
 
     let r_sol50 = mollusk.process_and_validate_instruction(
         &ix_upsert_market(
@@ -5353,7 +5376,7 @@ fn round_e_cross_market_surplus_recovery_and_zero_w_multi_atom_conversion() {
     );
     reg_acc = find_acc(&r_sol50.resulting_accounts, &reg).clone();
 
-    let r_m_tr2 = mollusk.process_and_validate_instruction(
+    let meme_close_res = mollusk.process_and_validate_instruction(
         &ix_trade_perp(
             reg,
             m_bob,
@@ -5375,10 +5398,10 @@ fn round_e_cross_market_surplus_recovery_and_zero_w_multi_atom_conversion() {
         ],
         &[Check::success()],
     );
-    m_alice_acc = find_acc(&r_m_tr2.resulting_accounts, &m_alice).clone();
-    m_bob_acc = find_acc(&r_m_tr2.resulting_accounts, &m_bob).clone();
+    m_alice_acc = find_acc(&meme_close_res.resulting_accounts, &m_alice).clone();
+    m_bob_acc = find_acc(&meme_close_res.resulting_accounts, &m_bob).clone();
 
-    let r_m_s0 = mollusk.process_and_validate_instruction(
+    let meme_settle_initial_res = mollusk.process_and_validate_instruction(
         &ix_settle_pnl(reg, m_alice, m_bob, None, SOL_MARKET, 600 * ONE_USD),
         &[
             (reg, reg_acc.clone()),
@@ -5387,8 +5410,8 @@ fn round_e_cross_market_surplus_recovery_and_zero_w_multi_atom_conversion() {
         ],
         &[Check::success()],
     );
-    m_alice_acc = find_acc(&r_m_s0.resulting_accounts, &m_alice).clone();
-    m_bob_acc = find_acc(&r_m_s0.resulting_accounts, &m_bob).clone();
+    m_alice_acc = find_acc(&meme_settle_initial_res.resulting_accounts, &m_alice).clone();
+    m_bob_acc = find_acc(&meme_settle_initial_res.resulting_accounts, &m_bob).clone();
 
     // 1 SINGLE TX converts 200 MEME1 ($1.00) -> +$200 USDC at exact 0% bonus!
     let r_conv_m1 = mollusk.process_and_validate_instruction(
@@ -5405,9 +5428,10 @@ fn round_e_cross_market_surplus_recovery_and_zero_w_multi_atom_conversion() {
     );
     m_alice_acc = find_acc(&r_conv_m1.resulting_accounts, &m_alice).clone();
     charlie_acc = find_acc(&r_conv_m1.resulting_accounts, &charlie_m).clone();
-    let ma_1 = MarginAccountV2::open_verified(&m_alice_acc.data).unwrap();
+    let alice_after_first_conv = open_verified::<MarginAccountV2>(&m_alice_acc.data).unwrap();
     assert_eq!(
-        ma_1.spots()
+        alice_after_first_conv
+            .spots()
             .unwrap()
             .get(&QUOTE_MARKET_ID)
             .unwrap()
@@ -5416,7 +5440,8 @@ fn round_e_cross_market_surplus_recovery_and_zero_w_multi_atom_conversion() {
         (200 * ONE_USD) as i64
     );
     assert_eq!(
-        ma_1.spots()
+        alice_after_first_conv
+            .spots()
             .unwrap()
             .get(&MarketId(6))
             .unwrap()
@@ -5425,7 +5450,7 @@ fn round_e_cross_market_surplus_recovery_and_zero_w_multi_atom_conversion() {
         (800 * ONE_BASE) as i64
     );
 
-    let r_m_s1 = mollusk.process_and_validate_instruction(
+    let meme_settle_after_m1_res = mollusk.process_and_validate_instruction(
         &ix_settle_pnl(reg, m_alice, m_bob, None, SOL_MARKET, 200 * ONE_USD),
         &[
             (reg, reg_acc.clone()),
@@ -5434,8 +5459,8 @@ fn round_e_cross_market_surplus_recovery_and_zero_w_multi_atom_conversion() {
         ],
         &[Check::success()],
     );
-    m_alice_acc = find_acc(&r_m_s1.resulting_accounts, &m_alice).clone();
-    m_bob_acc = find_acc(&r_m_s1.resulting_accounts, &m_bob).clone();
+    m_alice_acc = find_acc(&meme_settle_after_m1_res.resulting_accounts, &m_alice).clone();
+    m_bob_acc = find_acc(&meme_settle_after_m1_res.resulting_accounts, &m_bob).clone();
 
     // 1 SINGLE TX converts 2,000 sub-$1 MEME10C ($0.10) -> +$200 USDC at exact 0% bonus (0 overpayment)!
     let r_conv_mc = mollusk.process_and_validate_instruction(
@@ -5451,9 +5476,10 @@ fn round_e_cross_market_surplus_recovery_and_zero_w_multi_atom_conversion() {
         &[Check::success()],
     );
     m_alice_acc = find_acc(&r_conv_mc.resulting_accounts, &m_alice).clone();
-    let ma_2 = MarginAccountV2::open_verified(&m_alice_acc.data).unwrap();
+    let alice_after_second_conv = open_verified::<MarginAccountV2>(&m_alice_acc.data).unwrap();
     assert_eq!(
-        ma_2.spots()
+        alice_after_second_conv
+            .spots()
             .unwrap()
             .get(&QUOTE_MARKET_ID)
             .unwrap()
@@ -5462,7 +5488,8 @@ fn round_e_cross_market_surplus_recovery_and_zero_w_multi_atom_conversion() {
         (200 * ONE_USD) as i64
     );
     assert_eq!(
-        ma_2.spots()
+        alice_after_second_conv
+            .spots()
             .unwrap()
             .get(&MarketId(7))
             .unwrap()
@@ -5471,13 +5498,15 @@ fn round_e_cross_market_surplus_recovery_and_zero_w_multi_atom_conversion() {
         (8_000 * ONE_BASE) as i64
     );
 
-    let r_m_s2 = mollusk.process_and_validate_instruction(
+    let meme_settle_final_res = mollusk.process_and_validate_instruction(
         &ix_settle_pnl(reg, m_alice, m_bob, None, SOL_MARKET, 200 * ONE_USD),
         &[(reg, reg_acc), (m_alice, m_alice_acc), (m_bob, m_bob_acc)],
         &[Check::success()],
     );
-    let mb_final =
-        MarginAccountV2::open_verified(&find_acc(&r_m_s2.resulting_accounts, &m_bob).data).unwrap();
+    let mb_final = open_verified::<MarginAccountV2>(
+        &find_acc(&meme_settle_final_res.resulting_accounts, &m_bob).data,
+    )
+    .unwrap();
     assert_eq!(
         mb_final
             .spots()
@@ -5491,7 +5520,7 @@ fn round_e_cross_market_surplus_recovery_and_zero_w_multi_atom_conversion() {
 }
 
 #[test]
-fn round_f_multi_perp_deadlock_recovery() {
+fn multi_perp_deadlock_recovery() {
     let mollusk = setup_mollusk();
     let (reg, mut reg_acc, usdc_vault, mut usdc_vault_acc, _sol_vault, _sol_vault_acc) =
         setup_registry_and_sol(&mollusk);
@@ -5579,7 +5608,7 @@ fn round_f_multi_perp_deadlock_recovery() {
     }
 
     // Alice opens +10 SOL-PERP @ $100 vs Bob AND +1 ETH-PERP @ $1,000 vs Charlie (init_req = $400 <= $500).
-    let r_t1 = mollusk.process_and_validate_instruction(
+    let sol_perp_open_res = mollusk.process_and_validate_instruction(
         &ix_trade_perp(
             reg,
             a_m,
@@ -5601,10 +5630,10 @@ fn round_f_multi_perp_deadlock_recovery() {
         ],
         &[Check::success()],
     );
-    a_acc = find_acc(&r_t1.resulting_accounts, &a_m).clone();
-    b_acc = find_acc(&r_t1.resulting_accounts, &b_m).clone();
+    a_acc = find_acc(&sol_perp_open_res.resulting_accounts, &a_m).clone();
+    b_acc = find_acc(&sol_perp_open_res.resulting_accounts, &b_m).clone();
 
-    let r_t2 = mollusk.process_and_validate_instruction(
+    let eth_perp_open_res = mollusk.process_and_validate_instruction(
         &ix_trade_perp(
             reg,
             a_m,
@@ -5626,8 +5655,8 @@ fn round_f_multi_perp_deadlock_recovery() {
         ],
         &[Check::success()],
     );
-    a_acc = find_acc(&r_t2.resulting_accounts, &a_m).clone();
-    c_acc = find_acc(&r_t2.resulting_accounts, &c_m).clone();
+    a_acc = find_acc(&eth_perp_open_res.resulting_accounts, &a_m).clone();
+    c_acc = find_acc(&eth_perp_open_res.resulting_accounts, &c_m).clone();
 
     // Crash SOL to $40 (-$600) AND ETH to $400 (-$600) -> BOTH perps deeply underwater!
     for (mid, mint, px) in [
@@ -5678,7 +5707,7 @@ fn round_f_multi_perp_deadlock_recovery() {
     a_acc = find_acc(&r_sc.resulting_accounts, &a_m).clone();
     c_acc = find_acc(&r_sc.resulting_accounts, &c_m).clone();
 
-    let a_post = MarginAccountV2::open_verified(&a_acc.data).unwrap();
+    let a_post = open_verified::<MarginAccountV2>(&a_acc.data).unwrap();
     assert!(a_post
         .spots()
         .unwrap()
@@ -5686,7 +5715,7 @@ fn round_f_multi_perp_deadlock_recovery() {
         .unwrap()
         .is_none());
     assert_eq!(
-        MarginAccountV2::open_verified(&b_acc.data)
+        open_verified::<MarginAccountV2>(&b_acc.data)
             .unwrap()
             .spots()
             .unwrap()
@@ -5697,7 +5726,7 @@ fn round_f_multi_perp_deadlock_recovery() {
         (2_300 * ONE_USD) as i64
     );
     assert_eq!(
-        MarginAccountV2::open_verified(&c_acc.data)
+        open_verified::<MarginAccountV2>(&c_acc.data)
             .unwrap()
             .spots()
             .unwrap()
@@ -5781,7 +5810,7 @@ fn round_f_multi_perp_deadlock_recovery() {
     }
 
     // Open +10 SOL @ $100 and +1 ETH @ $1,000, crash to $60 and $600 (-$400 each), flatten both!
-    let r_o1 = mollusk.process_and_validate_instruction(
+    let flat_sol_open_res = mollusk.process_and_validate_instruction(
         &ix_trade_perp(
             reg,
             af_m,
@@ -5803,10 +5832,10 @@ fn round_f_multi_perp_deadlock_recovery() {
         ],
         &[Check::success()],
     );
-    af_acc = find_acc(&r_o1.resulting_accounts, &af_m).clone();
-    bf_acc = find_acc(&r_o1.resulting_accounts, &bf_m).clone();
+    af_acc = find_acc(&flat_sol_open_res.resulting_accounts, &af_m).clone();
+    bf_acc = find_acc(&flat_sol_open_res.resulting_accounts, &bf_m).clone();
 
-    let r_o2 = mollusk.process_and_validate_instruction(
+    let flat_eth_open_res = mollusk.process_and_validate_instruction(
         &ix_trade_perp(
             reg,
             af_m,
@@ -5828,8 +5857,8 @@ fn round_f_multi_perp_deadlock_recovery() {
         ],
         &[Check::success()],
     );
-    af_acc = find_acc(&r_o2.resulting_accounts, &af_m).clone();
-    bf_acc = find_acc(&r_o2.resulting_accounts, &bf_m).clone();
+    af_acc = find_acc(&flat_eth_open_res.resulting_accounts, &af_m).clone();
+    bf_acc = find_acc(&flat_eth_open_res.resulting_accounts, &bf_m).clone();
 
     for (mid, mint, px) in [
         (SOL_MARKET, SOL_MINT, 60 * ONE_USD),
@@ -5862,7 +5891,7 @@ fn round_f_multi_perp_deadlock_recovery() {
         reg_acc = find_acc(&r.resulting_accounts, &reg).clone();
     }
 
-    let r_f1 = mollusk.process_and_validate_instruction(
+    let flat_sol_close_res = mollusk.process_and_validate_instruction(
         &ix_trade_perp(
             reg,
             bf_m,
@@ -5884,10 +5913,10 @@ fn round_f_multi_perp_deadlock_recovery() {
         ],
         &[Check::success()],
     );
-    af_acc = find_acc(&r_f1.resulting_accounts, &af_m).clone();
-    bf_acc = find_acc(&r_f1.resulting_accounts, &bf_m).clone();
+    af_acc = find_acc(&flat_sol_close_res.resulting_accounts, &af_m).clone();
+    bf_acc = find_acc(&flat_sol_close_res.resulting_accounts, &bf_m).clone();
 
-    let r_f2 = mollusk.process_and_validate_instruction(
+    let flat_eth_close_res = mollusk.process_and_validate_instruction(
         &ix_trade_perp(
             reg,
             bf_m,
@@ -5909,10 +5938,10 @@ fn round_f_multi_perp_deadlock_recovery() {
         ],
         &[Check::success()],
     );
-    af_acc = find_acc(&r_f2.resulting_accounts, &af_m).clone();
+    af_acc = find_acc(&flat_eth_close_res.resulting_accounts, &af_m).clone();
 
     // Keeper realizes $400 on SOL-PERP, then $100 on ETH-PERP -> ALL $500 freed into surplus!
-    let r_k1 = mollusk.process_and_validate_instruction(
+    let keeper_sol_settle_res = mollusk.process_and_validate_instruction(
         &ix_settle_flat_perp(reg, af_m, KEEPER, usdc_vault, SOL_MARKET, 0, None),
         &[
             (reg, reg_acc.clone()),
@@ -5922,10 +5951,10 @@ fn round_f_multi_perp_deadlock_recovery() {
         ],
         &[Check::success()],
     );
-    reg_acc = find_acc(&r_k1.resulting_accounts, &reg).clone();
-    af_acc = find_acc(&r_k1.resulting_accounts, &af_m).clone();
+    reg_acc = find_acc(&keeper_sol_settle_res.resulting_accounts, &reg).clone();
+    af_acc = find_acc(&keeper_sol_settle_res.resulting_accounts, &af_m).clone();
 
-    let r_k2 = mollusk.process_and_validate_instruction(
+    let keeper_eth_settle_res = mollusk.process_and_validate_instruction(
         &ix_settle_flat_perp(reg, af_m, KEEPER, usdc_vault, ETH_MARKET, 0, None),
         &[
             (reg, reg_acc.clone()),
@@ -5935,9 +5964,9 @@ fn round_f_multi_perp_deadlock_recovery() {
         ],
         &[Check::success()],
     );
-    reg_acc = find_acc(&r_k2.resulting_accounts, &reg).clone();
-    af_acc = find_acc(&r_k2.resulting_accounts, &af_m).clone();
-    let af_post = MarginAccountV2::open_verified(&af_acc.data).unwrap();
+    reg_acc = find_acc(&keeper_eth_settle_res.resulting_accounts, &reg).clone();
+    af_acc = find_acc(&keeper_eth_settle_res.resulting_accounts, &af_m).clone();
+    let af_post = open_verified::<MarginAccountV2>(&af_acc.data).unwrap();
     assert!(af_post
         .spots()
         .unwrap()
@@ -5971,8 +6000,8 @@ fn round_f_multi_perp_deadlock_recovery() {
 }
 
 #[test]
-fn round_g_maintenance_buffer_zone_flat_perp_recovery() {
-    // Round G Counterexample A:
+fn maintenance_buffer_zone_flat_perp_recovery() {
+    // Maintenance buffer-zone recovery scenario:
     // Alice holds 1.0 ETH @ $1,830 (maint = $1,647) and -$1,735 flat SOL-PERP (0 USDC);
     // Dave/Eve hold -$1,735 / +$1,735 flat ETH-PERP ($2,003.50 -> $1,830 on 10 ETH-PERP).
     // Dave funds $1,735 -> Bob drains $1,735 -> Keeper realizes $1,647 from Alice -> Charlie
@@ -6093,7 +6122,7 @@ fn round_g_maintenance_buffer_zone_flat_perp_recovery() {
 
     // Open & close 10 ETH-PERP ($2,003.50 -> $1,830.00 = -$1,735 Dave / +$1,735 Eve)
     // and 17.35 SOL-PERP ($100 -> $200 = -$1,735 Alice / +$1,735 Bob).
-    let r_de1 = mollusk.process_and_validate_instruction(
+    let buf_eth_open_res = mollusk.process_and_validate_instruction(
         &ix_trade_perp(
             reg,
             dave_m,
@@ -6115,10 +6144,10 @@ fn round_g_maintenance_buffer_zone_flat_perp_recovery() {
         ],
         &[Check::success()],
     );
-    dave_acc = find_acc(&r_de1.resulting_accounts, &dave_m).clone();
-    eve_acc = find_acc(&r_de1.resulting_accounts, &eve_m).clone();
+    dave_acc = find_acc(&buf_eth_open_res.resulting_accounts, &dave_m).clone();
+    eve_acc = find_acc(&buf_eth_open_res.resulting_accounts, &eve_m).clone();
 
-    let r_ab1 = mollusk.process_and_validate_instruction(
+    let buf_sol_open_res = mollusk.process_and_validate_instruction(
         &ix_trade_perp(
             reg,
             bob_m,
@@ -6140,8 +6169,8 @@ fn round_g_maintenance_buffer_zone_flat_perp_recovery() {
         ],
         &[Check::success()],
     );
-    bob_acc = find_acc(&r_ab1.resulting_accounts, &bob_m).clone();
-    alice_acc = find_acc(&r_ab1.resulting_accounts, &alice_m).clone();
+    bob_acc = find_acc(&buf_sol_open_res.resulting_accounts, &bob_m).clone();
+    alice_acc = find_acc(&buf_sol_open_res.resulting_accounts, &alice_m).clone();
 
     for (mid, mint, px) in [
         (ETH_MARKET, ETH_MINT, 1_830 * ONE_USD),
@@ -6174,7 +6203,7 @@ fn round_g_maintenance_buffer_zone_flat_perp_recovery() {
         reg_acc = find_acc(&r.resulting_accounts, &reg).clone();
     }
 
-    let r_de2 = mollusk.process_and_validate_instruction(
+    let buf_eth_close_res = mollusk.process_and_validate_instruction(
         &ix_trade_perp(
             reg,
             eve_m,
@@ -6196,10 +6225,10 @@ fn round_g_maintenance_buffer_zone_flat_perp_recovery() {
         ],
         &[Check::success()],
     );
-    dave_acc = find_acc(&r_de2.resulting_accounts, &dave_m).clone();
-    eve_acc = find_acc(&r_de2.resulting_accounts, &eve_m).clone();
+    dave_acc = find_acc(&buf_eth_close_res.resulting_accounts, &dave_m).clone();
+    eve_acc = find_acc(&buf_eth_close_res.resulting_accounts, &eve_m).clone();
 
-    let r_ab2 = mollusk.process_and_validate_instruction(
+    let buf_sol_close_res = mollusk.process_and_validate_instruction(
         &ix_trade_perp(
             reg,
             alice_m,
@@ -6221,8 +6250,8 @@ fn round_g_maintenance_buffer_zone_flat_perp_recovery() {
         ],
         &[Check::success()],
     );
-    bob_acc = find_acc(&r_ab2.resulting_accounts, &bob_m).clone();
-    alice_acc = find_acc(&r_ab2.resulting_accounts, &alice_m).clone();
+    bob_acc = find_acc(&buf_sol_close_res.resulting_accounts, &bob_m).clone();
+    alice_acc = find_acc(&buf_sol_close_res.resulting_accounts, &alice_m).clone();
 
     // Dave funds ETH.perp_surplus_e6 = $1,735 -> Eve claims $1,735 cleanly from ETH market!
     let r_ds = mollusk.process_and_validate_instruction(
@@ -6257,7 +6286,8 @@ fn round_g_maintenance_buffer_zone_flat_perp_recovery() {
     );
     reg_acc = find_acc(&r_eve.resulting_accounts, &reg).clone();
     let eve_final =
-        MarginAccountV2::open_verified(&find_acc(&r_eve.resulting_accounts, &eve_m).data).unwrap();
+        open_verified::<MarginAccountV2>(&find_acc(&r_eve.resulting_accounts, &eve_m).data)
+            .unwrap();
     assert_eq!(
         eve_final
             .spots()
@@ -6270,7 +6300,7 @@ fn round_g_maintenance_buffer_zone_flat_perp_recovery() {
     );
 
     // Step 1: Keeper realizes $1,647 from Alice -> SOL.perp_surplus_e6 = $1,647, Alice has -$88 flat SOL-PERP.
-    let r_k1 = mollusk.process_and_validate_instruction(
+    let keeper_first_settle_res = mollusk.process_and_validate_instruction(
         &ix_settle_flat_perp(reg, alice_m, KEEPER, usdc_vault, SOL_MARKET, 0, Some(PAYER)),
         &[
             (reg, reg_acc.clone()),
@@ -6282,8 +6312,8 @@ fn round_g_maintenance_buffer_zone_flat_perp_recovery() {
         ],
         &[Check::success()],
     );
-    reg_acc = find_acc(&r_k1.resulting_accounts, &reg).clone();
-    alice_acc = find_acc(&r_k1.resulting_accounts, &alice_m).clone();
+    reg_acc = find_acc(&keeper_first_settle_res.resulting_accounts, &reg).clone();
+    alice_acc = find_acc(&keeper_first_settle_res.resulting_accounts, &alice_m).clone();
 
     // Step 2: Charlie liquidates -$1,647 USDC against 1.0 ETH -> seizes 0.945 ETH!
     // Alice now holds 0.055 ETH ($100.65: init = $80.52, maint = $90.585) and -$88 flat SOL-PERP
@@ -6312,7 +6342,7 @@ fn round_g_maintenance_buffer_zone_flat_perp_recovery() {
 
     // Step 3: Keeper settles Alice's remaining -$88 in the maintenance buffer zone cleanly!
     let alice_lamps = alice_acc.lamports;
-    let r_k2 = mollusk.process_and_validate_instruction(
+    let keeper_second_settle_res = mollusk.process_and_validate_instruction(
         &ix_settle_flat_perp(reg, alice_m, KEEPER, usdc_vault, SOL_MARKET, 0, None),
         &[
             (reg, reg_acc.clone()),
@@ -6322,10 +6352,11 @@ fn round_g_maintenance_buffer_zone_flat_perp_recovery() {
         ],
         &[Check::success()],
     );
-    reg_acc = find_acc(&r_k2.resulting_accounts, &reg).clone();
-    let alice_after_k2 = find_acc(&r_k2.resulting_accounts, &alice_m);
-    assert_eq!(alice_after_k2.lamports, alice_lamps); // RefundPolicy::Keep!
-    let a_v2 = MarginAccountV2::open_verified(&alice_after_k2.data).unwrap();
+    reg_acc = find_acc(&keeper_second_settle_res.resulting_accounts, &reg).clone();
+    let alice_after_second_settle =
+        find_acc(&keeper_second_settle_res.resulting_accounts, &alice_m);
+    assert_eq!(alice_after_second_settle.lamports, alice_lamps); // RefundPolicy::Keep!
+    let a_v2 = open_verified::<MarginAccountV2>(&alice_after_second_settle.data).unwrap();
     assert!(a_v2.perps().unwrap().is_empty().unwrap());
     assert_eq!(
         a_v2.spots()
@@ -6357,7 +6388,8 @@ fn round_g_maintenance_buffer_zone_flat_perp_recovery() {
         &[Check::success()],
     );
     let bob_final =
-        MarginAccountV2::open_verified(&find_acc(&r_bob.resulting_accounts, &bob_m).data).unwrap();
+        open_verified::<MarginAccountV2>(&find_acc(&r_bob.resulting_accounts, &bob_m).data)
+            .unwrap();
     assert_eq!(
         bob_final
             .spots()
@@ -6371,8 +6403,8 @@ fn round_g_maintenance_buffer_zone_flat_perp_recovery() {
 }
 
 #[test]
-fn round_h_per_market_surplus_segregation_blocks_insolvent_meme_drain() {
-    // Round H Counterexample:
+fn per_market_surplus_segregation_blocks_insolvent_meme_drain() {
+    // Per-market surplus segregation scenario:
     // Eve holds an uncollectible +$5 flat profit on insolvent MEME-PERP (market 3).
     // Alice (healthy, +$100 USDC) holds -$5 flat loss on BTC-PERP (SOL_MARKET = 1) vs Bob (+$5).
     // Eve permissionlessly realizes Alice's -$5 BTC-PERP loss (`BTC.perp_surplus_e6 = $5`), then
@@ -6463,7 +6495,7 @@ fn round_h_per_market_surplus_segregation_blocks_insolvent_meme_drain() {
 
     // Eve & Sybil trade 1 MEME-PERP @ $10 -> MEME jumps to $17 -> flatten -> settle $2 from Sybil,
     // leaving Eve with uncollectible +$5 flat profit on MEME-PERP (Sybil has $0 backing left)!
-    let r_me1 = mollusk.process_and_validate_instruction(
+    let meme_perp_open_res = mollusk.process_and_validate_instruction(
         &ix_trade_perp(reg, eve_m, syb_m, eve, sybil, 3, ONE_BASE, 10 * ONE_USD),
         &[
             (reg, reg_acc.clone()),
@@ -6476,8 +6508,8 @@ fn round_h_per_market_surplus_segregation_blocks_insolvent_meme_drain() {
         ],
         &[Check::success()],
     );
-    eve_acc = find_acc(&r_me1.resulting_accounts, &eve_m).clone();
-    syb_acc = find_acc(&r_me1.resulting_accounts, &syb_m).clone();
+    eve_acc = find_acc(&meme_perp_open_res.resulting_accounts, &eve_m).clone();
+    syb_acc = find_acc(&meme_perp_open_res.resulting_accounts, &syb_m).clone();
 
     let r_me_up = mollusk.process_and_validate_instruction(
         &ix_upsert_market(
@@ -6505,7 +6537,7 @@ fn round_h_per_market_surplus_segregation_blocks_insolvent_meme_drain() {
     );
     reg_acc = find_acc(&r_me_up.resulting_accounts, &reg).clone();
 
-    let r_me2 = mollusk.process_and_validate_instruction(
+    let meme_perp_close_res = mollusk.process_and_validate_instruction(
         &ix_trade_perp(reg, syb_m, eve_m, sybil, eve, 3, ONE_BASE, 17 * ONE_USD),
         &[
             (reg, reg_acc.clone()),
@@ -6518,8 +6550,8 @@ fn round_h_per_market_surplus_segregation_blocks_insolvent_meme_drain() {
         ],
         &[Check::success()],
     );
-    eve_acc = find_acc(&r_me2.resulting_accounts, &eve_m).clone();
-    syb_acc = find_acc(&r_me2.resulting_accounts, &syb_m).clone();
+    eve_acc = find_acc(&meme_perp_close_res.resulting_accounts, &eve_m).clone();
+    syb_acc = find_acc(&meme_perp_close_res.resulting_accounts, &syb_m).clone();
 
     let r_me_set = mollusk.process_and_validate_instruction(
         &ix_settle_pnl(reg, syb_m, eve_m, None, 3, 10 * ONE_USD),
@@ -6529,7 +6561,7 @@ fn round_h_per_market_surplus_segregation_blocks_insolvent_meme_drain() {
     eve_acc = find_acc(&r_me_set.resulting_accounts, &eve_m).clone();
 
     // Alice & Bob trade 1 SOL-PERP @ $100 -> $105 -> flatten -> Alice has -$5 flat, Bob has +$5 flat!
-    let r_ab1 = mollusk.process_and_validate_instruction(
+    let sol_perp_open_res = mollusk.process_and_validate_instruction(
         &ix_trade_perp(
             reg,
             bob_m,
@@ -6551,8 +6583,8 @@ fn round_h_per_market_surplus_segregation_blocks_insolvent_meme_drain() {
         ],
         &[Check::success()],
     );
-    bob_acc = find_acc(&r_ab1.resulting_accounts, &bob_m).clone();
-    alice_acc = find_acc(&r_ab1.resulting_accounts, &alice_m).clone();
+    bob_acc = find_acc(&sol_perp_open_res.resulting_accounts, &bob_m).clone();
+    alice_acc = find_acc(&sol_perp_open_res.resulting_accounts, &alice_m).clone();
 
     let r_sol105 = mollusk.process_and_validate_instruction(
         &ix_upsert_market(
@@ -6580,7 +6612,7 @@ fn round_h_per_market_surplus_segregation_blocks_insolvent_meme_drain() {
     );
     reg_acc = find_acc(&r_sol105.resulting_accounts, &reg).clone();
 
-    let r_ab2 = mollusk.process_and_validate_instruction(
+    let sol_perp_close_res = mollusk.process_and_validate_instruction(
         &ix_trade_perp(
             reg,
             alice_m,
@@ -6602,8 +6634,8 @@ fn round_h_per_market_surplus_segregation_blocks_insolvent_meme_drain() {
         ],
         &[Check::success()],
     );
-    alice_acc = find_acc(&r_ab2.resulting_accounts, &alice_m).clone();
-    bob_acc = find_acc(&r_ab2.resulting_accounts, &bob_m).clone();
+    alice_acc = find_acc(&sol_perp_close_res.resulting_accounts, &alice_m).clone();
+    bob_acc = find_acc(&sol_perp_close_res.resulting_accounts, &bob_m).clone();
 
     // Attack: Eve permissionlessly realizes Alice's -$5 SOL-PERP loss -> funds SOL.perp_surplus_e6 = $5,
     // then immediately tries `SettleFlatPerp(MEME, Eve, min_payout = 1)` -> REJECTED (0x9009, 0 inner ix)!
@@ -6644,7 +6676,7 @@ fn round_h_per_market_surplus_segregation_blocks_insolvent_meme_drain() {
         &[Check::success()],
     );
     let bob_v2 =
-        MarginAccountV2::open_verified(&find_acc(&r_bob_ok.resulting_accounts, &bob_m).data)
+        open_verified::<MarginAccountV2>(&find_acc(&r_bob_ok.resulting_accounts, &bob_m).data)
             .unwrap();
     assert_eq!(
         bob_v2
@@ -6655,5 +6687,39 @@ fn round_h_per_market_surplus_segregation_blocks_insolvent_meme_drain() {
             .unwrap()
             .balance,
         (105 * ONE_USD) as i64
+    );
+}
+
+/// Verification: `test_support::Harness` confirms `Handle::migrate` cleanly
+/// enforces `edit_gen++` & zero-filled spare bytes on compiled `09-margin-account.so`.
+#[test]
+fn harness_audit_v1_to_v2_migration_passes() {
+    use test_support::{Harness, Hint, SchemaSpec};
+
+    let mut h = Harness::new(
+        PROGRAM,
+        "blubber_example_margin_account",
+        &[
+            SchemaSpec::of::<MarketRegistry>(),
+            SchemaSpec::of::<MarginAccountV1>(),
+            SchemaSpec::of::<MarginAccountV2>(),
+        ],
+    );
+    let (reg, _) = registry_pda(&ADMIN);
+    let usdc_vault = derive_ata_address(&reg, &USDC_MINT);
+    let (alice_m, _) = margin_pda(&reg, &ALICE, 0);
+
+    h.fund(ADMIN, 200_000_000);
+    h.fund(PAYER, 200_000_000);
+    h.fund(ALICE, 200_000_000);
+    h.put(USDC_MINT, spl_mint_account(&ADMIN, 1_000_000_000, 6));
+
+    h.exec(&ix_init_registry(reg, usdc_vault, USDC_MINT));
+    h.exec(&ix_init_margin_v1(reg, alice_m, ALICE, 0, 0, "main", None));
+
+    // Upgrading MarginAccountV1 -> MarginAccountV2 cleanly passes all dirty-spare migration audits.
+    h.audit_with(
+        &ix_upgrade_v1_to_v2(alice_m, Some(PAYER)),
+        &[Hint::AnySigner(1)],
     );
 }

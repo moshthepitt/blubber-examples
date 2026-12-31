@@ -569,39 +569,39 @@ pub fn verify_agent_wallet_lifecycle() {
         },
     };
     // Verify `now == 0` enforces `window_cap` (no `window_start == 0` sentinel collision).
-    let z1 = match plan_agent_spend(false, true, true, 10_000, true, w0, 500, 0) {
+    let w1 = match plan_agent_spend(false, true, true, 10_000, true, w0, 500, 0) {
         Ok(w) => w,
         Err(_) => {
             assert(false);
             return;
         },
     };
-    assert(z1.window_start == 0 && z1.window_spent == 500);
-    let z_over = plan_agent_spend(false, true, true, 10_000, true, z1, 201, 0);
-    assert(z_over == Err(PolicyError::ExceedsWindowCap));
+    assert(w1.window_start == 0 && w1.window_spent == 500);
+    let over_cap = plan_agent_spend(false, true, true, 10_000, true, w1, 201, 0);
+    assert(over_cap == Err(PolicyError::ExceedsWindowCap));
 
-    let z2 = match plan_agent_spend(false, true, true, 10_000, true, z1, 200, 1_000) {
+    let w2 = match plan_agent_spend(false, true, true, 10_000, true, w1, 200, 1_000) {
         Ok(w) => w,
         Err(_) => {
             assert(false);
             return;
         },
     };
-    assert(z2.window_start == 0 && z2.window_spent == 700);
+    assert(w2.window_start == 0 && w2.window_spent == 700);
 
-    let z3 = match plan_agent_spend(false, true, true, 10_000, true, z2, 500, 3_600) {
+    let w3 = match plan_agent_spend(false, true, true, 10_000, true, w2, 500, 3_600) {
         Ok(w) => w,
         Err(_) => {
             assert(false);
             return;
         },
     };
-    assert(z3.window_start == 3_600 && z3.window_spent == 500);
+    assert(w3.window_start == 3_600 && w3.window_spent == 500);
 
     // Pause and expiry enforcement.
-    let paused_res = plan_agent_spend(true, true, false, 0, true, z3, 100, 3_600);
+    let paused_res = plan_agent_spend(true, true, false, 0, true, w3, 100, 3_600);
     assert(paused_res == Err(PolicyError::WalletPaused));
-    let expired_res = plan_agent_spend(false, true, true, 3_500, true, z3, 100, 3_600);
+    let expired_res = plan_agent_spend(false, true, true, 3_500, true, w3, 100, 3_600);
     assert(expired_res == Err(PolicyError::SessionExpired));
 
     // Escalation queue cap + rejection + quorum + guardian rotation epoch invalidation.

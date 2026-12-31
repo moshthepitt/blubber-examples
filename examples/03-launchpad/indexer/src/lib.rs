@@ -191,7 +191,8 @@ pub fn decode_launchpad_account(data: &[u8]) -> Result<Option<IndexedAccount>, b
         return Ok(None);
     };
     if disc == GlobalConfig::DISCRIMINATOR {
-        let g = GlobalConfig::open_verified(data)?;
+        GlobalConfig::verify(data)?;
+        let g = GlobalConfig::open(data)?;
         return Ok(Some(IndexedAccount::Global {
             protocol_name: g.protocol_name()?.to_owned(),
             default_fee_bps: g.default_fee_bps(),
@@ -199,7 +200,8 @@ pub fn decode_launchpad_account(data: &[u8]) -> Result<Option<IndexedAccount>, b
         }));
     }
     if disc == Curve::DISCRIMINATOR {
-        let c = Curve::open_verified(data)?;
+        Curve::verify(data)?;
+        let c = Curve::open(data)?;
         let graduation_label = match c.graduation_target()? {
             GraduationTargetRef::Pending => "pending".to_owned(),
             GraduationTargetRef::Raydium { .. } => "raydium".to_owned(),

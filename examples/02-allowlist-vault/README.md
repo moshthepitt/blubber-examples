@@ -36,8 +36,8 @@ Each `(authority, mint)` pair owns one `VaultConfig` PDA, one System-owned `rent
 
 - **First 4 entries cost zero resizes, then PDA-funded growth takes over:** Because `quotas` is the sole variable field, each entry adds exactly `57 B` with zero directory overhead. The `256 B` initial spare buffer absorbs the first 4 entries (`228 B`) with zero `resize` or `Rent::get()` calls; entry #5 triggers a signed `Payer::Pda` transfer from `rent_payer` (so fund `rent_payer` before exceeding 4 users).
 - **Grief-proof vault setup:** `InitVault` uses `pinocchio::create` (handles 1-lamport pre-funded PDAs) and `CreateIdempotent` (safe even if pre-created) for `vault_ata`, then verifies the default ATA address, mint, owner, and that no delegate or close authority is set.
-- **Reentrancy-locked SPL Token claims:** `Claim` updates the user's quota and `total_claimed` in place (`Grow::None`) *before* calling SPL Token `Transfer` inside `cpi_locked`, which locks the 16-byte header during the external call and re-verifies it on return.
-- **Batched expired cleanup with live rent refunds:** `PurgeExpired` removes up to 32 expired entries per call (two 16-key sorted passes via `remove_sorted`), updates `total_allocated`, and returns freed rent to `rent_payer` via `RefundPolicy::IfRentExempt`.
+- **Reentrancy-locked SPL Token claims:** `Claim` updates the user's quota and `total_claimed` in place (`Handle::edit`) *before* calling SPL Token `Transfer` inside `cpi_locked`, which locks the 16-byte header during the external call and re-verifies it on return.
+- **Batched expired cleanup with live rent refunds:** `PurgeExpired` removes up to 32 expired entries per call (two 16-key sorted passes via `remove_sorted`), updates `total_allocated`, and returns freed rent to `rent_payer` via `Handle::trim(Some(rent_payer))`.
 - **`O(log N)` client lookups without decoding the map:** Off-chain code can call `vaultKit.view(raw).data.get('quotas').get(beneficiary)` to binary-search raw account bytes directly instead of deserialising every user (or `vaultKit.viewVerified(raw)` for full validation).
 
 ## Instructions
@@ -49,12 +49,12 @@ Each `(authority, mint)` pair owns one `VaultConfig` PDA, one System-owned `rent
 | `2` `Claim` | Beneficiary-signed claim; checks pause, expiry and remaining quota, updates accounting in place, and transfers tokens inside `cpi_locked`. |
 | `3` `RevokeQuota` | Releases unclaimed allowance, removes the beneficiary, and refunds freed rent to `rent_payer`. |
 | `4` `PurgeExpired` | Removes up to 32 expired quotas (`now > expires_at`) and refunds freed rent to `rent_payer`. |
-| `5` `SetPaused` | Toggles `paused` in place (`Grow::None`, zero CPIs). |
-| `6` `CloseVault` | Requires zero active quotas, zero vault tokens, and `destination == authority`; closes `vault_ata`, sweeps `rent_payer`, and closes `VaultConfig`. |
+| `5` `SetPaused` | Toggles `paused` in place (`Handle::edit`, zero CPIs). |
+| `6` `CloseVault` | Requires zero active quotas and `destination == authority`; sweeps any remaining dust tokens to `destination_ata`, closes `vault_ata`, sweeps `rent_payer`, and closes `VaultConfig`. |
 
 ## Formal proofs & tests
 
-`examples/02-allowlist-vault/src/logic.rs` is compiled straight into the `.so` binary and proved with `verus --crate-type=lib --no-cheating` (`8` verified, no separate proof model): `total_claimed <= total_allocated`, `claimed <= max_amount`, exact outstanding totals and expiry preservation across upsert/claim/revoke, overflow-free `u64` maths, and close safety. Peak SBF stack frame is `1,536 B` (`<= 3,840 B` gate). `tests/contract.rs` adds a stateful `proptest` checking map sum conservation, and `tests/mollusk.rs` + `ts/e2e.test.ts` test entrypoints, PDAs, CPIs and exploits against the live `.so`.
+`examples/02-allowlist-vault/src/logic.rs` is compiled straight into the `.so` binary and proved with `verus --crate-type=lib --no-cheating` (`8` verified, no separate proof model): `total_claimed <= total_allocated`, `claimed <= max_amount`, exact outstanding totals and expiry preservation across upsert/claim/revoke, overflow-free `u64` maths, and close safety. Peak SBF stack frame is `1,280 B` (`<= 3,840 B` gate). `tests/contract.rs` adds a stateful `proptest` checking map sum conservation, and `tests/mollusk.rs` + `ts/e2e.test.ts` test entrypoints, PDAs, CPIs and exploits against the live `.so`.
 
 ## Run the checks
 

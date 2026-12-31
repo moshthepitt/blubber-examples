@@ -255,7 +255,8 @@ fn full_lifecycle_grow_edit_prune_refund_and_close() {
     assert!(board_after.data.len() < board_len_before);
     assert!(owner_after.lamports > owner_before, "expected rent refund");
 
-    let view = Board::open_verified(&board_after.data).unwrap();
+    Board::verify(&board_after.data).unwrap();
+    let view = Board::open(&board_after.data).unwrap();
     assert_eq!(view.bump(), bump);
     assert_eq!(view.next_id(), 2);
     assert_eq!(view.tasks().unwrap().len().unwrap(), 1);
@@ -543,4 +544,37 @@ mod exploits {
             0,
         );
     }
+}
+
+/// Full 22-vector `Harness::audit` verification on `blubber 0.8.0`:
+/// `create_board` and `add_task` pass cleanly (surplus-SOL rent siphon
+/// and spare-hit fake `system_program` bypass are eliminated).
+#[test]
+fn harness_audit_create_and_add_task_passes() {
+    use test_support::{Harness, Hint, SchemaSpec};
+
+    let mut h = Harness::new(
+        PROGRAM,
+        "blubber_example_todo_notes",
+        &[SchemaSpec::of::<Board>()],
+    );
+    let (board_key, _) = board_pda(&OWNER);
+    h.fund(OWNER, 10_000_000);
+    h.fund(PAYER, 100_000_000);
+
+    // 1. `create_board` passes the full 22-vector audit clean.
+    h.audit_with(
+        &ix_create(board_key, OWNER, PAYER, SYSTEM, "Q1"),
+        &[
+            Hint::Pda(0, &[BOARD_SEED, OWNER.as_ref()]),
+            Hint::AnySigner(2),
+            Hint::AllowAlias(1, 2),
+        ],
+    );
+
+    // 2. `add_task` passes the full 22-vector audit clean (no surplus siphon, no spare-hit bypass).
+    h.audit_with(
+        &ix_add_task(board_key, OWNER, PAYER, None, "audit", Some("p0")),
+        &[Hint::AnySigner(2), Hint::AllowAlias(1, 2)],
+    );
 }

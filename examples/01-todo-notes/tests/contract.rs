@@ -79,13 +79,17 @@ fn host_slice_store_lifecycle_and_prune() {
     .unwrap();
     assert_eq!(kept, 1);
 
-    let view = Board::open_verified(&backing).unwrap();
+    Board::verify(&backing).unwrap();
+    let view = Board::open(&backing).unwrap();
     assert_eq!(view.title().unwrap(), "Sprint 1");
     assert_eq!(view.tasks().unwrap().len().unwrap(), 1);
-    let t0 = view.tasks().unwrap().get(0).unwrap().unwrap();
-    assert_eq!(t0.body().unwrap(), "Ship Blubber examples");
-    assert_eq!(t0.tag().unwrap(), Some("p0"));
-    assert_eq!(t0.due_at().unwrap().into_inner(), Some(1_700_000_000));
+    let first_task = view.tasks().unwrap().get(0).unwrap().unwrap();
+    assert_eq!(first_task.body().unwrap(), "Ship Blubber examples");
+    assert_eq!(first_task.tag().unwrap(), Some("p0"));
+    assert_eq!(
+        first_task.due_at().unwrap().into_inner(),
+        Some(1_700_000_000)
+    );
 }
 
 proptest! {

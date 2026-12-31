@@ -51,7 +51,7 @@ fn exact_wire_sizes_and_epochs() {
 }
 
 #[test]
-fn codex_counterexample_regressions() {
+fn liquidation_and_settlement_counterexample_regressions() {
     // 1. Rounded spot liquidation maintenance-health invariant:
     // debt_price = coll_price = 500_000, weights = 10_000, bonus = 0, debt = -4, coll = +2:
     // before maint = -2 + 1 = -1; repay 1 / seize 1 gives -2 + 0 = -2 (worse!) -> MUST reject!
@@ -138,8 +138,8 @@ fn codex_counterexample_regressions() {
 }
 
 #[test]
-fn round_a_security_and_edge_case_regressions() {
-    // CRITICAL-1: Perp liquidation bonus is strictly capped by `bonus_cap_e6` (0 when bankrupt!).
+fn security_and_edge_case_regressions() {
+    // Perp liquidation bonus is strictly capped by `bonus_cap_e6` (0 when bankrupt!).
     let p_sol = MarketParams {
         price_e6: 80_000_000,
         init_asset_weight_bps: 8_000,
@@ -165,12 +165,13 @@ fn round_a_security_and_edge_case_regressions() {
     assert_eq!(nb0.quote_entry_e6, -20_000_000); // -100 + 80 - 0 bonus
     assert_eq!(nl0.quote_entry_e6, -80_000_000);
     // With bonus_cap_e6 = 1_500_000 (< raw_bonus = 4_000_000), bonus is capped at 1_500_000.
-    let (nb1, nl1, _) =
+    let (nb1, nl1, taken1) =
         logic::apply_liquidate_perp_pair(b_perp, l_perp, 1_000_000, p_sol, 1_500_000).unwrap();
+    assert_eq!(taken1, 1_000_000);
     assert_eq!(nb1.quote_entry_e6, -21_500_000);
     assert_eq!(nl1.quote_entry_e6, -78_500_000);
 
-    // HIGH-1 & Round B/E/H: Flat-perp settlement enforces `min_payout`, per-market segregated
+    // Flat-perp settlement enforces `min_payout`, per-market segregated
     // `perp_surplus_e6` (zero cross-market leakage), backing cap, and vault solvency!
     let flat_loss = PerpState {
         base_size: 0,
@@ -189,7 +190,7 @@ fn round_a_security_and_edge_case_regressions() {
         ),
         (0, 998, 4_998, 2, 2)
     );
-    // Round E [HIGH-1]: Permissionless realization bounded by `Some(spot_maint)`:
+    // Permissionless realization bounded by `Some(spot_maint)`:
     let big_loss = PerpState {
         base_size: 0,
         quote_entry_e6: -1_700,
@@ -221,7 +222,7 @@ fn round_a_security_and_edge_case_regressions() {
         logic::apply_flat_perp_self_settle(flat_win, 100, 4_998, 5_000, 2, 3, None),
         Err(LogicError::InsufficientVaultLiquidity)
     );
-    // Round H [HIGH-1]: Cross-market isolation — even with global surplus = 100, a market with
+    // Cross-market isolation: even with global surplus = 100, a market with
     // `market_perp_surplus_e6 == 0` CANNOT drain another market's surplus!
     assert_eq!(
         logic::apply_flat_perp_self_settle(flat_win, 100, 4_900, 5_000, 0, 1, None),
@@ -251,7 +252,7 @@ fn round_a_security_and_edge_case_regressions() {
         Err(LogicError::NothingToSettle)
     );
 
-    // HIGH-2 & Round C: Organic ETH ($1,670, maint_asset_w = 9_000, liq_bonus = 500) / USDC dust
+    // Organic ETH ($1,670, maint_asset_w = 9_000, liq_bonus = 500) / USDC dust
     // converts 1 micro-ETH at exact fair price `repay_for_one = 1,591` micro-USDC (leaving +11 USDC!).
     let usdc_p = MarketParams {
         price_e6: 1_000_000,
@@ -279,7 +280,7 @@ fn round_a_security_and_edge_case_regressions() {
         Err(LogicError::InvalidLiquidation)
     );
 
-    // Round C [HIGH]: perp_health_contribution clamps maint_e6 <= 0 (unsettled positive perp PnL
+    // perp_health_contribution clamps maint_e6 <= 0 (unsettled positive perp PnL
     // offsets its own maint_req but never spills positive maint into shielding spot borrows!).
     let flat_pos = PerpState {
         base_size: 0,
@@ -292,7 +293,7 @@ fn round_a_security_and_edge_case_regressions() {
         (0, 0, 3_200_000_000)
     );
 
-    // Round C/D [MEDIUM-a]: Flooring boundary (`1` micro-ETH @ `$1,671.111` vs `-1,503` micro-USDC)
+    // Flooring boundary (`1` micro-ETH @ `$1,671.111` vs `-1,503` micro-USDC)
     // applies 5% bonus ONLY to `-1,503` repaid debt and 0% bonus to surplus -> `repay = 1,596` (+93)!
     let eth_bound_p = MarketParams {
         price_e6: 1_671_111_000,
@@ -303,7 +304,7 @@ fn round_a_security_and_edge_case_regressions() {
             .unwrap();
     assert_eq!((bbd, bbc, brepay, bseize), (93, 0, 1_596, 1));
 
-    // Round C/D [MEDIUM-b]: Multi-debt pure-spot (`1` micro-ETH vs `-900` USDC, and `0` USDC variant)
+    // Multi-debt pure-spot (`1` micro-ETH vs `-900` USDC, and `0` USDC variant)
     // applies bonus ONLY to repaid quote debt and 0% oracle price to positive `spots[USDC]` surplus!
     let (mbd, mbc, _, _, mrepay, mseize) =
         logic::apply_liquidate_spot_pair(-900, 1, 10_000, 0, usdc_p, eth_p, 10_000, true).unwrap();
@@ -317,7 +318,7 @@ fn round_a_security_and_edge_case_regressions() {
         Err(LogicError::InvalidLiquidation)
     );
 
-    // Round C/D [MEDIUM-c]: 0%-weight collateral (`1` atom @ $1.00 = price_e6 1e12, 20% bonus, -1 USDC)
+    // 0%-weight collateral (`1` atom @ $1.00 = price_e6 1e12, 20% bonus, -1 USDC)
     // rejects `max_repay = 1` AND `999_999` (bonus ONLY on -1 debt, 0% on surplus -> exact `1_000_000`!).
     let zero_w_p = MarketParams {
         price_e6: 1_000_000_000_000,
@@ -340,7 +341,7 @@ fn round_a_security_and_edge_case_regressions() {
             .unwrap();
     assert_eq!((wbd, wbc, wrepay, wseize), (999_999, 0, 1_000_000, 1));
 
-    // Round D/E [HIGH]: Compound double-bonus ping-pong (`100` COLL @ $1.00/atom 20% bonus vs
+    // Compound double-bonus ping-pong (`100` COLL @ $1.00/atom 20% bonus vs
     // `-$70` DEBT 20% bonus, `0` USDC) charges exact `$1.00/atom` (0% bonus, $0 equity loss) on Leg 1!
     let coll_20 = MarketParams {
         price_e6: 1_000_000_000_000, // $1.00/atom
@@ -355,7 +356,7 @@ fn round_a_security_and_edge_case_regressions() {
             .unwrap();
     assert_eq!((pbd, pbc, prepay, pseize), (2_000_000, 98, 2_000_000, 2));
 
-    // Round E [HIGH-2]: Multi-atom oracle (0% bonus) conversion of 0%-weight MEME ($1.00 & $0.10)
+    // Multi-atom oracle (0% bonus) conversion of 0%-weight MEME ($1.00 & $0.10)
     // converts $200 worth in 1 single call with 0 overpayment!
     let meme_1 = MarketParams {
         price_e6: 1_000_000, // $1.00
@@ -400,7 +401,7 @@ fn round_a_security_and_edge_case_regressions() {
         (200_000_000, 8_000_000_000, 200_000_000, 2_000_000_000)
     );
 
-    // MEDIUM-1: apply_settle_pnl_pair settles large i128 funding delta without premature i64 overflow!
+    // apply_settle_pnl_pair settles large i128 funding delta without premature i64 overflow!
     let edge_loser = PerpState {
         base_size: 1_000_000,
         quote_entry_e6: i64::MIN + 100,
@@ -433,7 +434,7 @@ fn round_a_security_and_edge_case_regressions() {
     );
     assert!(logic::validate_funding_step(0, -10_000, 10_000).is_ok());
 
-    // LOW-1a: migrate_v1_to_v2_bytes leaves non-V1 / CPI-locked buffers byte-for-byte untouched on Err!
+    // migrate_v1_to_v2_bytes leaves non-V1 / CPI-locked buffers byte-for-byte untouched on Err!
     let mut bad_buf = vec![0xAAu8; 160];
     let bad_snap = bad_buf.clone();
     assert!(migrate_v1_to_v2_bytes(&mut bad_buf).is_err());
@@ -456,7 +457,7 @@ fn round_a_security_and_edge_case_regressions() {
     assert!(migrate_v1_to_v2_bytes(&mut locked_buf).is_err());
     assert_eq!(locked_buf, locked_snap);
 
-    // LOW-1b: 0%-weight spot token (nominal equity > 0, maint < 0) cannot bypass off-oracle guard!
+    // 0%-weight spot token (nominal equity > 0, maint < 0) cannot bypass off-oracle guard!
     let old_zero_w = HealthTotals {
         init_health_e6: -20_000_000,
         maint_health_e6: -10_000_000,
@@ -519,7 +520,8 @@ proptest! {
         let new_used = migrate_v1_to_v2_bytes(&mut buf).unwrap();
         prop_assert_eq!(new_used, old_used + V1_TO_V2_PREFIX_DELTA);
 
-        let v2 = MarginAccountV2::open_verified(&buf).unwrap();
+        MarginAccountV2::verify(&buf).unwrap();
+        let v2 = MarginAccountV2::open(&buf).unwrap();
         prop_assert_eq!(v2.registry(), registry);
         prop_assert_eq!(v2.owner(), owner);
         prop_assert_eq!(v2.subaccount_id(), subaccount_id);

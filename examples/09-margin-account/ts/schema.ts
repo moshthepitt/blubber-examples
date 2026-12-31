@@ -69,7 +69,7 @@ export const createMarketRegistryKit = (programAddress: AddressLike) => kitAccou
 /**
  * Legacy V1 margin account schema (`semantic_epoch = 1`, `MIN_ACCOUNT_LEN = 99 B`).
  * Upgradeable in place at the exact same PDA into [`MarginAccountV2`] via
- * `UpgradeV1ToV2` (`blubber::transform::migrate_from_prefix`).
+ * `UpgradeV1ToV2` (`Handle::migrate` / `blubber::transform::migrate`).
  */
 export const MarginAccountV1 = b.account('margin_account', {
   registry: b.address(),

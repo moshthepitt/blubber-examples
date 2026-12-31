@@ -1,4 +1,4 @@
-//! Integration tests for the Blubber 0.7.0 Anchor `&mut [u8]` drop-in example.
+//! Integration tests for the Blubber 0.8.0 Anchor `&mut [u8]` drop-in example.
 
 #![forbid(unsafe_code)]
 
@@ -116,7 +116,8 @@ fn anchor_mut_slice_init_and_disjoint_edit() {
     assert_eq!(u16::from_le_bytes([account.data[14], account.data[15]]), 1);
 
     // Reopen across simulated CPI boundary with full verification and check exact balances and memo.
-    let view = TreasuryLedger::open_verified(&account.data).unwrap();
+    TreasuryLedger::verify(&account.data).unwrap();
+    let view = TreasuryLedger::open(&account.data).unwrap();
     assert_eq!(view.authority(), auth);
     assert_eq!(view.fee_bps(), 100);
     assert_eq!(view.balances().unwrap().get(&alice).unwrap(), Some(900));
@@ -155,7 +156,8 @@ fn same_pda_borsh_to_blubber_in_place_migration() {
     assert_eq!(&account.data[..8], &BalanceLedger::DISCRIMINATOR);
     assert_eq!(account.data[12], 2);
 
-    let view = BalanceLedger::open_verified(&account.data).unwrap();
+    BalanceLedger::verify(&account.data).unwrap();
+    let view = BalanceLedger::open(&account.data).unwrap();
     assert_eq!(view.authority(), auth);
     assert_eq!(view.fee_bps(), 50);
     for (k, v) in entries {
@@ -254,7 +256,8 @@ fn same_pda_zero_copy_slab_to_compact_blubber_and_rent_refund() {
     assert_eq!(refunded, receipt.rent_refund_lamports);
     assert_eq!(account.lamports, rent_exempt_minimum(receipt.new_len));
 
-    let view = TreasuryLedger::open_verified(&account.data).unwrap();
+    TreasuryLedger::verify(&account.data).unwrap();
+    let view = TreasuryLedger::open(&account.data).unwrap();
     assert_eq!(view.authority(), auth);
     assert_eq!(view.fee_bps(), 75);
     assert_eq!(view.balances().unwrap().len().unwrap(), 20);
@@ -314,7 +317,8 @@ fn full_256_entry_zero_copy_slab_migrates_when_pre_grown() {
     assert_eq!(receipt.new_len, 62 + 256 * 40 + 6 + "full-256".len()); // 10,316 B
     assert!(account.data[receipt.new_len..].iter().all(|&b| b == 0));
 
-    let view = TreasuryLedger::open_verified(&account.data).unwrap();
+    TreasuryLedger::verify(&account.data).unwrap();
+    let view = TreasuryLedger::open(&account.data).unwrap();
     assert_eq!(view.authority(), auth);
     assert_eq!(view.fee_bps(), 50);
     assert_eq!(view.balances().unwrap().len().unwrap(), 256);
@@ -372,15 +376,14 @@ fn zero_writes_on_capacity_error() {
         "Capacity failure must leave account bytes untouched"
     );
 
-    // `write_migrated_slice` also leaves every byte untouched on Capacity error.
-    let mut tiny = vec![0xCCu8; 32];
+    // `TreasuryLedger::init` also leaves every byte untouched on an undersized buffer.
+    let mut tiny = vec![0u8; 32];
     let tiny_snap = tiny.clone();
-    let err2 =
-        blubber::transform::write_migrated_slice::<TreasuryLedger>(&mut tiny, init).unwrap_err();
+    let init_err = TreasuryLedger::init(&mut tiny, init).unwrap_err();
     assert!(matches!(
-        err2,
+        init_err,
         Error::Fault {
-            kind: ErrorKind::Capacity,
+            kind: ErrorKind::UsedLength,
             ..
         }
     ));

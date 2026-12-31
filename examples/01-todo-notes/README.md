@@ -32,8 +32,8 @@ Each owner gets one `Board` PDA (`seeds = ["board", owner]`) with a 54-byte fixe
 
 ## What to steal
 
-- **Zero-resize status edits:** Marking `TaskStatus` (`Open`, `Blocked { reason_code, blocked_by }`, `Done { completed_at }`) as `#[blubber::record(fixed, padded)]` pads every variant to `35 B`. `UpdateTask` passes `Grow::None` whenever `body` and `tag` don't grow, switching statuses in place with zero resizes and zero System CPIs.
-- **Authorise before growing, then trim surplus:** `AddTask` checks `owner` and `!archived` inside `.authorize(...)` before any resize or rent transfer, requests conservative spare bytes (`logic::add_task_headroom`), pushes the task, and trims the account back to exact fit, refunding surplus rent safely via `RefundPolicy::IfRentExempt(payer)` even if `payer` holds 0 lamports.
+- **Zero-resize status edits:** Marking `TaskStatus` (`Open`, `Blocked { reason_code, blocked_by }`, `Done { completed_at }`) as `#[blubber::record(fixed, padded)]` pads every variant to `35 B`. `UpdateTask` uses `Handle::edit` whenever `body` and `tag` don't grow, switching statuses in place with zero resizes and zero System CPIs.
+- **Authorise on open, grow elastically, then trim surplus:** `AddTask` checks `owner` and `!archived` inside `pinocchio::open` before any resize or rent transfer, appends the task via `Handle::edit_grow`, and trims the account back to exact fit via `Handle::trim(Some(payer))`, refunding only freed rent without touching surplus SOL even if `payer` holds 0 lamports.
 - **Dust-proof creation & pinned close:** `CreateBoard` uses `pinocchio::create` so sending 1 lamport to a PDA beforehand can't brick setup. `CloseBoard` pins the refund destination to `board.owner`, blocks closing non-empty active boards, writes a permanent closed marker (`[0xFF; 8]`), and drains all rent back to the owner.
 - **Fast RPC filtering on fixed fields:** Because `owner` and `archived` live in the 54-byte fixed prefix, the generated TypeScript client (`ts/schema.ts`) can query `boardKit.fetchProgram(client, { where: { owner, archived: false } })` or stream just the 54-byte headers with `fetchProgramFixedPrefixes`.
 
@@ -45,12 +45,12 @@ Each owner gets one `Board` PDA (`seeds = ["board", owner]`) with a 54-byte fixe
 | `1` `AddTask` | Authorises `owner` and `!archived`, grows, appends an `Open` task, increments `next_id`, and trims excess rent back to `payer`. |
 | `2` `UpdateTask` | Updates `status`, optional `body`, and `tag` (keep / clear / set); skips resize when text doesn't grow. |
 | `3` `PruneCompleted` | Removes all `Done` tasks in place, shrinks the account, and refunds freed rent to `owner`. |
-| `4` `SetArchived` | Toggles `archived` in place (`Grow::None`, zero CPIs). |
+| `4` `SetArchived` | Toggles `archived` in place (`Handle::edit`, zero CPIs). |
 | `5` `CloseBoard` | Requires `destination == owner` and an empty or archived board, then writes the closed marker and returns all rent. |
 
 ## Run the checks
 
-Peak SBF stack frame: `1,728 B` (`<= 3,840 B` gate).
+Peak SBF stack frame: `1,600 B` (`<= 3,840 B` gate).
 
 ```bash
 cargo test -p blubber-example-todo-notes

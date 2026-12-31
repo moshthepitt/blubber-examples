@@ -1,8 +1,8 @@
 # 06-anchor-dropin
 
-Fixed 256-slot `#[account(zero_copy)]` arrays lock `0.072 SOL` upfront even when an account only holds 5 or 20 entries. Because [`blubber`](https://crates.io/crates/blubber) (`0.7.0`) edits straight on `&[u8]` and `&mut [u8]` with zero `unsafe`, you can drop it into an existing Anchor handler via `try_borrow_mut_data()?`, cut account rent 80-90%, and migrate live accounts at the exact same PDA (program-owned address) with no framework rewrite.
+Fixed 256-slot `#[account(zero_copy)]` arrays lock `0.072 SOL` upfront even when an account only holds 5 or 20 entries. Because [`blubber`](https://crates.io/crates/blubber) (`0.8.0`) edits straight on `&[u8]` and `&mut [u8]` with zero `unsafe`, you can drop it into an existing Anchor handler via `try_borrow_mut_data()?`, cut account rent 80-90%, and migrate live accounts at the exact same PDA (program-owned address) with no framework rewrite.
 
-Unlike examples `01` through `05` (standalone Pinocchio `.so` programs), this crate is a plain Rust library you call from your own Anchor program so it stays decoupled from any specific `anchor-lang` version.
+Unlike the 11 standalone Pinocchio programs (`01`–`05`, `07`–`12`), this crate ships primarily as a plain Rust library you call from your own Anchor program (decoupled from any specific `anchor-lang` version), alongside a compiled `.so` harness (`2,048 B` peak stack) used by the workspace Mollusk tests.
 
 ## Verified rent savings
 
@@ -103,8 +103,8 @@ pub struct EditLedger<'info> {
 
 Both paths keep the exact same PDA address and seeds, validate legacy bytes before touching anything (failed migrations write zero bytes), zero trailing spare bytes, and write Blubber's 8-byte account type tag last:
 
-1. **Migrating a Borsh `Vec` or `BTreeMap`:** Use `blubber::transform::migrate_from_prefix` (`migrate_borsh_in_place`). Grow the account by `+8 B` (`AccountInfo::resize(old_len + 8)`) so the 8-byte Anchor type tag expands into Blubber's 16-byte header, then shift the validated map bytes right in place with no heap copies.
-2. **Shrinking a fixed-size `#[account(zero_copy)]` array or adding new fields:** Use `blubber::transform::write_migrated_slice` (`migrate_zero_copy_slab`). Decode the legacy slots, write compact Blubber bytes in place (here adding `notes: List<Str>`), drop the borrow, call `AccountInfo::resize(receipt.new_len)`, and refund the rent surplus to the authority.
+1. **Migrating a Borsh `Vec` or `BTreeMap`:** Use `blubber::transform::migrate_legacy` (`migrate_borsh_in_place`). Grow the account by `+8 B` (`AccountInfo::resize(old_len + 8)`) so the 8-byte Anchor type tag expands into Blubber's 16-byte header, then shift the validated map bytes right in place with no heap copies.
+2. **Shrinking a fixed-size `#[account(zero_copy)]` array or adding new fields:** Use `migrate_zero_copy_slab` (`TreasuryLedger::encoded_len_of` + `TreasuryLedger::init` + zero-fill). Decode the legacy slots, write compact Blubber bytes in place (here adding `notes: List<Str>`), drop the borrow, call `AccountInfo::resize(receipt.new_len)`, and refund the rent surplus to the authority.
 
 ## Generated TypeScript + Codama adapters
 

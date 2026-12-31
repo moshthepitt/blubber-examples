@@ -55,7 +55,7 @@ One singleton `GlobalConfig` PDA stores protocol defaults, while each launched t
 | `0` `InitGlobal` | Creates the singleton `GlobalConfig` PDA (caps `default_fee_bps <= 2,000` and requires non-zero defaults). |
 | `1` `LaunchCurve` | Requires `mint` and `creator` to sign, validates `<= 4` fee splits (`<= 10,000 bps`), creates `Curve`, and prefunds `sol_vault`. |
 | `2` `SetPresaleCap` | Creator-only while `!complete`; `max_sol > 0` upserts `(buyer, max_sol)`, `max_sol == 0` removes and refunds rent. |
-| `3` `Buy` | Edits reserves and optional presale cap in place (`Grow::None`), enforces `min_tokens_out`, flips `complete` at threshold, and transfers SOL to `sol_vault` and `fee_vault`. |
+| `3` `Buy` | Edits reserves and optional presale cap in place (`Handle::edit`), enforces `min_tokens_out`, flips `complete` at threshold, and transfers SOL to `sol_vault` and `fee_vault` inside `cpi_locked`. |
 | `4` `UpdateMetadata` | Rejected after graduation; replaces `uri` in place, optionally appends a tag, and trims excess rent back to `payer`. |
 | `5` `Graduate` | Requires `complete == true`; records `graduation_ts`, clears `presale_allowlist`, sets `GraduationTarget`, and refunds freed rent. |
 

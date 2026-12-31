@@ -15,9 +15,10 @@ pub(crate) fn ix_init_registry(
 
     let admin_addr = *require_signer(admin)?;
     let quote_mint_addr = *quote_mint.address();
-    require_distinct(registry, admin)?;
+    require_distinct(&[registry.address(), admin.address()])?;
 
-    let bump = require_canonical_pda(registry, program_id, &[REGISTRY_SEED, admin_addr.as_ref()])?;
+    let reg_seeds: [&[u8]; 2] = [REGISTRY_SEED, admin_addr.as_ref()];
+    let bump = require_canonical_pda(registry.address(), program_id, &reg_seeds)?;
     let quote_ata_bump = create_and_verify_vault_ata(
         registry,
         quote_vault_ata,
@@ -42,9 +43,7 @@ pub(crate) fn ix_init_registry(
         vault_bump: quote_ata_bump,
         flags: FLAG_SPOT,
     };
-    let bump_slice = [bump];
-    let reg_seeds: [&[u8]; 3] = [REGISTRY_SEED, admin_addr.as_ref(), &bump_slice];
-    pinocchio::create::<MarketRegistry>(
+    let _reg_h = pinocchio::create::<MarketRegistry>(
         registry,
         program_id,
         Payer::Signer {
@@ -52,16 +51,15 @@ pub(crate) fn ix_init_registry(
             system_program,
         },
         INITIAL_REGISTRY_SPARE,
-        StateAuth::PdaWithBump {
-            seeds_with_bump: &reg_seeds,
-        },
+        Some(&reg_seeds),
         MarketRegistryInit {
             admin: admin_addr,
             quote_mint: quote_mint_addr,
             bump,
             markets: &[(QUOTE_MARKET_ID, quote_cfg)],
         },
-    )
+    )?;
+    Ok(())
 }
 
 #[inline(never)]
@@ -70,19 +68,19 @@ pub(crate) fn ix_upsert_market(
     accounts: &mut [AccountView],
     mut cur: IxCursor<'_>,
 ) -> ProgramResult {
-    let market_id = MarketId(cur.take_u16()?);
-    let mint_addr = cur.take_address()?;
-    let price_e6 = cur.take_u64()?;
-    let cum_funding_e6 = cur.take_i64()?;
+    let market_id = MarketId(cur.take::<u16>()?);
+    let mint_addr = cur.take::<Address>()?;
+    let price_e6 = cur.take::<u64>()?;
+    let cum_funding_e6 = cur.take::<i64>()?;
     let params = MarketParams {
         price_e6,
-        init_asset_weight_bps: cur.take_u16()?,
-        maint_asset_weight_bps: cur.take_u16()?,
-        init_liab_weight_bps: cur.take_u16()?,
-        maint_liab_weight_bps: cur.take_u16()?,
-        liq_bonus_bps: cur.take_u16()?,
+        init_asset_weight_bps: cur.take::<u16>()?,
+        maint_asset_weight_bps: cur.take::<u16>()?,
+        init_liab_weight_bps: cur.take::<u16>()?,
+        maint_liab_weight_bps: cur.take::<u16>()?,
+        liq_bonus_bps: cur.take::<u16>()?,
     };
-    let flags = cur.take_u8()?;
+    let flags = cur.take::<u8>()?;
     cur.finish()?;
 
     if (flags & !VALID_MARKET_FLAGS) != 0 || (flags & (FLAG_SPOT | FLAG_PERP)) == 0 {
@@ -117,23 +115,25 @@ pub(crate) fn ix_upsert_market(
     };
     let admin_addr = *require_signer(admin)?;
     let registry_addr = *registry.address();
-    require_distinct(registry, admin)?;
+    require_distinct(&[registry.address(), admin.address()])?;
 
-    let existing =
-        pinocchio::account_readonly::<MarketRegistry>(registry, program_id).read(|reg| {
-            verify_registry_pda(&reg, &registry_addr, Some(&admin_addr), program_id)?;
-            let markets = reg.markets()?;
-            let prev = markets.get(&market_id)?;
-            if prev.is_none() && want_spot {
-                for item in markets.iter()? {
-                    let (_, m) = item?;
-                    if m.spot_enabled() && m.mint == mint_addr {
-                        return Err(MarginError::InvalidMarketParams.into());
-                    }
+    let mut reg_h = pinocchio::open::<MarketRegistry>(registry, program_id, |reg| {
+        verify_registry_pda(&reg, &registry_addr, Some(&admin_addr), program_id)
+    })?;
+
+    let existing = reg_h.read(|reg| {
+        let markets = reg.markets()?;
+        let prev = markets.get(&market_id)?;
+        if prev.is_none() && want_spot {
+            for item in markets.iter()? {
+                let (_, m) = item?;
+                if m.spot_enabled() && m.mint == mint_addr {
+                    return Err(MarginError::InvalidMarketParams.into());
                 }
             }
-            Ok(prev)
-        })?;
+        }
+        Ok(prev)
+    })?;
 
     let (net_balance, perp_surplus_e6, vault_bump, needs_grow) = match existing {
         Some(prev) => {
@@ -165,15 +165,17 @@ pub(crate) fn ix_upsert_market(
                 if *mint_acc.address() != mint_addr {
                     return Err(ProgramError::IllegalOwner);
                 }
-                create_and_verify_vault_ata(
-                    registry,
-                    vault_ata,
-                    mint_acc,
-                    payer,
-                    system_program,
-                    token_program,
-                    ata_program,
-                )?
+                pinocchio::cpi_locked(&mut reg_h, |[reg_view]| {
+                    create_and_verify_vault_ata(
+                        reg_view,
+                        vault_ata,
+                        mint_acc,
+                        payer,
+                        system_program,
+                        token_program,
+                        ata_program,
+                    )
+                })?
             } else {
                 if spot_extra.is_some() {
                     return Err(ProgramError::InvalidInstructionData);
@@ -201,23 +203,22 @@ pub(crate) fn ix_upsert_market(
         vault_bump,
         flags,
     };
-    let grow = if needs_grow {
-        Grow::Spare {
-            bytes: MARKET_ENTRY_BYTES,
-            payer: Payer::Signer {
+
+    if needs_grow {
+        reg_h.edit_grow(
+            Payer::Signer {
                 payer,
                 system_program,
             },
-        }
+            |mut reg| {
+                let _ = reg.markets().upsert(&market_id, cfg)?;
+                Ok(())
+            },
+        )
     } else {
-        Grow::None
-    };
-
-    pinocchio::account::<MarketRegistry>(registry, program_id)
-        .skip_auth()
-        .grow(grow)?
-        .edit(|mut reg| {
+        reg_h.edit(|mut reg| {
             let _ = reg.markets().upsert(&market_id, cfg)?;
             Ok(())
         })
+    }
 }

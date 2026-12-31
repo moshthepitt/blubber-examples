@@ -223,8 +223,9 @@ fn full_launchpad_lifecycle_presale_buy_metadata_and_graduation() {
         &[Check::success()],
     );
     let global_acct = res.get_account(&global_key).unwrap().clone();
+    GlobalConfig::verify(&global_acct.data).unwrap();
     assert_eq!(
-        GlobalConfig::open_verified(&global_acct.data)
+        GlobalConfig::open(&global_acct.data)
             .unwrap()
             .protocol_name()
             .unwrap(),
@@ -288,8 +289,9 @@ fn full_launchpad_lifecycle_presale_buy_metadata_and_graduation() {
     creator_acct = res.get_account(&CREATOR).unwrap().clone();
     assert!(curve_acct.data.len() < len_with_presale);
     assert!(creator_acct.lamports > creator_before_remove);
+    Curve::verify(&curve_acct.data).unwrap();
     assert_eq!(
-        Curve::open_verified(&curve_acct.data)
+        Curve::open(&curve_acct.data)
             .unwrap()
             .presale_allowlist()
             .unwrap()
@@ -392,10 +394,8 @@ fn full_launchpad_lifecycle_presale_buy_metadata_and_graduation() {
         sol_vault_rent_floor + 495_000 + 1_039_500_000
     );
     assert!(res.get_account(&FEE_VAULT).unwrap().lamports > fee_before);
-    assert!(Curve::open_verified(&curve_acct.data)
-        .unwrap()
-        .complete()
-        .unwrap());
+    Curve::verify(&curve_acct.data).unwrap();
+    assert!(Curve::open(&curve_acct.data).unwrap().complete().unwrap());
 
     // 6. Update metadata URI + push tag: `creator` pays for growth, not `sol_vault` reserves.
     let creator_before_meta = creator_acct.lamports;
@@ -433,7 +433,8 @@ fn full_launchpad_lifecycle_presale_buy_metadata_and_graduation() {
     );
     let final_curve = res.get_account(&curve_key).unwrap().clone();
     let final_creator = res.get_account(&CREATOR).unwrap().clone();
-    let view = Curve::open_verified(&final_curve.data).unwrap();
+    Curve::verify(&final_curve.data).unwrap();
+    let view = Curve::open(&final_curve.data).unwrap();
     assert_eq!(view.presale_allowlist().unwrap().len().unwrap(), 0);
     assert_eq!(view.graduation_ts().unwrap().0, Some(1_800_000_000));
     match view.graduation_target().unwrap() {
@@ -474,9 +475,9 @@ fn graduates_to_raydium_target() {
     let mut mollusk = mollusk_for(&PROGRAM, "blubber_example_launchpad");
     mollusk.sysvars_mut().clock.unix_timestamp = 1_800_000_100;
     let (global_key, _) = global_pda();
-    let mint2 = Pubkey::new_from_array([0x3a; 32]);
-    let (curve_key, _) = curve_pda(&mint2);
-    let (sol_vault_key, _) = sol_vault_pda(&mint2);
+    let raydium_mint = Pubkey::new_from_array([0x3a; 32]);
+    let (curve_key, _) = curve_pda(&raydium_mint);
+    let (sol_vault_key, _) = sol_vault_pda(&raydium_mint);
 
     let global_acct = mollusk
         .process_and_validate_instruction(
@@ -496,7 +497,7 @@ fn graduates_to_raydium_target() {
             global_key,
             curve_key,
             sol_vault_key,
-            mint2,
+            raydium_mint,
             CREATOR,
             CREATOR,
             &[],
@@ -505,7 +506,7 @@ fn graduates_to_raydium_target() {
             (global_key, global_acct.clone()),
             (curve_key, Account::default()),
             (sol_vault_key, Account::default()),
-            (mint2, Account::default()),
+            (raydium_mint, Account::default()),
             (CREATOR, system_account(20_000_000)),
             mollusk_svm::program::keyed_account_for_system_program(),
         ],
@@ -546,7 +547,8 @@ fn graduates_to_raydium_target() {
         &[Check::success()],
     );
     let final_curve = graduated.get_account(&curve_key).unwrap();
-    let view = Curve::open_verified(&final_curve.data).unwrap();
+    Curve::verify(&final_curve.data).unwrap();
+    let view = Curve::open(&final_curve.data).unwrap();
     match view.graduation_target().unwrap() {
         GraduationTargetRef::Raydium { pool } => {
             assert_eq!(pool, blubber::Address::new_from_array(POOL.to_bytes()));

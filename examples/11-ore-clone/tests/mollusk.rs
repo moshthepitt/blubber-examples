@@ -5,7 +5,12 @@
 
 #![forbid(unsafe_code)]
 
-use blubber::ErrorKind;
+use blubber::{Account as BlubberAccount, ErrorKind};
+
+fn open_verified<A: BlubberAccount>(bytes: &[u8]) -> blubber::Result<A::Ref<'_>> {
+    A::verify(bytes)?;
+    A::open(bytes)
+}
 use blubber_example_ore_clone::entropy;
 use blubber_example_ore_clone::logic::{
     DEFAULT_SOLO_MASK, MAX_ARCHIVE_RETENTION, ONE_ORE, TOKEN_DECIMALS,
@@ -609,7 +614,7 @@ fn full_lifecycle_and_sbf_v3_cu_benchmarks() {
         entropy::sha256_hash(&seed3),
     ));
     {
-        let a = RoundArchive::open_verified(&env.acc(&env.archive).data).unwrap();
+        let a = open_verified::<RoundArchive>(&env.acc(&env.archive).data).unwrap();
         let r2 = a.rounds().unwrap().get(&RoundId(2)).unwrap().unwrap();
         assert_eq!(r2.winning_square, 1);
         assert_ne!(r2.flags & FLAG_SOLO, 0);
@@ -663,7 +668,7 @@ fn full_lifecycle_and_sbf_v3_cu_benchmarks() {
     assert_eq!(env.acc(&env.executor).lamports, exec_before + 2_000);
     // SolVault stays solvent to the exact lamport after Payer::Pda MinerAccount growth!
     {
-        let p = Protocol::open_verified(&env.acc(&env.protocol).data).unwrap();
+        let p = open_verified::<Protocol>(&env.acc(&env.protocol).data).unwrap();
         let ledger_sum = p.round_total_sol()
             + p.total_claimable_sol()
             + p.vaulted_sol()
@@ -699,17 +704,17 @@ fn full_lifecycle_and_sbf_v3_cu_benchmarks() {
         0,
     ));
     assert_eq!(
-        MinerAccount::open_verified(&env.acc(&env.bob_miner).data)
+        open_verified::<MinerAccount>(&env.acc(&env.bob_miner).data)
             .unwrap()
             .rewards_sol(),
         0
     );
 
     // ClaimOre: Alice pays 10% refining tax -> Bob receives refined_ore -> Bob claims as last claimer.
-    let alice_ore_before = MinerAccount::open_verified(&env.acc(&env.alice_miner).data)
+    let alice_ore_before = open_verified::<MinerAccount>(&env.acc(&env.alice_miner).data)
         .unwrap()
         .rewards_ore();
-    let bob_ore_before = MinerAccount::open_verified(&env.acc(&env.bob_miner).data)
+    let bob_ore_before = open_verified::<MinerAccount>(&env.acc(&env.bob_miner).data)
         .unwrap()
         .rewards_ore();
     let claim_ore_cu = env.run_ok(&ix_claim_ore(
@@ -746,13 +751,13 @@ fn full_lifecycle_and_sbf_v3_cu_benchmarks() {
         2, // UnrefinedOnly
     ));
     {
-        let p = Protocol::open_verified(&env.acc(&env.protocol).data).unwrap();
+        let p = open_verified::<Protocol>(&env.acc(&env.protocol).data).unwrap();
         assert_eq!(p.total_unclaimed_ore(), 0);
         assert_eq!(p.motherlode_ore(), bob_ore_before / 10);
     }
 
     // Bury with total_staked == 0 burns 100% of ore_bought!
-    let vaulted_half = Protocol::open_verified(&env.acc(&env.protocol).data)
+    let vaulted_half = open_verified::<Protocol>(&env.acc(&env.protocol).data)
         .unwrap()
         .vaulted_sol()
         / 2;
@@ -769,7 +774,7 @@ fn full_lifecycle_and_sbf_v3_cu_benchmarks() {
         false,
     ));
     {
-        let p = Protocol::open_verified(&env.acc(&env.protocol).data).unwrap();
+        let p = open_verified::<Protocol>(&env.acc(&env.protocol).data).unwrap();
         assert_eq!(p.total_burned_ore(), 500_000_000);
         assert_eq!(p.total_stake_yield_ore(), 0);
     }
@@ -784,7 +789,7 @@ fn full_lifecycle_and_sbf_v3_cu_benchmarks() {
         0,
         50_000_000_000,
     ));
-    let vaulted_rem = Protocol::open_verified(&env.acc(&env.protocol).data)
+    let vaulted_rem = open_verified::<Protocol>(&env.acc(&env.protocol).data)
         .unwrap()
         .vaulted_sol();
     let bury_cu = env.run_ok(&ix_bury(
@@ -841,7 +846,7 @@ fn full_lifecycle_and_sbf_v3_cu_benchmarks() {
         [0; 32],
     ));
     {
-        let a = RoundArchive::open_verified(&env.acc(&env.archive).data).unwrap();
+        let a = open_verified::<RoundArchive>(&env.acc(&env.archive).data).unwrap();
         let r3 = a.rounds().unwrap().get(&RoundId(3)).unwrap().unwrap();
         assert_ne!(r3.flags & FLAG_FALLBACK_ENTROPY, 0);
     }
@@ -854,19 +859,19 @@ fn full_lifecycle_and_sbf_v3_cu_benchmarks() {
         env.bob,
         32,
     ));
-    let bob_view = MinerAccount::open_verified(&env.acc(&env.bob_miner).data).unwrap();
-    let bob_sol2 = bob_view.rewards_sol();
-    let bob_ore2 = bob_view.rewards_ore();
-    if bob_sol2 > 0 {
+    let bob_view = open_verified::<MinerAccount>(&env.acc(&env.bob_miner).data).unwrap();
+    let bob_rewards_sol = bob_view.rewards_sol();
+    let bob_rewards_ore = bob_view.rewards_ore();
+    if bob_rewards_sol > 0 {
         env.run_ok(&ix_claim_sol(
             env.protocol,
             env.sol_vault,
             env.bob_miner,
             env.bob,
-            bob_sol2,
+            bob_rewards_sol,
         ));
     }
-    if bob_ore2 > 0 {
+    if bob_rewards_ore > 0 {
         env.run_ok(&ix_claim_ore(
             env.protocol,
             env.ore_vault,
@@ -1047,7 +1052,7 @@ fn exploit_matrix_and_edge_cases() {
         cur_seed = next_seed;
     }
     {
-        let a = RoundArchive::open_verified(&env.acc(&env.archive).data).unwrap();
+        let a = open_verified::<RoundArchive>(&env.acc(&env.archive).data).unwrap();
         assert_eq!(a.rounds().unwrap().len().unwrap(), 1);
         assert!(a.rounds().unwrap().get(&RoundId(1)).unwrap().is_some());
     }
@@ -1082,7 +1087,7 @@ fn exploit_matrix_and_edge_cases() {
         cur_seed = next_seed;
     }
     {
-        let a = RoundArchive::open_verified(&env.acc(&env.archive).data).unwrap();
+        let a = open_verified::<RoundArchive>(&env.acc(&env.archive).data).unwrap();
         assert_eq!(a.rounds().unwrap().len().unwrap(), 2);
         assert!(a.rounds().unwrap().get(&RoundId(1)).unwrap().is_none());
     }
@@ -1102,7 +1107,7 @@ fn exploit_matrix_and_edge_cases() {
         32,
     ));
     {
-        let m = MinerAccount::open_verified(&env.acc(&env.alice_miner).data).unwrap();
+        let m = open_verified::<MinerAccount>(&env.acc(&env.alice_miner).data).unwrap();
         assert_eq!(m.pending_bets().unwrap().len().unwrap(), 0);
         assert_eq!(m.rewards_sol(), 0);
         assert_eq!(m.rewards_ore(), 0);
@@ -1208,7 +1213,7 @@ fn exploit_matrix_and_edge_cases() {
 }
 
 #[test]
-fn red_team_regression_suite() {
+fn security_regression_suite() {
     // 1. Initialize rejects pre-minted supply, active freeze authority, non-zero ore_vault,
     //    zero entropy_commit, and archive_retention > MAX_ARCHIVE_RETENTION.
     {
@@ -1483,13 +1488,13 @@ fn red_team_regression_suite() {
             recovered_commit,
         ));
         {
-            let p = Protocol::open_verified(&env.acc(&env.protocol).data).unwrap();
+            let p = open_verified::<Protocol>(&env.acc(&env.protocol).data).unwrap();
             assert_eq!(p.entropy_commit(), recovered_commit);
             assert_eq!(p.total_minted_ore(), 0);
             assert_eq!(p.motherlode_ore(), 0);
             assert_eq!(p.vaulted_sol(), 0);
             assert_eq!(p.total_claimable_sol(), 19_800);
-            let a = RoundArchive::open_verified(&env.acc(&env.archive).data).unwrap();
+            let a = open_verified::<RoundArchive>(&env.acc(&env.archive).data).unwrap();
             let r1 = a.rounds().unwrap().get(&RoundId(1)).unwrap().unwrap();
             assert_eq!(r1.flags, FLAG_FALLBACK_ENTROPY);
             assert_eq!(r1.ore_reward, 0);
@@ -1512,8 +1517,8 @@ fn red_team_regression_suite() {
             32,
         ));
         {
-            let a_m = MinerAccount::open_verified(&env.acc(&env.alice_miner).data).unwrap();
-            let b_m = MinerAccount::open_verified(&env.acc(&env.bob_miner).data).unwrap();
+            let a_m = open_verified::<MinerAccount>(&env.acc(&env.alice_miner).data).unwrap();
+            let b_m = open_verified::<MinerAccount>(&env.acc(&env.bob_miner).data).unwrap();
             assert_eq!(a_m.rewards_sol(), 9_900);
             assert_eq!(a_m.rewards_ore(), 0);
             assert_eq!(b_m.rewards_sol(), 9_900);
@@ -1585,7 +1590,7 @@ fn red_team_regression_suite() {
             1 << 1,
         ));
         {
-            let m = MinerAccount::open_verified(&env.acc(&env.alice_miner).data).unwrap();
+            let m = open_verified::<MinerAccount>(&env.acc(&env.alice_miner).data).unwrap();
             assert_eq!(m.last_deployed_mask(), (1 << 10) | (1 << 1));
             assert!(m
                 .pending_bets()
@@ -1638,8 +1643,8 @@ fn red_team_regression_suite() {
             32,
         ));
         {
-            let a_m = MinerAccount::open_verified(&env.acc(&env.alice_miner).data).unwrap();
-            let b_m = MinerAccount::open_verified(&env.acc(&env.bob_miner).data).unwrap();
+            let a_m = open_verified::<MinerAccount>(&env.acc(&env.alice_miner).data).unwrap();
+            let b_m = open_verified::<MinerAccount>(&env.acc(&env.bob_miner).data).unwrap();
             assert_eq!(a_m.rewards_ore(), 0);
             assert_eq!(b_m.rewards_ore(), ONE_ORE);
         }
@@ -1653,7 +1658,7 @@ fn red_team_regression_suite() {
             10_000,
             1 << 0,
         ));
-        let ml_before_r2 = Protocol::open_verified(&env.acc(&env.protocol).data)
+        let ml_before_r2 = open_verified::<Protocol>(&env.acc(&env.protocol).data)
             .unwrap()
             .motherlode_ore();
         set_clock(&mut env.mollusk, 1_700_000_015, 124);
@@ -1668,9 +1673,9 @@ fn red_team_regression_suite() {
             next_commit_r3,
         ));
         {
-            let p = Protocol::open_verified(&env.acc(&env.protocol).data).unwrap();
+            let p = open_verified::<Protocol>(&env.acc(&env.protocol).data).unwrap();
             assert_eq!(p.motherlode_ore(), ml_before_r2 + ONE_ORE / 5);
-            let a = RoundArchive::open_verified(&env.acc(&env.archive).data).unwrap();
+            let a = open_verified::<RoundArchive>(&env.acc(&env.archive).data).unwrap();
             let r2 = a.rounds().unwrap().get(&RoundId(2)).unwrap().unwrap();
             assert_eq!(r2.winning_square, 2);
             assert_eq!(r2.winning_mass, 0);
@@ -1728,8 +1733,8 @@ fn red_team_regression_suite() {
             exec_lamports_before + 2_000
         );
         {
-            let a_m = MinerAccount::open_verified(&env.acc(&env.alice_miner).data).unwrap();
-            let b_m = MinerAccount::open_verified(&env.acc(&env.bob_miner).data).unwrap();
+            let a_m = open_verified::<MinerAccount>(&env.acc(&env.alice_miner).data).unwrap();
+            let b_m = open_verified::<MinerAccount>(&env.acc(&env.bob_miner).data).unwrap();
             assert_eq!(a_m.last_deployed_mask().count_ones(), 25);
             assert_eq!(b_m.last_deployed_mask().count_ones(), 5);
         }
@@ -1822,7 +1827,7 @@ fn red_team_regression_suite() {
             env.bob_ore_ata,
             0,
         ));
-        let global_factor = Protocol::open_verified(&env.acc(&env.protocol).data)
+        let global_factor = open_verified::<Protocol>(&env.acc(&env.protocol).data)
             .unwrap()
             .refined_ore_factor();
         assert!(global_factor > 0);
@@ -1837,7 +1842,7 @@ fn red_team_regression_suite() {
             32,
         ));
         {
-            let a_m = MinerAccount::open_verified(&env.acc(&env.alice_miner).data).unwrap();
+            let a_m = open_verified::<MinerAccount>(&env.acc(&env.alice_miner).data).unwrap();
             assert_eq!(a_m.ore_rewards_factor(), 0);
             assert_eq!(a_m.refined_ore(), 0);
         }
@@ -1899,7 +1904,7 @@ fn red_team_regression_suite() {
         assert_eq!(env.acc(&env.alice_miner).lamports, lamports_after_r1);
 
         // Next Deploy(Automated) in Round 2 pays ZERO rent_deficit out of automation.balance!
-        let auto_bal_before_r2 = MinerAccount::open_verified(&env.acc(&env.alice_miner).data)
+        let auto_bal_before_r2 = open_verified::<MinerAccount>(&env.acc(&env.alice_miner).data)
             .unwrap()
             .automation()
             .unwrap()
@@ -1911,7 +1916,7 @@ fn red_team_regression_suite() {
             env.alice_miner,
             env.executor,
         ));
-        let auto_bal_after_r2 = MinerAccount::open_verified(&env.acc(&env.alice_miner).data)
+        let auto_bal_after_r2 = open_verified::<MinerAccount>(&env.acc(&env.alice_miner).data)
             .unwrap()
             .automation()
             .unwrap()

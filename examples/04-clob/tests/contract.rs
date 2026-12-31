@@ -82,7 +82,8 @@ fn host_slice_store_roundtrip_all_four_accounts_and_fixed_prefix() {
     )
     .unwrap() as usize;
 
-    let view = MarketHeader::open_verified(&header_buf[..header_len]).unwrap();
+    MarketHeader::verify(&header_buf[..header_len]).unwrap();
+    let view = MarketHeader::open(&header_buf[..header_len]).unwrap();
     assert_eq!(view.authority(), authority);
     assert_eq!(view.base_mint(), base_mint);
     assert_eq!(view.quote_mint(), quote_mint);
@@ -144,7 +145,8 @@ fn host_slice_store_roundtrip_all_four_accounts_and_fixed_prefix() {
         Ok(bids.used_len() as usize)
     })
     .unwrap();
-    let bids_view = BidsBook::open_verified(&bids_buf[..bids_len]).unwrap();
+    BidsBook::verify(&bids_buf[..bids_len]).unwrap();
+    let bids_view = BidsBook::open(&bids_buf[..bids_len]).unwrap();
     assert_eq!(bids_view.market(), market);
     assert_eq!(bids_view.bump(), 254);
     assert_eq!(
@@ -174,7 +176,8 @@ fn host_slice_store_roundtrip_all_four_accounts_and_fixed_prefix() {
         Ok(asks.used_len() as usize)
     })
     .unwrap();
-    let asks_view = AsksBook::open_verified(&asks_buf[..asks_len]).unwrap();
+    AsksBook::verify(&asks_buf[..asks_len]).unwrap();
+    let asks_view = AsksBook::open(&asks_buf[..asks_len]).unwrap();
     assert_eq!(asks_view.market(), market);
     assert_eq!(asks_view.bump(), 253);
     assert_eq!(
@@ -213,7 +216,8 @@ fn host_slice_store_roundtrip_all_four_accounts_and_fixed_prefix() {
         Ok(seats.used_len() as usize)
     })
     .unwrap();
-    let seats_view = Seats::open_verified(&seats_buf[..seats_len]).unwrap();
+    Seats::verify(&seats_buf[..seats_len]).unwrap();
+    let seats_view = Seats::open(&seats_buf[..seats_len]).unwrap();
     assert_eq!(seats_view.market(), market);
     assert_eq!(seats_view.bump(), 252);
     assert_eq!(seats_view.entries().unwrap().len().unwrap(), 2);

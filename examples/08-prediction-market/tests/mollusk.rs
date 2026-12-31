@@ -1470,8 +1470,10 @@ fn negrisk_canonical_normalization_stress_test() {
             alice_acc = find_acc(&res, &ALICE);
 
             // Assert strict canonical invariant after EVERY single trade!
-            let mview = Market::open_verified(&mkt_acc.data).unwrap();
-            let pf = UserPortfolio::open_verified(&alice_pf_acc.data).unwrap();
+            Market::verify(&mkt_acc.data).unwrap();
+            let mview = Market::open(&mkt_acc.data).unwrap();
+            UserPortfolio::verify(&alice_pf_acc.data).unwrap();
+            let pf = UserPortfolio::open(&alice_pf_acc.data).unwrap();
             let pos = pf
                 .markets()
                 .unwrap()
@@ -1646,11 +1648,9 @@ fn invalid_resolution_dust_sweep_and_close() {
         bob_lamports_before,
         "third-party keeper (Bob) must NOT siphon SOL rent"
     );
+    Market::verify(&mkt_acc.data).unwrap();
     assert!(matches!(
-        Market::open_verified(&mkt_acc.data)
-            .unwrap()
-            .resolution()
-            .unwrap(),
+        Market::open(&mkt_acc.data).unwrap().resolution().unwrap(),
         ResolutionStateRef::Invalid
     ));
 
@@ -1674,12 +1674,8 @@ fn invalid_resolution_dust_sweep_and_close() {
     alice_ata_acc = find_acc(&res, &alice_ata);
     alice_acc = find_acc(&res, &ALICE);
     assert!(token_balance(&alice_ata_acc) > alice_before_red);
-    assert_eq!(
-        Market::open_verified(&mkt_acc.data)
-            .unwrap()
-            .outstanding_claims(),
-        0
-    );
+    Market::verify(&mkt_acc.data).unwrap();
+    assert_eq!(Market::open(&mkt_acc.data).unwrap().outstanding_claims(), 0);
 
     let (res, _) = exec_ok(
         &mollusk,
@@ -1831,12 +1827,12 @@ fn bench_for_n(n: u8, market_id: u64) -> [u64; 7] {
         assert!(mkt_acc.data.len() >= slice_len);
         let list_len = u32::from_le_bytes(mkt_acc.data[197..201].try_into().unwrap());
         assert_eq!(list_len, 100);
-        let r99 = u64::from_le_bytes(
+        let last_outcome_reserve = u64::from_le_bytes(
             mkt_acc.data[201 + 99 * 8..201 + 100 * 8]
                 .try_into()
                 .unwrap(),
         );
-        assert_eq!(r99, 1_000_000);
+        assert_eq!(last_outcome_reserve, 1_000_000);
     }
 
     let (res, _) = exec_ok(
@@ -2039,11 +2035,9 @@ fn bench_for_n(n: u8, market_id: u64) -> [u64; 7] {
     vault_acc = find_acc(&res, &vault);
     alice_ata_acc = find_acc(&res, &alice_ata);
     alice_acc = find_acc(&res, &ALICE);
+    Market::verify(&mkt_acc.data).unwrap();
     assert!(matches!(
-        Market::open_verified(&mkt_acc.data)
-            .unwrap()
-            .resolution()
-            .unwrap(),
+        Market::open(&mkt_acc.data).unwrap().resolution().unwrap(),
         ResolutionStateRef::Resolved { winner: 0 }
     ));
 
@@ -2098,11 +2092,11 @@ fn sbf_v3_cu_benchmark_table() {
 }
 
 // ---------------------------------------------------------------------------
-// 5. Red-Team Regression Tests (Incarnation Binding, Dust Griefing, Rent Siphon, 128 Outcomes)
+// 5. Security Regression Tests (Incarnation Binding, Dust Griefing, Rent Siphon, 128 Outcomes)
 // ---------------------------------------------------------------------------
 
 #[test]
-fn redteam_recreated_market_pda_cannot_drain_vault() {
+fn recreated_market_pda_cannot_drain_vault() {
     let mut mollusk = harness(1_000);
     let mkt = market_pda(&AUTHORITY, 500);
     let vault = derive_ata_address(&mkt, &MINT);
@@ -2344,9 +2338,9 @@ fn redteam_recreated_market_pda_cannot_drain_vault() {
             ata_pair(),
         ],
     );
-    let mkt2_acc = find_acc(&res, &mkt);
-    let vault2_acc = find_acc(&res, &vault);
-    assert_eq!(token_balance(&vault2_acc), 500_000);
+    let recreated_mkt_acc = find_acc(&res, &mkt);
+    let recreated_vault_acc = find_acc(&res, &vault);
+    assert_eq!(token_balance(&recreated_vault_acc), 500_000);
 
     // Attack 1: Bob tries to SellYes his stale incarnation #1 shares into incarnation #2 -> REJECTED!
     assert_rejected_custom(
@@ -2364,16 +2358,16 @@ fn redteam_recreated_market_pda_cannot_drain_vault() {
             100_000,
         ),
         &[
-            (mkt, mkt2_acc.clone()),
+            (mkt, recreated_mkt_acc.clone()),
             (bob_pf, bob_pf_acc.clone()),
-            (vault, vault2_acc.clone()),
+            (vault, recreated_vault_acc.clone()),
             (bob_ata, bob_ata_acc.clone()),
             (BOB, bob_acc.clone()),
             sys_pair(),
             tok_pair(),
         ],
         MarketError::InsufficientShares as u32,
-        1,
+        0,
     );
 
     // Attack 2: Bob tries ReleaseCollateral against incarnation #2 -> REJECTED (`PositionNotFound`)!
@@ -2381,9 +2375,9 @@ fn redteam_recreated_market_pda_cannot_drain_vault() {
         &mollusk,
         &ix_release(mkt, bob_pf, vault, bob_ata, BOB, 0),
         &[
-            (mkt, mkt2_acc.clone()),
+            (mkt, recreated_mkt_acc.clone()),
             (bob_pf, bob_pf_acc.clone()),
-            (vault, vault2_acc.clone()),
+            (vault, recreated_vault_acc.clone()),
             (bob_ata, bob_ata_acc.clone()),
             (BOB, bob_acc.clone()),
             tok_pair(),
@@ -2398,9 +2392,9 @@ fn redteam_recreated_market_pda_cannot_drain_vault() {
         &mollusk,
         &ix_redeem(mkt, bob_pf, vault, bob_ata, BOB),
         &[
-            (mkt, mkt2_acc),
+            (mkt, recreated_mkt_acc),
             (bob_pf, bob_pf_acc),
-            (vault, vault2_acc),
+            (vault, recreated_vault_acc),
             (bob_ata, bob_ata_acc),
             (BOB, bob_acc),
             tok_pair(),
@@ -2409,12 +2403,13 @@ fn redteam_recreated_market_pda_cannot_drain_vault() {
     assert_eq!(token_balance(&find_acc(&res, &bob_ata)), bob_usdc_before);
     assert_eq!(token_balance(&find_acc(&res, &vault)), 500_000);
     let bob_pf_after = find_acc(&res, &bob_pf);
-    let pf_after = UserPortfolio::open_verified(&bob_pf_after.data).unwrap();
+    UserPortfolio::verify(&bob_pf_after.data).unwrap();
+    let pf_after = UserPortfolio::open(&bob_pf_after.data).unwrap();
     assert_eq!(pf_after.markets().unwrap().len().unwrap(), 0);
 }
 
 #[test]
-fn redteam_dust_griefed_closed_market_pda_allows_redeem_and_close_portfolio() {
+fn dust_griefed_closed_market_pda_allows_redeem_and_close_portfolio() {
     let mollusk = harness(1_000);
     let mkt = market_pda(&AUTHORITY, 501);
     let vault = derive_ata_address(&mkt, &MINT);
@@ -2524,7 +2519,7 @@ fn redteam_dust_griefed_closed_market_pda_allows_redeem_and_close_portfolio() {
 }
 
 #[test]
-fn redteam_dispute_no_rent_siphon_and_zero_bond_rejected() {
+fn dispute_no_rent_siphon_and_zero_bond_rejected() {
     let mut mollusk = harness(1_000);
     let mkt = market_pda(&AUTHORITY, 502);
     let vault = derive_ata_address(&mkt, &MINT);
@@ -2634,7 +2629,7 @@ fn redteam_dispute_no_rent_siphon_and_zero_bond_rejected() {
 }
 
 #[test]
-fn redteam_128_outcomes_single_tx_and_lifecycle_edge_guards() {
+fn single_tx_128_outcomes_and_lifecycle_edge_guards() {
     let mut mollusk = harness(1_000);
     let mkt128 = market_pda(&AUTHORITY, 503);
     let vault128 = derive_ata_address(&mkt128, &MINT);
@@ -2677,12 +2672,8 @@ fn redteam_128_outcomes_single_tx_and_lifecycle_edge_guards() {
     let vault128_acc = find_acc(&res, &vault128);
     let auth_acc = find_acc(&res, &AUTHORITY);
     let auth_ata_acc = find_acc(&res, &auth_ata);
-    assert_eq!(
-        Market::open_verified(&mkt128_acc.data)
-            .unwrap()
-            .outcome_count(),
-        128
-    );
+    Market::verify(&mkt128_acc.data).unwrap();
+    assert_eq!(Market::open(&mkt128_acc.data).unwrap().outcome_count(), 128);
 
     // 2. Re-seeding an already-seeded market via AddOutcomes is rejected (`MarketAlreadySeeded`).
     assert_rejected_custom(
@@ -2855,11 +2846,11 @@ fn redteam_128_outcomes_single_tx_and_lifecycle_edge_guards() {
 }
 
 // ---------------------------------------------------------------------------
-// 6. Round A Red-Team Regressions (Empty Evidence, Rent MEV, Duplicate Labels, Invalid Dust Close)
+// 6. Security Regressions (Empty Evidence, Rent MEV, Duplicate Labels, Invalid Dust Close)
 // ---------------------------------------------------------------------------
 
 #[test]
-fn redteam_round_a_evidence_labels_rent_mev_and_invalid_sub_n_dust_close() {
+fn evidence_labels_rent_mev_and_invalid_sub_n_dust_close() {
     let mut mollusk = harness(1_000);
     let mkt = market_pda(&AUTHORITY, 505);
     let vault = derive_ata_address(&mkt, &MINT);
@@ -2915,7 +2906,7 @@ fn redteam_round_a_evidence_labels_rent_mev_and_invalid_sub_n_dust_close() {
             0,
             5_000,
             0,
-            "Round A test?",
+            "Edge-case market test?",
             &["Alpha", "Beta"],
         ),
         &[
@@ -3139,9 +3130,8 @@ fn redteam_round_a_evidence_labels_rent_mev_and_invalid_sub_n_dust_close() {
 
     // 8. Verify 0 < outstanding_claims < N (2 < 3): LP withdraws and CloseMarket succeeds
     //    even while Alice's 0-payout dust position is unredeemed!
-    let outstanding = Market::open_verified(&mkt_acc.data)
-        .unwrap()
-        .outstanding_claims();
+    Market::verify(&mkt_acc.data).unwrap();
+    let outstanding = Market::open(&mkt_acc.data).unwrap().outstanding_claims();
     assert!(
         outstanding > 0 && outstanding < 3,
         "expected 0 < outstanding_claims < 3, got {outstanding}"
@@ -3201,11 +3191,11 @@ fn redteam_round_a_evidence_labels_rent_mev_and_invalid_sub_n_dust_close() {
 }
 
 // ---------------------------------------------------------------------------
-// 7. Round B Red-Team Regression: Executable bond_recipient vs Read-Only EOA
+// 7. Security Regression: Executable bond_recipient vs Read-Only EOA
 // ---------------------------------------------------------------------------
 
 #[test]
-fn redteam_round_b_executable_bond_recipient_unbricks_resolve_while_readonly_eoa_rejected() {
+fn executable_bond_recipient_unbricks_resolve_while_readonly_eoa_rejected() {
     let mut mollusk = harness(1_000);
     let mkt = market_pda(&AUTHORITY, 506);
     let vault = derive_ata_address(&mkt, &MINT);
@@ -3308,12 +3298,71 @@ fn redteam_round_b_executable_bond_recipient_unbricks_resolve_while_readonly_eoa
     );
     let mkt_after = find_acc(&res, &mkt);
     assert_eq!(mkt_after.lamports, mkt_lamports_before);
+    Market::verify(&mkt_after.data).unwrap();
     assert!(matches!(
-        Market::open_verified(&mkt_after.data)
-            .unwrap()
-            .resolution()
-            .unwrap(),
+        Market::open(&mkt_after.data).unwrap().resolution().unwrap(),
         ResolutionStateRef::Resolved { winner: 0 }
     ));
     assert_eq!(token_balance(&find_acc(&res, &alice_ata)), 100_000);
+}
+
+/// Verification: `test_support::Harness` passes all probes (including SPL Token /
+/// Token-2022 vault checks and surplus-SOL siphon protection) on `08-prediction-market`.
+#[test]
+fn harness_audit_vault_and_rent_probes_pass() {
+    use test_support::{Harness, Hint, SchemaSpec};
+
+    let mut h = Harness::new(
+        PROGRAM,
+        "blubber_example_prediction_market",
+        &[
+            SchemaSpec::of::<Market>(),
+            SchemaSpec::of::<UserPortfolio>(),
+        ],
+    );
+    set_clock(&mut h.ctx.mollusk, 1_000, 10);
+    let mkt = market_pda(&AUTHORITY, 1);
+    let vault_ata = derive_ata_address(&mkt, &MINT);
+    let auth_ata = derive_ata_address(&AUTHORITY, &MINT);
+    let alice_p = portfolio_pda(&ALICE);
+    let alice_ata = derive_ata_address(&ALICE, &MINT);
+
+    h.fund(AUTHORITY, 200_000_000);
+    h.fund(ALICE, 200_000_000);
+    h.put(MINT, spl_mint_account(&AUTHORITY, 2_000_000, 6));
+    h.put(auth_ata, spl_token_account(&MINT, &AUTHORITY, 1_000_000));
+    h.put(alice_ata, spl_token_account(&MINT, &ALICE, 1_000_000));
+
+    h.exec(&ix_create_market(
+        mkt,
+        vault_ata,
+        AUTHORITY,
+        auth_ata,
+        1,
+        ARBITER,
+        5_000,
+        60,
+        30,
+        10_000,
+        100_000,
+        "Will it rain?",
+        &["Yes", "No"],
+    ));
+    h.exec(&ix_init_portfolio(alice_p, ALICE));
+
+    h.audit_with(
+        &ix_trade(
+            mkt,
+            alice_p,
+            vault_ata,
+            alice_ata,
+            ALICE,
+            token_program_id(),
+            SIDE_BUY_YES,
+            0,
+            10_000,
+            1,
+        ),
+        &[Hint::AnySigner(4)],
+    );
 }

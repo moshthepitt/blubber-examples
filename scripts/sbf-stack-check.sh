@@ -49,11 +49,13 @@ PROGRAMS=(
   "examples/03-launchpad/Cargo.toml:blubber-example-launchpad"
   "examples/04-clob/Cargo.toml:blubber-example-clob"
   "examples/05-agent-wallet/Cargo.toml:blubber-example-agent-wallet"
+  "examples/06-anchor-dropin/Cargo.toml:blubber-example-anchor-dropin"
   "examples/07-plugin-asset/Cargo.toml:blubber-example-plugin-asset"
   "examples/08-prediction-market/Cargo.toml:blubber-example-prediction-market"
   "examples/09-margin-account/Cargo.toml:blubber-example-margin-account"
   "examples/10-sparse-clmm/Cargo.toml:blubber-example-sparse-clmm"
   "examples/11-ore-clone/Cargo.toml:blubber-example-ore-clone"
+  "examples/12-percolator/Cargo.toml:blubber-example-percolator"
 )
 
 SELECTED=()

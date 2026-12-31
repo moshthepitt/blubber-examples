@@ -201,73 +201,84 @@ pub(crate) fn ix_trade(
     else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
-    let side = TradeSide::from_u8(cur.take_u8()?)?;
-    let outcome = cur.take_u8()?;
-    let amount = cur.take_u64()?;
-    let limit = cur.take_u64()?;
+    let side = TradeSide::from_u8(cur.take::<u8>()?)?;
+    let outcome = cur.take::<u8>()?;
+    let amount = cur.take::<u64>()?;
+    let limit = cur.take::<u64>()?;
     cur.finish()?;
 
     let trader_addr = *require_signer(trader)?;
     let (market_addr, portfolio_addr) = (*market.address(), *portfolio.address());
-    require_all_distinct(&[market, portfolio, trader])?;
-    require_distinct(vault_ata, trader_ata)?;
-    require_system_program(system_program)?;
+    require_distinct(&[market.address(), portfolio.address(), trader.address()])?;
+    require_distinct(&[vault_ata.address(), trader_ata.address()])?;
+    require_program(system_program, &pinocchio_system::ID)?;
     require_program(token_program, &pinocchio_token::ID)?;
     let now = Clock::get()?.unix_timestamp;
 
     let mut meta = None;
-    let s = pinocchio::account::<Market>(market, program_id)
-        .authorize(|m| {
-            meta = Some(VaultMeta::verify(&m, &market_addr, program_id)?);
-            if m.total_sets() == 0 {
-                return Err(MarketError::MarketNotSeeded.into());
-            }
-            if !matches!(m.resolution()?, ResolutionStateRef::Open) {
-                return Err(MarketError::MarketNotOpen.into());
-            }
-            if now >= m.close_ts() {
-                return Err(MarketError::MarketClosed.into());
-            }
-            if outcome >= m.outcome_count() {
-                return Err(MarketError::InvalidOutcome.into());
-            }
-            Ok(())
-        })?
-        .edit(|mut m| apply_market_trade(&mut m, side, outcome, amount, limit))?;
+    let mut market_h = pinocchio::open::<Market>(market, program_id, |m| {
+        meta = Some(VaultMeta::verify(&m, &market_addr, program_id)?);
+        if m.total_sets() == 0 {
+            return Err(MarketError::MarketNotSeeded.into());
+        }
+        if !matches!(m.resolution()?, ResolutionStateRef::Open) {
+            return Err(MarketError::MarketNotOpen.into());
+        }
+        if now >= m.close_ts() {
+            return Err(MarketError::MarketClosed.into());
+        }
+        if outcome >= m.outcome_count() {
+            return Err(MarketError::InvalidOutcome.into());
+        }
+        Ok(())
+    })?;
     let meta = meta.ok_or_else(overflow)?;
 
-    pinocchio::account::<UserPortfolio>(portfolio, program_id)
-        .authorize(|p| verify_portfolio_pda(&p, &portfolio_addr, &trader_addr, program_id))?
-        .grow(Grow::Spare {
-            bytes: 256,
-            payer: Payer::Signer {
+    let mut portfolio_h = pinocchio::open::<UserPortfolio>(portfolio, program_id, |p| {
+        verify_portfolio_pda(&p, &portfolio_addr, &trader_addr, program_id)
+    })?;
+
+    let s = market_h.edit(|mut m| apply_market_trade(&mut m, side, outcome, amount, limit))?;
+
+    let portfolio_shrank = pinocchio::cpi_locked(&mut market_h, |_| {
+        portfolio_h.edit_grow(
+            Payer::Signer {
                 payer: trader,
                 system_program,
             },
-        })?
-        .edit(|mut p| apply_portfolio_trade(&mut p, &market_addr, side, outcome, &s))?;
+            |mut p| {
+                let before = p.used_len();
+                apply_portfolio_trade(&mut p, &market_addr, side, outcome, &s)?;
+                Ok(p.used_len() < before)
+            },
+        )
+    })?;
 
-    match side {
-        TradeSide::BuyYes | TradeSide::BuyNo => transfer_into_vault(
-            trader_ata,
-            vault_ata,
-            trader,
-            &meta.mint,
-            &market_addr,
-            s.collateral_amount,
-        )?,
-        TradeSide::SellYes => transfer_out_of_vault(
-            vault_ata,
-            trader_ata,
-            &trader_addr,
-            market,
-            &meta,
-            s.collateral_amount,
-        )?,
+    pinocchio::cpi_locked(
+        (&mut market_h, &mut portfolio_h),
+        |[market_view, _]| match side {
+            TradeSide::BuyYes | TradeSide::BuyNo => transfer_into_vault(
+                trader_ata,
+                vault_ata,
+                trader,
+                &meta.mint,
+                &market_addr,
+                s.collateral_amount,
+            ),
+            TradeSide::SellYes => transfer_out_of_vault(
+                vault_ata,
+                trader_ata,
+                &trader_addr,
+                market_view,
+                &meta,
+                s.collateral_amount,
+            ),
+        },
+    )?;
+
+    if portfolio_shrank {
+        let _ = portfolio_h.trim(Some(trader))?;
     }
-    pinocchio::account::<UserPortfolio>(portfolio, program_id)
-        .skip_auth()
-        .trim(RefundPolicy::IfRentExempt(trader))?;
     Ok(())
 }
 
@@ -280,77 +291,95 @@ pub(crate) fn ix_release_collateral(
     let [market, portfolio, vault_ata, owner_ata, owner, token_program] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
-    let requested = cur.take_u64()?;
+    let requested = cur.take::<u64>()?;
     cur.finish()?;
 
     let owner_addr = *require_signer(owner)?;
     let (market_addr, portfolio_addr) = (*market.address(), *portfolio.address());
-    require_all_distinct(&[market, portfolio, owner])?;
-    require_distinct(vault_ata, owner_ata)?;
+    require_distinct(&[market.address(), portfolio.address(), owner.address()])?;
+    require_distinct(&[vault_ata.address(), owner_ata.address()])?;
     require_program(token_program, &pinocchio_token::ID)?;
 
-    let (meta, m_slot, m_close_ts) = pinocchio::account_readonly::<Market>(market, program_id)
-        .read(|m| {
-            let meta = VaultMeta::verify(&m, &market_addr, program_id)?;
-            if m.total_sets() == 0 {
-                return Err(MarketError::MarketNotSeeded.into());
+    let mut meta = None;
+    let mut m_slot = 0u64;
+    let mut m_close_ts = 0i64;
+    let mut market_h = pinocchio::open::<Market>(market, program_id, |m| {
+        meta = Some(VaultMeta::verify(&m, &market_addr, program_id)?);
+        if m.total_sets() == 0 {
+            return Err(MarketError::MarketNotSeeded.into());
+        }
+        match m.resolution()? {
+            ResolutionStateRef::Open
+            | ResolutionStateRef::Proposed { .. }
+            | ResolutionStateRef::Disputed { .. } => {
+                m_slot = m.created_slot();
+                m_close_ts = m.close_ts();
+                Ok(())
             }
-            match m.resolution()? {
-                ResolutionStateRef::Open
-                | ResolutionStateRef::Proposed { .. }
-                | ResolutionStateRef::Disputed { .. } => Ok((meta, m.created_slot(), m.close_ts())),
-                ResolutionStateRef::Resolved { .. } | ResolutionStateRef::Invalid => {
-                    Err(MarketError::InvalidResolutionState.into())
-                }
+            ResolutionStateRef::Resolved { .. } | ResolutionStateRef::Invalid => {
+                Err(MarketError::InvalidResolutionState.into())
             }
-        })?;
+        }
+    })?;
+    let meta = meta.ok_or_else(overflow)?;
 
-    let released = pinocchio::account::<UserPortfolio>(portfolio, program_id)
-        .authorize(|p| verify_portfolio_pda(&p, &portfolio_addr, &owner_addr, program_id))?
-        .edit(|mut p| {
-            let (released, is_empty) = {
-                let mut pos = p.markets().at_mut(&market_addr).map_err(|e| match e {
-                    blubber::Error::Fault {
-                        kind: ErrorKind::MissingKey,
-                        ..
-                    } => ProgramError::from(MarketError::PositionNotFound),
-                    _ => e.into(),
-                })?;
-                if pos.rb().created_slot() != m_slot || pos.rb().close_ts() != m_close_ts {
-                    return Err(MarketError::PositionNotFound.into());
-                }
-                let mut min_delta: i64 = 0;
-                {
-                    let dm = pos.rb().deltas()?;
-                    for item in dm.as_ref()?.iter()? {
-                        let (_, d) = item?;
-                        if d < min_delta {
-                            min_delta = d;
-                        }
+    let mut portfolio_h = pinocchio::open::<UserPortfolio>(portfolio, program_id, |p| {
+        verify_portfolio_pda(&p, &portfolio_addr, &owner_addr, program_id)
+    })?;
+
+    let (released, portfolio_shrank) = portfolio_h.edit(|mut p| {
+        let before = p.used_len();
+        let (released, is_empty) = {
+            let mut pos = p.markets().at_mut(&market_addr).map_err(|e| match e {
+                blubber::Error::Fault {
+                    kind: ErrorKind::MissingKey,
+                    ..
+                } => ProgramError::from(MarketError::PositionNotFound),
+                _ => e.into(),
+            })?;
+            if pos.rb().created_slot() != m_slot || pos.rb().close_ts() != m_close_ts {
+                return Err(MarketError::PositionNotFound.into());
+            }
+            let mut min_delta: i64 = 0;
+            {
+                let dm = pos.rb().deltas()?;
+                for item in dm.as_ref()?.iter()? {
+                    let (_, d) = item?;
+                    if d < min_delta {
+                        min_delta = d;
                     }
                 }
-                let (new_base, released) =
-                    logic::plan_release_collateral(pos.rb().base_shares(), min_delta, requested)?;
-                pos.set_base_shares(new_base);
-                (released, new_base == 0 && pos.rb().deltas()?.len()? == 0)
-            };
-            if is_empty {
-                let _ = p.markets().remove(&market_addr)?;
             }
-            Ok(released)
-        })?;
+            let (new_base, released) =
+                logic::plan_release_collateral(pos.rb().base_shares(), min_delta, requested)?;
+            pos.set_base_shares(new_base);
+            (released, new_base == 0 && pos.rb().deltas()?.len()? == 0)
+        };
+        if is_empty {
+            let _ = p.markets().remove(&market_addr)?;
+        }
+        Ok((released, p.used_len() < before))
+    })?;
 
-    pinocchio::account::<Market>(market, program_id)
-        .skip_auth()
-        .edit(|mut m| {
-            let next = m.total_sets().checked_sub(released).ok_or_else(overflow)?;
-            m.set_total_sets(next);
-            Ok(())
-        })?;
+    market_h.edit(|mut m| {
+        let next = m.total_sets().checked_sub(released).ok_or_else(overflow)?;
+        m.set_total_sets(next);
+        Ok(())
+    })?;
 
-    transfer_out_of_vault(vault_ata, owner_ata, &owner_addr, market, &meta, released)?;
-    pinocchio::account::<UserPortfolio>(portfolio, program_id)
-        .skip_auth()
-        .trim(RefundPolicy::IfRentExempt(owner))?;
+    pinocchio::cpi_locked((&mut market_h, &mut portfolio_h), |[market_view, _]| {
+        transfer_out_of_vault(
+            vault_ata,
+            owner_ata,
+            &owner_addr,
+            market_view,
+            &meta,
+            released,
+        )
+    })?;
+
+    if portfolio_shrank {
+        let _ = portfolio_h.trim(Some(owner))?;
+    }
     Ok(())
 }

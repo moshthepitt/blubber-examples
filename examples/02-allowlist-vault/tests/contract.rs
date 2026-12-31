@@ -59,7 +59,8 @@ fn host_slice_store_quota_map_roundtrip() {
     })
     .unwrap();
 
-    let view = VaultConfig::open_verified(&backing).unwrap();
+    VaultConfig::verify(&backing).unwrap();
+    let view = VaultConfig::open(&backing).unwrap();
     let entry = view.quotas().unwrap().get(&alice).unwrap().unwrap();
     assert_eq!(entry.max_amount, 1_000);
     assert_eq!(entry.expires_at.into_inner(), Some(2_000_000_000));

@@ -8,7 +8,7 @@ This example packs the entire smart wallet 3 levels deep inside **one PDA** (`0.
 
 Fleet benchmark: **5 guardians, 20 agent sessions x 4 mint limits (80 spending limits), and 24 escalation proposals (256 B calldata each)** at `((bytes + 128) * 6,960) / 1e9` SOL:
 
-| Dimension | `05-agent-wallet` (Blubber `0.7.0`) | Squads v4-style split PDAs [1] | Swig Wallet (`42f1662`) | Borsh (`BTreeMap` / `Vec`) |
+| Dimension | `05-agent-wallet` (Blubber `0.8.0`) | Squads v4-style split PDAs [1] | Swig Wallet (`42f1662`) | Borsh (`BTreeMap` / `Vec`) |
 | --- | --- | --- | --- | --- |
 | Accounts for 20 agents + 80 limits + 24 proposals | **1 PDA** (`21,975 B` data) | 105-129 PDAs (`36.4-44.6 KiB` billable) | 1 PDA (+ sub-accounts) | 1 PDA (`21,255 B` data) |
 | Account-header overhead (`128 B/acct`) | **128 B (`0.0009 SOL`)** | 13,440-16,512 B (`0.094-0.115 SOL`) | 128 B+ | 128 B |
@@ -17,7 +17,7 @@ Fleet benchmark: **5 guardians, 20 agent sessions x 4 mint limits (80 spending l
 | `unsafe` in non-test `src/` | **0** (`#![forbid(unsafe_code)]`) | Anchor / Solana SDK | **396** (`265` `program/` + `131` `state/`; `408` workspace) | 6 in `borsh` |
 | Formal proofs | **25 Verus** (`--no-cheating` on `src/logic.rs`) | Audits | Audits | None |
 
-- **Where `05-agent-wallet` wins:** One PDA instead of 105-129 cuts fleet rent 39-50% while killing PDA-tracking sprawl. Where Borsh explodes past Solana's 32 KiB heap just trying to deserialize this state (`>= 37.8 KiB` read-only, `>= 59.1 KiB` read+write), Blubber edits one nested `SpendWindow` in place with `0 B` heap (`Grow::None`). And you get dynamic packed smart-account storage without Swig Wallet's `396` `unsafe` blocks.
+- **Where `05-agent-wallet` wins:** One PDA instead of 105-129 cuts fleet rent 39-50% while killing PDA-tracking sprawl. Where Borsh explodes past Solana's 32 KiB heap just trying to deserialize this state (`>= 37.8 KiB` read-only, `>= 59.1 KiB` read+write), Blubber edits one nested `SpendWindow` in place with `0 B` heap (`Handle::edit`). And you get dynamic packed smart-account storage without Swig Wallet's `396` `unsafe` blocks.
 - **Where incumbents still win:** Squads v4 and Swig Wallet ship mainnet features omitted here: Secp256r1/passkey/Ed25519 session keys, arbitrary CPI execution with arbitrary remaining accounts, timelocks, and full wallet SDKs. Split PDAs also allow parallel writes across independent proposals without sharing one account write lock.
 
 *[1] Split-PDA rows model `~200 B` multisig, `~150 B` limit, and `~160 B` proposal + `~500 B` vault tx (129 PDAs) or `~450 B` combined proposal (105 PDAs). `05-agent-wallet` and Borsh (`1.9.0`) sizes are measured directly in `tests/contract.rs::borsh_32kib_heap_oom_comparison_vs_blubber`; Borsh heap lower bounds come from `size_of` and Rust `BTreeMap` leaf capacity (`B = 6`, 11 entries/leaf). Swig Wallet `unsafe` counts are from `anagrambuild/swig-wallet` HEAD `42f1662`.*
@@ -39,7 +39,7 @@ Measured straight on the compiled `.so` binary via `SBF_OUT_DIR="$PWD/target/sbf
 | `RevokeSession` (+ trim refund) | 4,830 CU |
 | `CloseWallet` | 2,833 CU |
 
-Peak SBF stack frame (`v0` & `v3`): `1,728 B` (`<= 3,840 B` gate). Verus (`--no-cheating` on [`src/logic.rs`](src/logic.rs)): `25` verified, `0` errors.
+Peak SBF stack frame (`v0` & `v3`): `1,600 B` (`<= 3,840 B` gate). Verus (`--no-cheating` on [`src/logic.rs`](src/logic.rs)): `25` verified, `0` errors.
 
 ## Three-level nested layout
 
@@ -80,7 +80,7 @@ AgentWallet PDA   seeds: ["agent_wallet", owner, salt_le]   min size: 99 B
 | `4` `ProposeEscalation` | Owner, guardian, or active agent submits an above-cap `Proposal` (capped at `64` stored proposals) stamped with `guardian_epoch`. |
 | `5` `ApproveEscalation` | Guardian records approval into `Set<Address>` after checking pause, epoch, expiry, and no double vote. |
 | `6` `ExecuteEscalation` | Checks quorum (`>= threshold`), epoch, expiry, and destination match; marks `Executed` before the `cpi_locked` SPL Token CPI. |
-| `7` `UpdateGuardians` | Owner rotates guardians/threshold and bumps `guardian_epoch` (`Grow::None` when not growing). |
+| `7` `UpdateGuardians` | Owner rotates guardians/threshold and bumps `guardian_epoch` (`Handle::edit` when not growing). |
 | `8` `PruneProposals` | Removes up to `32` executed, rejected, stale-epoch, or expired proposals and refunds freed rent to `owner`. |
 | `9` `SetPaused` | Owner or guardian may pause; only `owner` may unpause. |
 | `10` `CloseWallet` | Owner closes an empty wallet (`sessions` and `escalations` empty) and reclaims all lamports. |

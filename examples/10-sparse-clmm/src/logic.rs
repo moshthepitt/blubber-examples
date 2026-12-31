@@ -7,9 +7,12 @@
 #![allow(
     clippy::manual_range_contains,
     clippy::manual_div_ceil,
-    clippy::assign_op_pattern
+    clippy::assign_op_pattern,
+    clippy::question_mark,
+    clippy::too_many_arguments
 )]
 
+use crate::state::{BinId, BinState, Pool};
 use vstd::prelude::*;
 
 verus! {
@@ -54,27 +57,10 @@ pub enum LogicError {
     Overflow,
 }
 
-/// Pure copy of one bin's reserves and share supply.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct BinSnapshot {
-    pub reserve_x: u64,
-    pub reserve_y: u64,
-    pub total_shares: u128,
-}
-
-/// Pure copy of pool-wide custody totals.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct PoolTotals {
-    pub total_reserve_x: u64,
-    pub total_reserve_y: u64,
-    pub protocol_fee_x: u64,
-    pub protocol_fee_y: u64,
-}
-
 /// Result of planning a liquidity addition into a single bin.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AddPlan {
-    pub next_bin: BinSnapshot,
+    pub next_bin: BinState,
     pub used_x: u64,
     pub used_y: u64,
     pub minted_shares: u128,
@@ -83,7 +69,7 @@ pub struct AddPlan {
 /// Result of planning a liquidity removal from a single bin.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RemovePlan {
-    pub next_bin: BinSnapshot,
+    pub next_bin: BinState,
     pub out_x: u64,
     pub out_y: u64,
 }
@@ -91,7 +77,7 @@ pub struct RemovePlan {
 /// Result of executing one constant-sum swap step in a single bin.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SwapStep {
-    pub next_bin: BinSnapshot,
+    pub next_bin: BinState,
     pub used_in: u64,
     pub amount_out: u64,
     pub lp_fee: u64,
@@ -100,12 +86,12 @@ pub struct SwapStep {
 }
 
 /// Bin invariant: shares are zero if and only if both reserves are zero.
-pub open spec fn bin_inv(b: BinSnapshot) -> bool {
+pub open spec fn bin_inv(b: BinState) -> bool {
     (b.total_shares == 0) <==> (b.reserve_x == 0 && b.reserve_y == 0)
 }
 
 /// Non-empty bin predicate.
-pub open spec fn bin_non_empty(b: BinSnapshot) -> bool {
+pub open spec fn bin_non_empty(b: BinState) -> bool {
     b.total_shares > 0 && (b.reserve_x > 0 || b.reserve_y > 0)
 }
 
@@ -115,7 +101,7 @@ pub open spec fn valid_price(p: u128) -> bool {
 }
 
 /// Constant-sum bin value scaled by `2^64`: `price_q64 * reserve_x + 2^64 * reserve_y`.
-pub open spec fn bin_value_q64(b: BinSnapshot, price_q64: u128) -> int {
+pub open spec fn bin_value_q64(b: BinState, price_q64: u128) -> int {
     (price_q64 as int) * (b.reserve_x as int) + (ONE_Q64 as int) * (b.reserve_y as int)
 }
 
@@ -1136,7 +1122,7 @@ fn plan_single_side_add(
 /// (`used = ceil(minted * r / S)`), non-dilution, and 0-atom ERC-4626
 /// share-inflation immunity.
 pub fn plan_add_liquidity(
-    bin: BinSnapshot,
+    bin: BinState,
     bin_id: i32,
     active_id: i32,
     price_q64: u128,
@@ -1200,7 +1186,7 @@ pub fn plan_add_liquidity(
     if bin.total_shares == 0 {
         let minted = initial_bin_shares(amount_x, amount_y, bin_id, price_q64)?;
         return Ok(AddPlan {
-            next_bin: BinSnapshot {
+            next_bin: BinState {
                 reserve_x: amount_x,
                 reserve_y: amount_y,
                 total_shares: minted,
@@ -1265,7 +1251,7 @@ pub fn plan_add_liquidity(
     };
 
     Ok(AddPlan {
-        next_bin: BinSnapshot {
+        next_bin: BinState {
             reserve_x: next_x,
             reserve_y: next_y,
             total_shares: next_shares,
@@ -1281,7 +1267,7 @@ pub fn plan_add_liquidity(
 /// Drains 100% of remaining reserves cleanly when `burn_shares == bin.total_shares`
 /// and strictly preserves non-emptiness whenever `0 < burn_shares < bin.total_shares`.
 pub fn plan_remove_liquidity(
-    bin: BinSnapshot,
+    bin: BinState,
     user_shares: u128,
     burn_shares: u128,
 ) -> (res: Result<RemovePlan, LogicError>)
@@ -1326,7 +1312,7 @@ pub fn plan_remove_liquidity(
     }
     if burn_shares == bin.total_shares {
         return Ok(RemovePlan {
-            next_bin: BinSnapshot {
+            next_bin: BinState {
                 reserve_x: 0,
                 reserve_y: 0,
                 total_shares: 0,
@@ -1379,7 +1365,7 @@ pub fn plan_remove_liquidity(
     }
 
     Ok(RemovePlan {
-        next_bin: BinSnapshot {
+        next_bin: BinState {
             reserve_x: bin.reserve_x - out_x,
             reserve_y: bin.reserve_y - out_y,
             total_shares: bin.total_shares - burn_shares,
@@ -1521,7 +1507,7 @@ fn gross_up_for_fee(req_net: u64, _rem_in: u64, fee_bps: u16) -> (res: (u64, u64
 /// - Constant-sum invariant `P * x' + y' >= P * x + y`
 /// - Non-empty bin invariant `bin_non_empty(next_bin)` preserved
 pub fn plan_swap_bin(
-    bin: BinSnapshot,
+    bin: BinState,
     price_q64: u128,
     x_for_y: bool,
     rem_in: u64,
@@ -1719,7 +1705,7 @@ pub fn plan_swap_bin(
             Some(v) => v,
             None => return Err(LogicError::Overflow),
         };
-        BinSnapshot {
+        BinState {
             reserve_x: next_x,
             reserve_y: bin.reserve_y - amount_out,
             total_shares: bin.total_shares,
@@ -1729,7 +1715,7 @@ pub fn plan_swap_bin(
             Some(v) => v,
             None => return Err(LogicError::Overflow),
         };
-        BinSnapshot {
+        BinState {
             reserve_x: bin.reserve_x - amount_out,
             reserve_y: next_y,
             total_shares: bin.total_shares,
@@ -1787,117 +1773,105 @@ pub fn plan_swap_bin(
 
 /// Update pool custody totals after `AddLiquidity`, enforcing that
 /// `total_reserve + protocol_fee` fits in `u64` on both sides.
-pub fn apply_totals_add(
-    totals: PoolTotals,
+pub fn check_totals_add(
+    total_reserve_x: u64,
+    total_reserve_y: u64,
+    protocol_fee_x: u64,
+    protocol_fee_y: u64,
     added_x: u64,
     added_y: u64,
-) -> (res: Result<PoolTotals, LogicError>)
+) -> (res: Result<(u64, u64), LogicError>)
     ensures
         match res {
-            Ok(next) => {
-                &&& next.total_reserve_x as int == (totals.total_reserve_x as int) + (added_x as int)
-                &&& next.total_reserve_y as int == (totals.total_reserve_y as int) + (added_y as int)
-                &&& next.protocol_fee_x == totals.protocol_fee_x
-                &&& next.protocol_fee_y == totals.protocol_fee_y
-                &&& (next.total_reserve_x as int) + (next.protocol_fee_x as int) <= u64::MAX as int
-                &&& (next.total_reserve_y as int) + (next.protocol_fee_y as int) <= u64::MAX as int
+            Ok((rx, ry)) => {
+                &&& rx as int == (total_reserve_x as int) + (added_x as int)
+                &&& ry as int == (total_reserve_y as int) + (added_y as int)
+                &&& (rx as int) + (protocol_fee_x as int) <= u64::MAX as int
+                &&& (ry as int) + (protocol_fee_y as int) <= u64::MAX as int
             },
             Err(LogicError::Overflow) => {
-                (totals.total_reserve_x as int) + (added_x as int) + (totals.protocol_fee_x as int)
+                (total_reserve_x as int) + (added_x as int) + (protocol_fee_x as int)
                     > u64::MAX as int
-                    || (totals.total_reserve_y as int) + (added_y as int)
-                        + (totals.protocol_fee_y as int) > u64::MAX as int
+                    || (total_reserve_y as int) + (added_y as int) + (protocol_fee_y as int)
+                        > u64::MAX as int
             },
             Err(_) => false,
         },
 {
-    let rx = match totals.total_reserve_x.checked_add(added_x) {
+    let rx = match total_reserve_x.checked_add(added_x) {
         Some(v) => v,
         None => return Err(LogicError::Overflow),
     };
-    let ry = match totals.total_reserve_y.checked_add(added_y) {
+    let ry = match total_reserve_y.checked_add(added_y) {
         Some(v) => v,
         None => return Err(LogicError::Overflow),
     };
-    if rx.checked_add(totals.protocol_fee_x).is_none()
-        || ry.checked_add(totals.protocol_fee_y).is_none()
-    {
+    if rx.checked_add(protocol_fee_x).is_none() || ry.checked_add(protocol_fee_y).is_none() {
         return Err(LogicError::Overflow);
     }
-    Ok(PoolTotals {
-        total_reserve_x: rx,
-        total_reserve_y: ry,
-        protocol_fee_x: totals.protocol_fee_x,
-        protocol_fee_y: totals.protocol_fee_y,
-    })
+    Ok((rx, ry))
 }
 
 /// Update pool custody totals after `RemoveLiquidity`.
-pub fn apply_totals_remove(
-    totals: PoolTotals,
+pub fn check_totals_remove(
+    total_reserve_x: u64,
+    total_reserve_y: u64,
     removed_x: u64,
     removed_y: u64,
-) -> (res: Result<PoolTotals, LogicError>)
+) -> (res: Result<(u64, u64), LogicError>)
     ensures
         match res {
-            Ok(next) => {
-                &&& removed_x <= totals.total_reserve_x
-                &&& removed_y <= totals.total_reserve_y
-                &&& next.total_reserve_x == totals.total_reserve_x - removed_x
-                &&& next.total_reserve_y == totals.total_reserve_y - removed_y
-                &&& next.protocol_fee_x == totals.protocol_fee_x
-                &&& next.protocol_fee_y == totals.protocol_fee_y
+            Ok((rx, ry)) => {
+                &&& removed_x <= total_reserve_x
+                &&& removed_y <= total_reserve_y
+                &&& rx == total_reserve_x - removed_x
+                &&& ry == total_reserve_y - removed_y
             },
             Err(LogicError::Overflow) => {
-                removed_x > totals.total_reserve_x || removed_y > totals.total_reserve_y
+                removed_x > total_reserve_x || removed_y > total_reserve_y
             },
             Err(_) => false,
         },
 {
-    let rx = match totals.total_reserve_x.checked_sub(removed_x) {
+    let rx = match total_reserve_x.checked_sub(removed_x) {
         Some(v) => v,
         None => return Err(LogicError::Overflow),
     };
-    let ry = match totals.total_reserve_y.checked_sub(removed_y) {
+    let ry = match total_reserve_y.checked_sub(removed_y) {
         Some(v) => v,
         None => return Err(LogicError::Overflow),
     };
-    Ok(PoolTotals {
-        total_reserve_x: rx,
-        total_reserve_y: ry,
-        protocol_fee_x: totals.protocol_fee_x,
-        protocol_fee_y: totals.protocol_fee_y,
-    })
+    Ok((rx, ry))
 }
 
 /// Update pool custody totals after `Swap`, conserving exact vault solvency
-/// and enforcing `total_reserve + protocol_fee <= u64::MAX` on both sides
-/// (total function: checks `total_proto_fee <= total_in` at runtime).
-pub fn apply_totals_swap(
-    totals: PoolTotals,
+/// and enforcing `total_reserve + protocol_fee <= u64::MAX` on both sides.
+pub fn check_totals_swap(
+    total_reserve_x: u64,
+    total_reserve_y: u64,
+    protocol_fee_x: u64,
+    protocol_fee_y: u64,
     x_for_y: bool,
     total_in: u64,
     total_out: u64,
     total_proto_fee: u64,
-) -> (res: Result<PoolTotals, LogicError>)
+) -> (res: Result<(u64, u64, u64, u64), LogicError>)
     ensures
         match res {
-            Ok(next) => {
+            Ok((rx, ry, px, py)) => {
                 &&& total_proto_fee <= total_in
-                &&& (next.total_reserve_x as int) + (next.protocol_fee_x as int) <= u64::MAX as int
-                &&& (next.total_reserve_y as int) + (next.protocol_fee_y as int) <= u64::MAX as int
+                &&& (rx as int) + (px as int) <= u64::MAX as int
+                &&& (ry as int) + (py as int) <= u64::MAX as int
                 &&& if x_for_y {
-                    &&& (next.total_reserve_x as int) + (next.protocol_fee_x as int)
-                        == (totals.total_reserve_x as int) + (totals.protocol_fee_x as int)
-                            + (total_in as int)
-                    &&& next.total_reserve_y as int == (totals.total_reserve_y as int) - (total_out as int)
-                    &&& next.protocol_fee_y == totals.protocol_fee_y
+                    &&& (rx as int) + (px as int)
+                        == (total_reserve_x as int) + (protocol_fee_x as int) + (total_in as int)
+                    &&& ry as int == (total_reserve_y as int) - (total_out as int)
+                    &&& py == protocol_fee_y
                 } else {
-                    &&& (next.total_reserve_y as int) + (next.protocol_fee_y as int)
-                        == (totals.total_reserve_y as int) + (totals.protocol_fee_y as int)
-                            + (total_in as int)
-                    &&& next.total_reserve_x as int == (totals.total_reserve_x as int) - (total_out as int)
-                    &&& next.protocol_fee_x == totals.protocol_fee_x
+                    &&& (ry as int) + (py as int)
+                        == (total_reserve_y as int) + (protocol_fee_y as int) + (total_in as int)
+                    &&& rx as int == (total_reserve_x as int) - (total_out as int)
+                    &&& px == protocol_fee_x
                 }
             },
             Err(LogicError::Overflow) => true,
@@ -1909,102 +1883,319 @@ pub fn apply_totals_swap(
         None => return Err(LogicError::Overflow),
     };
     if x_for_y {
-        let rx = match totals.total_reserve_x.checked_add(net_to_pool) {
+        let rx = match total_reserve_x.checked_add(net_to_pool) {
             Some(v) => v,
             None => return Err(LogicError::Overflow),
         };
-        let px = match totals.protocol_fee_x.checked_add(total_proto_fee) {
+        let px = match protocol_fee_x.checked_add(total_proto_fee) {
             Some(v) => v,
             None => return Err(LogicError::Overflow),
         };
-        let ry = match totals.total_reserve_y.checked_sub(total_out) {
+        let ry = match total_reserve_y.checked_sub(total_out) {
             Some(v) => v,
             None => return Err(LogicError::Overflow),
         };
-        if rx.checked_add(px).is_none() || ry.checked_add(totals.protocol_fee_y).is_none() {
+        if rx.checked_add(px).is_none() || ry.checked_add(protocol_fee_y).is_none() {
             return Err(LogicError::Overflow);
         }
-        Ok(PoolTotals {
-            total_reserve_x: rx,
-            total_reserve_y: ry,
-            protocol_fee_x: px,
-            protocol_fee_y: totals.protocol_fee_y,
-        })
+        Ok((rx, ry, px, protocol_fee_y))
     } else {
-        let ry = match totals.total_reserve_y.checked_add(net_to_pool) {
+        let ry = match total_reserve_y.checked_add(net_to_pool) {
             Some(v) => v,
             None => return Err(LogicError::Overflow),
         };
-        let py = match totals.protocol_fee_y.checked_add(total_proto_fee) {
+        let py = match protocol_fee_y.checked_add(total_proto_fee) {
             Some(v) => v,
             None => return Err(LogicError::Overflow),
         };
-        let rx = match totals.total_reserve_x.checked_sub(total_out) {
+        let rx = match total_reserve_x.checked_sub(total_out) {
             Some(v) => v,
             None => return Err(LogicError::Overflow),
         };
-        if rx.checked_add(totals.protocol_fee_x).is_none() || ry.checked_add(py).is_none() {
+        if rx.checked_add(protocol_fee_x).is_none() || ry.checked_add(py).is_none() {
             return Err(LogicError::Overflow);
         }
-        Ok(PoolTotals {
-            total_reserve_x: rx,
-            total_reserve_y: ry,
-            protocol_fee_x: totals.protocol_fee_x,
-            protocol_fee_y: py,
-        })
+        Ok((rx, ry, protocol_fee_x, py))
     }
 }
 
 /// Claim all accrued protocol fees AND any direct token donations above
-/// `total_reserve_{x,y}`, leaving `vault_balance - claim == total_reserve`
-/// so LP custody stays 100% solvent and 1-atom vault donations can never brick
-/// `ClosePool`.
-pub fn apply_collect_fees(
-    totals: PoolTotals,
+/// `total_reserve_{x,y}`, leaving `vault_balance - claim == total_reserve`.
+pub fn check_collect_fees(
+    total_reserve_x: u64,
+    total_reserve_y: u64,
     vault_x_balance: u64,
     vault_y_balance: u64,
-) -> (res: Result<(PoolTotals, u64, u64), LogicError>)
+) -> (res: Result<(u64, u64), LogicError>)
     ensures
         match res {
-            Ok((next, claim_x, claim_y)) => {
+            Ok((claim_x, claim_y)) => {
                 &&& (claim_x > 0 || claim_y > 0)
-                &&& (claim_x as int) + (next.total_reserve_x as int) == vault_x_balance as int
-                &&& (claim_y as int) + (next.total_reserve_y as int) == vault_y_balance as int
-                &&& next.protocol_fee_x == 0
-                &&& next.protocol_fee_y == 0
-                &&& next.total_reserve_x == totals.total_reserve_x
-                &&& next.total_reserve_y == totals.total_reserve_y
+                &&& (claim_x as int) + (total_reserve_x as int) == vault_x_balance as int
+                &&& (claim_y as int) + (total_reserve_y as int) == vault_y_balance as int
             },
             Err(LogicError::Overflow) => {
-                vault_x_balance < totals.total_reserve_x || vault_y_balance < totals.total_reserve_y
+                vault_x_balance < total_reserve_x || vault_y_balance < total_reserve_y
             },
             Err(LogicError::ZeroAmount) => {
-                vault_x_balance == totals.total_reserve_x && vault_y_balance == totals.total_reserve_y
+                vault_x_balance == total_reserve_x && vault_y_balance == total_reserve_y
             },
             Err(_) => false,
         },
 {
-    let claim_x = match vault_x_balance.checked_sub(totals.total_reserve_x) {
+    let claim_x = match vault_x_balance.checked_sub(total_reserve_x) {
         Some(v) => v,
         None => return Err(LogicError::Overflow),
     };
-    let claim_y = match vault_y_balance.checked_sub(totals.total_reserve_y) {
+    let claim_y = match vault_y_balance.checked_sub(total_reserve_y) {
         Some(v) => v,
         None => return Err(LogicError::Overflow),
     };
     if claim_x == 0 && claim_y == 0 {
         return Err(LogicError::ZeroAmount);
     }
-    Ok((
-        PoolTotals {
-            total_reserve_x: totals.total_reserve_x,
-            total_reserve_y: totals.total_reserve_y,
-            protocol_fee_x: 0,
-            protocol_fee_y: 0,
+    Ok((claim_x, claim_y))
+}
+
+// ===========================================================================
+// Stateless `&mut [u8]` Blubber Wire Format v2 kernels directly on `Pool`
+// ===========================================================================
+
+/// Verus-verified in-place pause toggle directly on [`Pool`] account bytes.
+///
+/// Proves that ONLY `Pool::paused` changes while every other fixed field
+/// (`authority`, mints, vaults, reserves, fees, `active_id`) and the entire
+/// variable `bins` tail remain byte-for-byte identical.
+pub fn pool_set_paused_in_place(bytes: &mut [u8], paused: bool) -> (res: Result<(), LogicError>)
+    requires
+        old(bytes)@.len() >= Pool::spec_min_account_len() as int,
+    ensures
+        match res {
+            Ok(()) => {
+                &&& final(bytes)@.len() == old(bytes)@.len()
+                &&& Pool::spec_paused(final(bytes)@) == paused
+                &&& Pool::spec_authority(final(bytes)@) == Pool::spec_authority(old(bytes)@)
+                &&& Pool::spec_total_reserve_x(final(bytes)@) == Pool::spec_total_reserve_x(old(bytes)@)
+                &&& Pool::spec_total_reserve_y(final(bytes)@) == Pool::spec_total_reserve_y(old(bytes)@)
+                &&& Pool::spec_protocol_fee_x(final(bytes)@) == Pool::spec_protocol_fee_x(old(bytes)@)
+                &&& Pool::spec_protocol_fee_y(final(bytes)@) == Pool::spec_protocol_fee_y(old(bytes)@)
+                &&& Pool::spec_active_id(final(bytes)@) == Pool::spec_active_id(old(bytes)@)
+                &&& final(bytes)@.subrange(16 + Pool::spec_fixed_prefix_len() as int, final(bytes)@.len() as int)
+                    =~= old(bytes)@.subrange(16 + Pool::spec_fixed_prefix_len() as int, old(bytes)@.len() as int)
+            },
+            Err(_) => false,
         },
-        claim_x,
-        claim_y,
-    ))
+{
+    match Pool::set_paused(bytes, paused) {
+        Ok(()) => Ok(()),
+        Err(_) => Err(LogicError::InvalidParams),
+    }
+}
+
+/// Verus-verified in-place protocol fee collection directly on [`Pool`] account bytes.
+///
+/// Proves:
+/// - Exact vault solvency conservation: `claim_x + total_reserve_x == vault_x_balance`
+///   and `claim_y + total_reserve_y == vault_y_balance`.
+/// - `protocol_fee_x` and `protocol_fee_y` are zeroed.
+/// - `authority`, `total_reserve_x`, `total_reserve_y`, `active_id`, and the
+///   entire variable `bins` tail remain byte-for-byte unchanged.
+/// - Zero-write atomicity on any error (`bytes@ =~= old(bytes)@`).
+pub fn pool_collect_fees_in_place(
+    bytes: &mut [u8],
+    vault_x_balance: u64,
+    vault_y_balance: u64,
+) -> (res: Result<(u64, u64), LogicError>)
+    requires
+        old(bytes)@.len() >= Pool::spec_min_account_len() as int,
+    ensures
+        match res {
+            Ok((claim_x, claim_y)) => {
+                &&& final(bytes)@.len() == old(bytes)@.len()
+                &&& (claim_x > 0 || claim_y > 0)
+                &&& (claim_x as int) + (Pool::spec_total_reserve_x(final(bytes)@) as int)
+                    == vault_x_balance as int
+                &&& (claim_y as int) + (Pool::spec_total_reserve_y(final(bytes)@) as int)
+                    == vault_y_balance as int
+                &&& Pool::spec_protocol_fee_x(final(bytes)@) == 0
+                &&& Pool::spec_protocol_fee_y(final(bytes)@) == 0
+                &&& Pool::spec_total_reserve_x(final(bytes)@) == Pool::spec_total_reserve_x(old(bytes)@)
+                &&& Pool::spec_total_reserve_y(final(bytes)@) == Pool::spec_total_reserve_y(old(bytes)@)
+                &&& Pool::spec_authority(final(bytes)@) == Pool::spec_authority(old(bytes)@)
+                &&& final(bytes)@.subrange(16 + Pool::spec_fixed_prefix_len() as int, final(bytes)@.len() as int)
+                    =~= old(bytes)@.subrange(16 + Pool::spec_fixed_prefix_len() as int, old(bytes)@.len() as int)
+            },
+            Err(_) => final(bytes)@ =~= old(bytes)@,
+        },
+{
+    let rx = match Pool::get_total_reserve_x(bytes) {
+        Ok(v) => v,
+        Err(_) => return Err(LogicError::InvalidParams),
+    };
+    let ry = match Pool::get_total_reserve_y(bytes) {
+        Ok(v) => v,
+        Err(_) => return Err(LogicError::InvalidParams),
+    };
+    let (claim_x, claim_y) = match check_collect_fees(rx, ry, vault_x_balance, vault_y_balance) {
+        Ok(pair) => pair,
+        Err(e) => return Err(e),
+    };
+    let _ = Pool::set_protocol_fee_x(bytes, 0);
+    let _ = Pool::set_protocol_fee_y(bytes, 0);
+    Ok((claim_x, claim_y))
+}
+
+/// End-to-end verified `Pool` protocol fee collection on raw Solana account bytes
+/// including full Blubber Wire Format v2 envelope open + `commit_edit` (`edit_gen++`),
+/// vault solvency conservation, `bins` tail framing, and zero-write atomicity on error.
+pub fn pool_collect_fees_committed(
+    bytes: &mut [u8],
+    disc: &[u8; 8],
+    vault_x_balance: u64,
+    vault_y_balance: u64,
+) -> (res: Result<(u64, u64), LogicError>)
+    ensures
+        match res {
+            Ok((claim_x, claim_y)) => {
+                &&& Pool::spec_header_ok(final(bytes)@, *disc)
+                &&& final(bytes)@.len() == old(bytes)@.len()
+                &&& (claim_x > 0 || claim_y > 0)
+                &&& (claim_x as int) + (Pool::spec_total_reserve_x(final(bytes)@) as int)
+                    == vault_x_balance as int
+                &&& (claim_y as int) + (Pool::spec_total_reserve_y(final(bytes)@) as int)
+                    == vault_y_balance as int
+                &&& Pool::spec_protocol_fee_x(final(bytes)@) == 0
+                &&& Pool::spec_protocol_fee_y(final(bytes)@) == 0
+                &&& Pool::spec_total_reserve_x(final(bytes)@) == Pool::spec_total_reserve_x(old(bytes)@)
+                &&& Pool::spec_total_reserve_y(final(bytes)@) == Pool::spec_total_reserve_y(old(bytes)@)
+                &&& Pool::spec_authority(final(bytes)@) == Pool::spec_authority(old(bytes)@)
+                &&& final(bytes)@.subrange(16 + Pool::spec_fixed_prefix_len() as int, final(bytes)@.len() as int)
+                    =~= old(bytes)@.subrange(16 + Pool::spec_fixed_prefix_len() as int, old(bytes)@.len() as int)
+            },
+            Err(_) => final(bytes)@ =~= old(bytes)@,
+        },
+{
+    let hdr = match Pool::open_edit_with_disc(bytes, disc) {
+        Ok(h) => h,
+        Err(_) => return Err(LogicError::InvalidParams),
+    };
+    let rx = match Pool::get_total_reserve_x(bytes) {
+        Ok(v) => v,
+        Err(_) => return Err(LogicError::InvalidParams),
+    };
+    let ry = match Pool::get_total_reserve_y(bytes) {
+        Ok(v) => v,
+        Err(_) => return Err(LogicError::InvalidParams),
+    };
+    let (claim_x, claim_y) = match check_collect_fees(rx, ry, vault_x_balance, vault_y_balance) {
+        Ok(pair) => pair,
+        Err(e) => return Err(e),
+    };
+    let _ = Pool::set_protocol_fee_x(bytes, 0);
+    let _ = Pool::set_protocol_fee_y(bytes, 0);
+    let _ = Pool::commit_edit(bytes, disc, hdr.used_len);
+    Ok((claim_x, claim_y))
+}
+
+/// End-to-end verified `Pool` swap custody-total update directly on raw account bytes.
+///
+/// Proves exact vault solvency conservation (`total_reserve + protocol_fee` delta == `total_in`
+/// on input side, `-total_out` on output side), `active_id` update, `bins` tail framing,
+/// header `edit_gen++` validity, and zero-write atomicity on any error.
+pub fn pool_apply_swap_totals_committed(
+    bytes: &mut [u8],
+    disc: &[u8; 8],
+    x_for_y: bool,
+    total_in: u64,
+    total_out: u64,
+    total_proto_fee: u64,
+    new_active_id: BinId,
+) -> (res: Result<(), LogicError>)
+    ensures
+        match res {
+            Ok(()) => {
+                &&& Pool::spec_header_ok(final(bytes)@, *disc)
+                &&& final(bytes)@.len() == old(bytes)@.len()
+                &&& Pool::spec_active_id(final(bytes)@) == new_active_id
+                &&& Pool::spec_authority(final(bytes)@) == Pool::spec_authority(old(bytes)@)
+                &&& final(bytes)@.subrange(16 + Pool::spec_fixed_prefix_len() as int, final(bytes)@.len() as int)
+                    =~= old(bytes)@.subrange(16 + Pool::spec_fixed_prefix_len() as int, old(bytes)@.len() as int)
+                &&& if x_for_y {
+                    &&& (Pool::spec_total_reserve_x(final(bytes)@) as int)
+                        + (Pool::spec_protocol_fee_x(final(bytes)@) as int)
+                        == (Pool::spec_total_reserve_x(old(bytes)@) as int)
+                            + (Pool::spec_protocol_fee_x(old(bytes)@) as int)
+                            + (total_in as int)
+                    &&& Pool::spec_total_reserve_y(final(bytes)@) as int
+                        == (Pool::spec_total_reserve_y(old(bytes)@) as int) - (total_out as int)
+                    &&& Pool::spec_protocol_fee_y(final(bytes)@)
+                        == Pool::spec_protocol_fee_y(old(bytes)@)
+                } else {
+                    &&& (Pool::spec_total_reserve_y(final(bytes)@) as int)
+                        + (Pool::spec_protocol_fee_y(final(bytes)@) as int)
+                        == (Pool::spec_total_reserve_y(old(bytes)@) as int)
+                            + (Pool::spec_protocol_fee_y(old(bytes)@) as int)
+                            + (total_in as int)
+                    &&& Pool::spec_total_reserve_x(final(bytes)@) as int
+                        == (Pool::spec_total_reserve_x(old(bytes)@) as int) - (total_out as int)
+                    &&& Pool::spec_protocol_fee_x(final(bytes)@)
+                        == Pool::spec_protocol_fee_x(old(bytes)@)
+                }
+            },
+            Err(_) => final(bytes)@ =~= old(bytes)@,
+        },
+{
+    let hdr = match Pool::open_edit_with_disc(bytes, disc) {
+        Ok(h) => h,
+        Err(_) => return Err(LogicError::InvalidParams),
+    };
+    let rx = match Pool::get_total_reserve_x(bytes) {
+        Ok(v) => v,
+        Err(_) => return Err(LogicError::InvalidParams),
+    };
+    let ry = match Pool::get_total_reserve_y(bytes) {
+        Ok(v) => v,
+        Err(_) => return Err(LogicError::InvalidParams),
+    };
+    let px = match Pool::get_protocol_fee_x(bytes) {
+        Ok(v) => v,
+        Err(_) => return Err(LogicError::InvalidParams),
+    };
+    let py = match Pool::get_protocol_fee_y(bytes) {
+        Ok(v) => v,
+        Err(_) => return Err(LogicError::InvalidParams),
+    };
+    let (nrx, nry, npx, npy) =
+        match check_totals_swap(rx, ry, px, py, x_for_y, total_in, total_out, total_proto_fee) {
+            Ok(quad) => quad,
+            Err(e) => return Err(e),
+        };
+    let _ = Pool::set_active_id(bytes, new_active_id);
+    let _ = Pool::set_total_reserve_x(bytes, nrx);
+    let _ = Pool::set_total_reserve_y(bytes, nry);
+    let _ = Pool::set_protocol_fee_x(bytes, npx);
+    let _ = Pool::set_protocol_fee_y(bytes, npy);
+    let _ = Pool::commit_edit(bytes, disc, hdr.used_len);
+    Ok(())
+}
+
+/// Verus-verified lookup of a `BinState` directly inside `Pool`'s raw wire bytes.
+pub fn pool_read_bin_bytes(
+    bytes: &[u8],
+    disc: &[u8; 8],
+    bin_id: BinId,
+) -> (res: Result<Option<BinState>, LogicError>)
+    ensures
+        res.is_ok() ==> Pool::spec_header_ok(bytes@, *disc),
+{
+    let hdr = match Pool::open_edit_with_disc(bytes, disc) {
+        Ok(h) => h,
+        Err(_) => return Err(LogicError::InvalidParams),
+    };
+    match Pool::bins_get(bytes, hdr.used_len, bin_id) {
+        Ok(opt) => Ok(opt),
+        Err(_) => Err(LogicError::InvalidParams),
+    }
 }
 
 } // verus!

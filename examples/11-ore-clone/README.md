@@ -8,7 +8,7 @@ This example runs the **entire ORE v4 rulebook** (`ore-api 3.9+`: 5x5 grid, 15 S
 
 Measured in [`tests/contract.rs`](tests/contract.rs) using Solana's `((bytes + 128) * 6,960) / 1e9` SOL rent formula:
 
-| Dimension | `11-ore-clone` (Blubber `0.7.0`) | ORE v4 (`regolith-labs/ore` on Steel `59f8e9a`) |
+| Dimension | `11-ore-clone` (Blubber `0.8.0`) | ORE v4 (`regolith-labs/ore` on Steel `59f8e9a`) |
 | --- | --- | --- |
 | User setup (idle) | **1 PDA** (`142 B`, **0.00188 SOL**) | 3 PDAs: `Miner` + `Automation` + `Stake` (`896 B`, `0.00891 SOL`, **78.9% saved**) |
 | Active miner + automation + 25 pending bets | **1 PDA** (`1,004 B`, **0.00788 SOL**) | 3 PDAs (`896 B` + 384 B headers, `0.00891 SOL`, **11.6% saved**) |
@@ -45,7 +45,7 @@ Measured live in Mollusk (`tests/mollusk.rs`):
 | `ManageStake` (ClaimYield) | `6,717 CU` |
 | `CloseMiner` (tombstone) | `2,760 CU` |
 
-Peak SBF stack frame (`v0` & `v3`): `1,984 B` (`<= 3,840 B` gate). Verus (`--no-cheating` on [`src/logic.rs`](src/logic.rs)): `87` verified, `0` errors.
+Peak SBF stack frame: `2,112 B` on `v3`, `2,048 B` on `v0` (`<= 3,840 B` gate). Verus (`--no-cheating` on [`src/logic.rs`](src/logic.rs)): `87` verified, `0` errors.
 
 ## Account layout
 

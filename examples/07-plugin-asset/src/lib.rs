@@ -13,21 +13,19 @@ pub use state::{
 };
 
 use blubber::guard::{
-    require_authority, require_canonical_pda, require_distinct, require_pda_address_with_bump,
-    require_signer, IxCursor,
+    require_authority, require_canonical_pda, require_distinct, require_pda, require_signer,
+    IxCursor,
 };
-use blubber::handles::RawAccountRef;
-use blubber::pinocchio::{self, Grow, Payer, RefundPolicy, StateAuth};
+use blubber::pinocchio::{self, Payer};
 use blubber::pinocchio_sdk::{
     address::address_eq, error::ProgramError, AccountView, Address, ProgramResult,
 };
-use blubber::{ErrorKind, Fixed, FixedOption, List, Map, Schema, Set, Str};
+use blubber::{Fixed, FixedOption};
 
 use logic::{
-    CreatorEntry, FreezeState, ItemStackLogic, LogicError, CHUNK_WIDEN_OVERHEAD,
-    MAX_APP_DATA_BYTES, MAX_ATTR_KEY_BYTES, MAX_ATTR_TEXT_BYTES, MAX_CREATORS, MAX_NAME_BYTES,
-    MAX_TAG_BYTES, MAX_URI_BYTES, PLUGIN_TAG_APP_DATA, PLUGIN_TAG_FREEZE_DELEGATE,
-    PLUGIN_TAG_ROYALTIES,
+    CreatorEntry, FreezeState, ItemStackLogic, LogicError, MAX_APP_DATA_BYTES, MAX_ATTR_KEY_BYTES,
+    MAX_ATTR_TEXT_BYTES, MAX_CREATORS, MAX_NAME_BYTES, MAX_TAG_BYTES, MAX_URI_BYTES,
+    PLUGIN_TAG_APP_DATA, PLUGIN_TAG_FREEZE_DELEGATE, PLUGIN_TAG_ROYALTIES,
 };
 
 /// PDA seed prefix for every `Asset` account (`[ASSET_SEED, update_authority, asset_id_le]`).
@@ -39,7 +37,7 @@ const _: () = {
     assert!(PluginId::APP_DATA_MIN == logic::PLUGIN_ID_APP_DATA_MIN);
 };
 
-blubber::entrypoint!(process_instruction, 6);
+pinocchio::entrypoint!(process_instruction, 6);
 
 /// Program custom error codes (`0x7001..`, disjoint from Blubber's `0xB101..=0xB126`).
 #[repr(u32)]
@@ -110,7 +108,7 @@ pub fn process_instruction(
     data: &[u8],
 ) -> ProgramResult {
     let mut cursor = IxCursor::new(data);
-    match cursor.take_u8()? {
+    match cursor.take::<u8>()? {
         0 => create_asset(program_id, accounts, cursor),
         1 => update_metadata(program_id, accounts, cursor),
         2 => set_attribute(program_id, accounts, cursor),
@@ -138,8 +136,8 @@ fn funded_accounts(accounts: &mut [AccountView]) -> Result<FundedAccounts<'_>, P
     };
     let auth_addr = *require_signer(authority)?;
     let asset_addr = *asset.address();
-    require_distinct(asset, authority)?;
-    require_distinct(asset, payer)?;
+    require_distinct(&[asset.address(), authority.address()])?;
+    require_distinct(&[asset.address(), payer.address()])?;
     Ok((asset, payer, system_program, auth_addr, asset_addr))
 }
 
@@ -158,35 +156,17 @@ fn take_str_bounds<'a>(
 
 #[inline(always)]
 fn take_opt_u16(cursor: &mut IxCursor<'_>) -> Result<Option<u16>, ProgramError> {
-    Ok(if cursor.take_bool()? {
-        Some(cursor.take_u16()?)
+    Ok(if cursor.take::<bool>()? {
+        Some(cursor.take::<u16>()?)
     } else {
         None
     })
 }
 
 #[inline(always)]
-fn peek_edit_gen(account: &AccountView, expected: Option<u16>) -> Option<u16> {
-    expected?;
-    let data = account.try_borrow().ok()?;
-    RawAccountRef::open::<Asset>(&data)
-        .ok()
-        .map(|r| r.edit_gen())
-}
-
-#[inline(always)]
-fn check_peeked_occ(raw_gen: Option<u16>, expected: Option<u16>) -> ProgramResult {
-    if expected.is_none() {
-        return Ok(());
-    }
-    let actual = raw_gen.ok_or_else(|| blubber::Error::from(ErrorKind::Truncated))?;
-    logic::check_expected_edit_gen(actual, expected).map_err(map_logic_err)
-}
-
-#[inline(always)]
 fn verify_pda(a: AssetRef<'_>, asset_addr: &Address, program_id: &Address) -> ProgramResult {
     let id_bytes = a.asset_id().to_le_bytes();
-    require_pda_address_with_bump(
+    require_pda(
         asset_addr,
         program_id,
         &[ASSET_SEED, a.update_authority().as_ref(), &id_bytes],
@@ -226,50 +206,16 @@ fn has_app_data(a: AssetRef<'_>) -> Result<bool, blubber::Error> {
 }
 
 #[inline(always)]
-fn guarded_refund<'a>(
-    payer: &'a mut AccountView,
+fn guarded_refund(
+    payer: &mut AccountView,
     allowed: bool,
     app_data_present: bool,
-) -> RefundPolicy<'a> {
+) -> Option<&mut AccountView> {
     if allowed && !app_data_present {
-        RefundPolicy::IfRentExempt(payer)
+        Some(payer)
     } else {
-        RefundPolicy::Keep
+        None
     }
-}
-
-#[inline(always)]
-fn grow_or_none<'a>(
-    bytes: u32,
-    payer: &'a AccountView,
-    system_program: &'a AccountView,
-) -> Grow<'a> {
-    if bytes == 0 {
-        Grow::None
-    } else {
-        Grow::Spare {
-            bytes,
-            payer: Payer::Signer {
-                payer,
-                system_program,
-            },
-        }
-    }
-}
-
-#[inline(always)]
-fn trim_if_needed(
-    asset: &mut AccountView,
-    program_id: &Address,
-    refund: RefundPolicy<'_>,
-    should_trim: bool,
-) -> ProgramResult {
-    if should_trim {
-        pinocchio::account::<Asset>(asset, program_id)
-            .skip_auth()
-            .trim(refund)?;
-    }
-    Ok(())
 }
 
 #[inline(always)]
@@ -292,48 +238,13 @@ fn from_item_logic(item: ItemStackLogic) -> ItemStack {
     }
 }
 
-#[inline(always)]
-fn attr_ref_encoded_len(v: AttrValueRef<'_>) -> u32 {
-    match v {
-        AttrValueRef::Int(_) | AttrValueRef::Uint(_) => 1 + 8,
-        AttrValueRef::Bool(_) => 1 + 1,
-        AttrValueRef::Text(s) => 1 + s.len() as u32,
-        AttrValueRef::Address(_) => 1 + 32,
-        AttrValueRef::Item(_) => 1 + ItemStack::SIZE,
-    }
-}
-
-#[inline(always)]
-fn plugin_ref_encoded_len(p: AssetPluginRef<'_>) -> Result<u32, blubber::Error> {
-    let ovf = || blubber::Error::from(ErrorKind::ArithmeticOverflow);
-    Ok(match p {
-        AssetPluginRef::FreezeDelegate { .. } => 1 + 32 + 1 + 1,
-        AssetPluginRef::Royalties { creators, .. } => 7u32
-            .checked_add(List::<Creator>::push_bytes(creators.len()?)?)
-            .ok_or_else(ovf)?,
-        AssetPluginRef::AppData { payload, .. } => {
-            39u32.checked_add(payload.len()?).ok_or_else(ovf)?
-        }
-    })
-}
-
-#[inline(always)]
-fn replace_growth_bytes(new_len: u32, old_len: u32) -> Result<u32, ProgramError> {
-    let delta = new_len.saturating_sub(old_len);
-    if delta == 0 {
-        Ok(0)
-    } else {
-        logic::bounded_grow_headroom(delta, CHUNK_WIDEN_OVERHEAD).map_err(map_logic_err)
-    }
-}
-
 #[inline(never)]
 fn parse_and_validate_royalties(
     mut cursor: IxCursor<'_>,
     out: &mut [Creator; MAX_CREATORS],
 ) -> Result<(u16, usize), ProgramError> {
-    let basis_points = cursor.take_u16()?;
-    let count = usize::from(cursor.take_u8()?);
+    let basis_points = cursor.take::<u16>()?;
+    let count = usize::from(cursor.take::<u8>()?);
     let raw = cursor.take_bytes(count * Creator::SIZE as usize)?;
     cursor.finish()?;
     if basis_points > logic::MAX_ROYALTY_BPS {
@@ -348,8 +259,8 @@ fn parse_and_validate_royalties(
     }; MAX_CREATORS];
     let mut raw_cur = IxCursor::new(raw);
     for i in 0..count {
-        let address = raw_cur.take_address()?;
-        let share = raw_cur.take_u8()?;
+        let address = raw_cur.take::<Address>()?;
+        let share = raw_cur.take::<u8>()?;
         out[i] = Creator { address, share };
         entries[i] = CreatorEntry {
             addr: address.to_bytes(),
@@ -367,29 +278,24 @@ fn create_asset(
     mut cursor: IxCursor<'_>,
 ) -> ProgramResult {
     let (asset, payer, system_program, auth_addr, _) = funded_accounts(accounts)?;
-    let asset_id = cursor.take_u64()?;
-    let owner = cursor.take_address()?;
-    let collection = if cursor.take_bool()? {
-        FixedOption::some(cursor.take_address()?)
+    let asset_id = cursor.take::<u64>()?;
+    let owner = cursor.take::<Address>()?;
+    let collection = if cursor.take::<bool>()? {
+        FixedOption::some(cursor.take::<Address>()?)
     } else {
         FixedOption::none()
     };
     let name = take_str_bounds(&mut cursor, 0, MAX_NAME_BYTES)?;
     let uri = take_str_bounds(&mut cursor, 0, MAX_URI_BYTES)?;
-    let spare_bytes = cursor.take_u32()?;
+    let spare_bytes = cursor.take::<u32>()?;
     cursor.finish()?;
 
     let spare = logic::check_initial_spare_bytes(spare_bytes).map_err(map_logic_err)?;
     let id_bytes = asset_id.to_le_bytes();
-    let bump = require_canonical_pda(
-        asset,
-        program_id,
-        &[ASSET_SEED, auth_addr.as_ref(), &id_bytes],
-    )?;
-    let bump_slice = [bump];
-    let pda_seeds: [&[u8]; 4] = [ASSET_SEED, auth_addr.as_ref(), &id_bytes, &bump_slice];
+    let pda_seeds: [&[u8]; 3] = [ASSET_SEED, auth_addr.as_ref(), &id_bytes];
+    let bump = require_canonical_pda(asset.address(), program_id, &pda_seeds)?;
 
-    pinocchio::create::<Asset>(
+    let _ = pinocchio::create::<Asset>(
         asset,
         program_id,
         Payer::Signer {
@@ -397,9 +303,7 @@ fn create_asset(
             system_program,
         },
         spare,
-        StateAuth::PdaWithBump {
-            seeds_with_bump: &pda_seeds,
-        },
+        Some(&pda_seeds),
         AssetInit {
             owner,
             update_authority: auth_addr,
@@ -414,7 +318,8 @@ fn create_asset(
             attributes: &[],
             plugins: &[],
         },
-    )
+    )?;
+    Ok(())
 }
 
 enum TagOp<'a> {
@@ -430,17 +335,17 @@ fn update_metadata(
     mut cursor: IxCursor<'_>,
 ) -> ProgramResult {
     let (asset, payer, system_program, auth_addr, asset_addr) = funded_accounts(accounts)?;
-    let name = if cursor.take_bool()? {
+    let name = if cursor.take::<bool>()? {
         Some(take_str_bounds(&mut cursor, 0, MAX_NAME_BYTES)?)
     } else {
         None
     };
-    let uri = if cursor.take_bool()? {
+    let uri = if cursor.take::<bool>()? {
         Some(take_str_bounds(&mut cursor, 0, MAX_URI_BYTES)?)
     } else {
         None
     };
-    let tag_op = match cursor.take_u8()? {
+    let tag_op = match cursor.take::<u8>()? {
         0 => TagOp::None,
         1 => TagOp::Add(take_str_bounds(&mut cursor, 1, MAX_TAG_BYTES)?),
         2 => TagOp::Remove(take_str_bounds(&mut cursor, 1, MAX_TAG_BYTES)?),
@@ -448,54 +353,28 @@ fn update_metadata(
     };
     cursor.finish()?;
 
-    let mut str_delta = 0u32;
-    let mut tag_extra = 0u32;
-    let mut uri_shrinks_first = false;
     let mut app_data_present = false;
     let mut owner_addr = Address::new_from_array([0; 32]);
-    let prev_data_len = asset.data_len();
-
-    let op = pinocchio::account::<Asset>(asset, program_id).authorize(|a| {
+    let mut h = pinocchio::open::<Asset>(asset, program_id, |a| {
         require_authority(a.update_authority(), &auth_addr)?;
         verify_pda(a, &asset_addr, program_id)?;
         owner_addr = a.owner();
         app_data_present = has_app_data(a)?;
-        let old_name = a.name()?.len() as u32;
-        let old_uri = a.uri()?.len() as u32;
-        let new_name = name.map_or(old_name, |n| n.len() as u32);
-        let new_uri = uri.map_or(old_uri, |u| u.len() as u32);
-        let (delta, uri_first) =
-            logic::plan_metadata_str_delta(old_name, new_name, old_uri, new_uri)
-                .map_err(map_logic_err)?;
-        str_delta = delta;
-        uri_shrinks_first = uri_first;
-        if let TagOp::Add(tag) = tag_op {
-            if !a.tags()?.contains(tag)? {
-                tag_extra = Set::<Str>::insert_var_bytes(tag.len() as u32)?;
-            }
-        }
         Ok(())
     })?;
 
-    let extra = logic::bounded_grow_headroom(str_delta, tag_extra).map_err(map_logic_err)?;
-    let shrank = op
-        .grow(grow_or_none(extra, payer, system_program))?
-        .edit(|mut a| {
+    let shrank = h.edit_grow(
+        Payer::Signer {
+            payer,
+            system_program,
+        },
+        |mut a| {
             let before = a.used_len();
-            if uri_shrinks_first {
-                if let Some(u) = uri {
-                    a.uri().set(u)?;
-                }
-                if let Some(n) = name {
-                    a.name().set(n)?;
-                }
-            } else {
-                if let Some(n) = name {
-                    a.name().set(n)?;
-                }
-                if let Some(u) = uri {
-                    a.uri().set(u)?;
-                }
+            if let Some(n) = name {
+                a.name().set(n)?;
+            }
+            if let Some(u) = uri {
+                a.uri().set(u)?;
             }
             match tag_op {
                 TagOp::None => {}
@@ -507,34 +386,33 @@ fn update_metadata(
                 }
             }
             Ok(a.used_len() < before)
-        })?;
-    let allowed =
-        address_eq(payer.address(), &auth_addr) || address_eq(payer.address(), &owner_addr);
-    trim_if_needed(
-        asset,
-        program_id,
-        guarded_refund(payer, allowed, app_data_present),
-        shrank || asset.data_len() > prev_data_len,
-    )
+        },
+    )?;
+    if shrank {
+        let allowed =
+            address_eq(payer.address(), &auth_addr) || address_eq(payer.address(), &owner_addr);
+        let _ = h.trim(guarded_refund(payer, allowed, app_data_present))?;
+    }
+    Ok(())
 }
 
 fn parse_attr_value<'a>(cursor: &mut IxCursor<'a>) -> Result<AttrValueInit<'a>, ProgramError> {
-    match cursor.take_u8()? {
-        0 => Ok(AttrValueInit::Int(cursor.take_i64()?)),
-        1 => Ok(AttrValueInit::Uint(cursor.take_u64()?)),
-        2 => Ok(AttrValueInit::Bool(cursor.take_bool()?)),
+    match cursor.take::<u8>()? {
+        0 => Ok(AttrValueInit::Int(cursor.take::<i64>()?)),
+        1 => Ok(AttrValueInit::Uint(cursor.take::<u64>()?)),
+        2 => Ok(AttrValueInit::Bool(cursor.take::<bool>()?)),
         3 => Ok(AttrValueInit::Text(take_str_bounds(
             cursor,
             0,
             MAX_ATTR_TEXT_BYTES,
         )?)),
-        4 => Ok(AttrValueInit::Address(cursor.take_address()?)),
+        4 => Ok(AttrValueInit::Address(cursor.take::<Address>()?)),
         5 => {
             let item = ItemStack {
-                item_id: cursor.take_u32()?,
-                qty: logic::check_nonzero_item_qty(cursor.take_u32()?).map_err(map_logic_err)?,
-                durability: cursor.take_u16()?,
-                level: cursor.take_u16()?,
+                item_id: cursor.take::<u32>()?,
+                qty: logic::check_nonzero_item_qty(cursor.take::<u32>()?).map_err(map_logic_err)?,
+                durability: cursor.take::<u16>()?,
+                level: cursor.take::<u16>()?,
             };
             Ok(AttrValueInit::Item(item))
         }
@@ -550,7 +428,7 @@ fn set_attribute(
 ) -> ProgramResult {
     let (asset, payer, system_program, auth_addr, asset_addr) = funded_accounts(accounts)?;
     let key = take_str_bounds(&mut cursor, 1, MAX_ATTR_KEY_BYTES)?;
-    let value = if cursor.take_bool()? {
+    let value = if cursor.take::<bool>()? {
         Some(parse_attr_value(&mut cursor)?)
     } else {
         None
@@ -558,39 +436,23 @@ fn set_attribute(
     let expected_gen = take_opt_u16(&mut cursor)?;
     cursor.finish()?;
 
-    let raw_gen = peek_edit_gen(asset, expected_gen);
-    let new_val_len = match &value {
-        Some(v) => Some(<AttrValue as Schema>::measure(v)?),
-        None => None,
-    };
-
-    let mut extra = 0u32;
     let mut app_data_present = false;
     let mut owner_addr = Address::new_from_array([0; 32]);
-    let prev_data_len = asset.data_len();
-
-    let op = pinocchio::account::<Asset>(asset, program_id).authorize(|a| {
+    let mut h = pinocchio::open::<Asset>(asset, program_id, |a| {
         require_authority(a.update_authority(), &auth_addr)?;
         verify_pda(a, &asset_addr, program_id)?;
-        check_peeked_occ(raw_gen, expected_gen)?;
         owner_addr = a.owner();
         app_data_present = has_app_data(a)?;
-        if let Some(new_len) = new_val_len {
-            extra = match a.attributes()?.get(key)? {
-                Some(existing) => replace_growth_bytes(new_len, attr_ref_encoded_len(existing))?,
-                None => {
-                    let needed =
-                        Map::<Str, AttrValue>::insert_var_bytes(key.len() as u32, new_len)?;
-                    logic::bounded_grow_headroom(needed, 0).map_err(map_logic_err)?
-                }
-            };
-        }
         Ok(())
     })?;
+    logic::check_expected_edit_gen(h.edit_gen(), expected_gen).map_err(map_logic_err)?;
 
-    let shrank = op
-        .grow(grow_or_none(extra, payer, system_program))?
-        .edit(|mut a| {
+    let shrank = h.edit_grow(
+        Payer::Signer {
+            payer,
+            system_program,
+        },
+        |mut a| {
             let before = a.used_len();
             match value {
                 Some(val) => {
@@ -601,15 +463,14 @@ fn set_attribute(
                 }
             }
             Ok(a.used_len() < before)
-        })?;
-    let allowed =
-        address_eq(payer.address(), &auth_addr) || address_eq(payer.address(), &owner_addr);
-    trim_if_needed(
-        asset,
-        program_id,
-        guarded_refund(payer, allowed, app_data_present),
-        shrank || asset.data_len() > prev_data_len,
-    )
+        },
+    )?;
+    if shrank {
+        let allowed =
+            address_eq(payer.address(), &auth_addr) || address_eq(payer.address(), &owner_addr);
+        let _ = h.trim(guarded_refund(payer, allowed, app_data_present))?;
+    }
+    Ok(())
 }
 
 #[inline(always)]
@@ -654,30 +515,25 @@ fn upsert_plugin_and_mirror(
     require_existing: bool,
 ) -> ProgramResult {
     let asset_addr = *asset.address();
-    let new_val_len = <AssetPlugin as Schema>::measure(&init)?;
-    let prev_data_len = asset.data_len();
-    let mut extra = 0u32;
     let mut app_data_present = false;
     let mut owner_addr = Address::new_from_array([0; 32]);
 
-    let op = pinocchio::account::<Asset>(asset, program_id).authorize(|a| {
+    let mut h = pinocchio::open::<Asset>(asset, program_id, |a| {
         authorize_plugin_slot(a, &asset_addr, auth_addr, plugin_id, program_id)?;
         owner_addr = a.owner();
         app_data_present = has_app_data(a)?;
-        extra = match a.plugins()?.get(&plugin_id)? {
-            Some(existing) => replace_growth_bytes(new_val_len, plugin_ref_encoded_len(existing)?)?,
-            None if require_existing => return Err(PluginAssetError::PluginNotFound.into()),
-            None => {
-                let needed = Map::<PluginId, AssetPlugin>::insert_var_bytes(2, new_val_len)?;
-                logic::bounded_grow_headroom(needed, 0).map_err(map_logic_err)?
-            }
-        };
+        if require_existing && a.plugins()?.get(&plugin_id)?.is_none() {
+            return Err(PluginAssetError::PluginNotFound.into());
+        }
         Ok(())
     })?;
 
-    let shrank = op
-        .grow(grow_or_none(extra, funding.payer, funding.system_program))?
-        .edit(|mut a| {
+    let shrank = h.edit_grow(
+        Payer::Signer {
+            payer: funding.payer,
+            system_program: funding.system_program,
+        },
+        |mut a| {
             let before = a.used_len();
             let _ = a.plugins().upsert(&plugin_id, init)?;
             match mirror {
@@ -686,21 +542,20 @@ fn upsert_plugin_and_mirror(
                 PluginMirror::RoyaltyBps(bps) => a.set_royalty_bps(bps),
             }
             Ok(a.used_len() < before)
-        })?;
+        },
+    )?;
 
-    let installing_app_data = plugin_id.0 >= PluginId::APP_DATA_MIN;
-    let allowed = address_eq(funding.payer.address(), auth_addr)
-        || address_eq(funding.payer.address(), &owner_addr);
-    trim_if_needed(
-        asset,
-        program_id,
-        guarded_refund(
+    if shrank {
+        let installing_app_data = plugin_id.0 >= PluginId::APP_DATA_MIN;
+        let allowed = address_eq(funding.payer.address(), auth_addr)
+            || address_eq(funding.payer.address(), &owner_addr);
+        let _ = h.trim(guarded_refund(
             funding.payer,
             allowed,
             app_data_present || installing_app_data,
-        ),
-        shrank || asset.data_len() > prev_data_len,
-    )
+        ))?;
+    }
+    Ok(())
 }
 
 #[inline(never)]
@@ -710,21 +565,25 @@ fn set_plugin(
     mut cursor: IxCursor<'_>,
 ) -> ProgramResult {
     let (asset, payer, system_program, auth_addr, asset_addr) = funded_accounts(accounts)?;
-    let plugin_id = PluginId(cursor.take_u16()?);
-    let action = cursor.take_u8()?;
+    let plugin_id = PluginId(cursor.take::<u16>()?);
+    let action = cursor.take::<u8>()?;
 
     match action {
         0 => {
             cursor.finish()?;
             let _ = logic::expected_plugin_tag(plugin_id.0).map_err(map_logic_err)?;
             let mut owner_addr = Address::new_from_array([0; 32]);
-            let still_has_app_data = pinocchio::account::<Asset>(asset, program_id)
-                .authorize(|a| {
-                    authorize_plugin_slot(a, &asset_addr, &auth_addr, plugin_id, program_id)?;
-                    owner_addr = a.owner();
-                    Ok(())
-                })?
-                .edit(|mut a| {
+            let mut h = pinocchio::open::<Asset>(asset, program_id, |a| {
+                authorize_plugin_slot(a, &asset_addr, &auth_addr, plugin_id, program_id)?;
+                owner_addr = a.owner();
+                Ok(())
+            })?;
+            let still_has_app_data = h.edit_grow(
+                Payer::Signer {
+                    payer,
+                    system_program,
+                },
+                |mut a| {
                     if !a.plugins().remove(&plugin_id)? {
                         return Err(PluginAssetError::PluginNotFound.into());
                     }
@@ -736,18 +595,15 @@ fn set_plugin(
                     Ok(a.read_plugins()?
                         .last_key_value()?
                         .is_some_and(|(k, _)| k.0 >= PluginId::APP_DATA_MIN))
-                })?;
+                },
+            )?;
             let allowed =
                 address_eq(payer.address(), &auth_addr) || address_eq(payer.address(), &owner_addr);
-            trim_if_needed(
-                asset,
-                program_id,
-                guarded_refund(payer, allowed, still_has_app_data),
-                true,
-            )
+            let _ = h.trim(guarded_refund(payer, allowed, still_has_app_data))?;
+            Ok(())
         }
         1 => {
-            let variant_tag = cursor.take_u8()?;
+            let variant_tag = cursor.take::<u8>()?;
             logic::validate_plugin_slot_binding(plugin_id.0, variant_tag).map_err(map_logic_err)?;
             let funding = PayerCtx {
                 payer,
@@ -755,9 +611,9 @@ fn set_plugin(
             };
             match variant_tag {
                 PLUGIN_TAG_FREEZE_DELEGATE => {
-                    let delegate = cursor.take_address()?;
-                    let frozen = cursor.take_bool()?;
-                    let permanent = cursor.take_bool()?;
+                    let delegate = cursor.take::<Address>()?;
+                    let frozen = cursor.take::<bool>()?;
+                    let permanent = cursor.take::<bool>()?;
                     cursor.finish()?;
                     let mir = logic::mirrored_frozen(Some(FreezeState { frozen, permanent }));
                     upsert_plugin_and_mirror(
@@ -797,8 +653,8 @@ fn set_plugin(
                     )
                 }
                 PLUGIN_TAG_APP_DATA => {
-                    let app_authority = cursor.take_address()?;
-                    let schema_id = cursor.take_u16()?;
+                    let app_authority = cursor.take::<Address>()?;
+                    let schema_id = cursor.take::<u16>()?;
                     let payload = cursor.take_bytes_u16()?;
                     if payload.len() > MAX_APP_DATA_BYTES {
                         return Err(ProgramError::InvalidInstructionData);
@@ -832,7 +688,7 @@ fn edit_plugin(
     accounts: &mut [AccountView],
     mut cursor: IxCursor<'_>,
 ) -> ProgramResult {
-    match cursor.take_u8()? {
+    match cursor.take::<u8>()? {
         0 => edit_plugin_set_frozen(program_id, accounts, cursor),
         1 => edit_plugin_edit_royalties(program_id, accounts, cursor),
         2 => edit_plugin_write_app_data(program_id, accounts, cursor),
@@ -849,44 +705,43 @@ fn edit_plugin_set_frozen(
     let [asset, delegate] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
-    let new_frozen = cursor.take_bool()?;
+    let new_frozen = cursor.take::<bool>()?;
     cursor.finish()?;
 
     let delegate_addr = *require_signer(delegate)?;
     let asset_addr = *asset.address();
-    require_distinct(asset, delegate)?;
+    require_distinct(&[asset.address(), delegate.address()])?;
 
-    pinocchio::account::<Asset>(asset, program_id)
-        .authorize(|a| {
-            verify_pda(a, &asset_addr, program_id)?;
-            match a.plugins()?.get(&PluginId::FREEZE_DELEGATE)? {
-                Some(AssetPluginRef::FreezeDelegate { delegate: exp, .. }) => {
-                    require_authority(exp, &delegate_addr)
-                }
-                Some(_) => Err(PluginAssetError::PluginSlotMismatch.into()),
-                None => Err(PluginAssetError::PluginNotFound.into()),
+    let mut h = pinocchio::open::<Asset>(asset, program_id, |a| {
+        verify_pda(a, &asset_addr, program_id)?;
+        match a.plugins()?.get(&PluginId::FREEZE_DELEGATE)? {
+            Some(AssetPluginRef::FreezeDelegate { delegate: exp, .. }) => {
+                require_authority(exp, &delegate_addr)
             }
-        })?
-        .edit(|mut a| {
-            let next = {
-                let mut fd = a
-                    .plugins()
-                    .at_mut(&PluginId::FREEZE_DELEGATE)?
-                    .as_freeze_delegate_mut()?
-                    .ok_or(PluginAssetError::PluginSlotMismatch)?;
-                let next = logic::plan_set_frozen(
-                    FreezeState {
-                        frozen: fd.rb().frozen()?,
-                        permanent: fd.rb().permanent()?,
-                    },
-                    new_frozen,
-                );
-                fd.set_frozen(next.frozen);
-                next
-            };
-            a.set_frozen(logic::mirrored_frozen(Some(next)));
-            Ok(())
-        })
+            Some(_) => Err(PluginAssetError::PluginSlotMismatch.into()),
+            None => Err(PluginAssetError::PluginNotFound.into()),
+        }
+    })?;
+    h.edit(|mut a| {
+        let next = {
+            let mut fd = a
+                .plugins()
+                .at_mut(&PluginId::FREEZE_DELEGATE)?
+                .as_freeze_delegate_mut()?
+                .ok_or(PluginAssetError::PluginSlotMismatch)?;
+            let next = logic::plan_set_frozen(
+                FreezeState {
+                    frozen: fd.rb().frozen()?,
+                    permanent: fd.rb().permanent()?,
+                },
+                new_frozen,
+            );
+            fd.set_frozen(next.frozen);
+            next
+        };
+        a.set_frozen(logic::mirrored_frozen(Some(next)));
+        Ok(())
+    })
 }
 
 #[inline(never)]
@@ -926,7 +781,7 @@ fn edit_plugin_write_app_data(
     mut cursor: IxCursor<'_>,
 ) -> ProgramResult {
     let (asset, payer, system_program, app_auth_addr, asset_addr) = funded_accounts(accounts)?;
-    let plugin_id_raw = cursor.take_u16()?;
+    let plugin_id_raw = cursor.take::<u16>()?;
     let payload = cursor.take_bytes_u16()?;
     if payload.len() > MAX_APP_DATA_BYTES {
         return Err(ProgramError::InvalidInstructionData);
@@ -936,29 +791,23 @@ fn edit_plugin_write_app_data(
         .map_err(map_logic_err)?;
     let plugin_id = PluginId(plugin_id_raw);
 
-    let prev_data_len = asset.data_len();
-    let mut old_len = 0u32;
-    let op = pinocchio::account::<Asset>(asset, program_id).authorize(|a| {
+    let mut h = pinocchio::open::<Asset>(asset, program_id, |a| {
         verify_pda(a, &asset_addr, program_id)?;
         match a.plugins()?.get(&plugin_id)? {
-            Some(AssetPluginRef::AppData {
-                authority,
-                payload: old_payload,
-                ..
-            }) => {
-                require_authority(authority, &app_auth_addr)?;
-                old_len = old_payload.len()?;
-                Ok(())
+            Some(AssetPluginRef::AppData { authority, .. }) => {
+                require_authority(authority, &app_auth_addr)
             }
             Some(_) => Err(PluginAssetError::PluginSlotMismatch.into()),
             None => Err(PluginAssetError::PluginNotFound.into()),
         }
     })?;
 
-    let extra = replace_growth_bytes(payload.len() as u32, old_len)?;
-    let shrank = op
-        .grow(grow_or_none(extra, payer, system_program))?
-        .edit(|mut a| {
+    let shrank = h.edit_grow(
+        Payer::Signer {
+            payer,
+            system_program,
+        },
+        |mut a| {
             let before = a.used_len();
             let mut app = a
                 .plugins()
@@ -967,20 +816,19 @@ fn edit_plugin_write_app_data(
                 .ok_or(PluginAssetError::PluginSlotMismatch)?;
             app.set_payload(payload)?;
             Ok(a.used_len() < before)
-        })?;
+        },
+    )?;
     // Keep surplus lamports on the asset so an untrusted third-party AppData authority
     // cannot shrink its payload and siphon the owner's spare or plugin rent.
-    trim_if_needed(
-        asset,
-        program_id,
-        RefundPolicy::Keep,
-        shrank || asset.data_len() > prev_data_len,
-    )
+    if shrank {
+        let _ = h.trim(None)?;
+    }
+    Ok(())
 }
 
 enum SrcAssetAttr {
     Item(ItemStackLogic),
-    Text(u32),
+    Text,
 }
 
 enum ResolvedTransfer {
@@ -993,61 +841,6 @@ enum ResolvedTransfer {
 }
 
 #[inline(never)]
-fn apply_transfer_pair(
-    src: &mut AccountView,
-    dst: &mut AccountView,
-    program_id: &Address,
-    key: &str,
-    resolved: ResolvedTransfer,
-) -> Result<bool, ProgramError> {
-    pinocchio::edit_pair::<Asset, Asset, bool>(src, dst, program_id, |mut s, mut d| {
-        let before_src = s.used_len();
-        match resolved {
-            ResolvedTransfer::Item {
-                next_src,
-                next_dst,
-                dst_existed,
-            } => {
-                match next_src {
-                    Some(rem) => s
-                        .attributes()
-                        .at_mut(key)?
-                        .as_item_mut()?
-                        .ok_or(PluginAssetError::NotAnItem)?
-                        .set(from_item_logic(rem)),
-                    None => {
-                        let _ = s.attributes().remove(key)?;
-                    }
-                }
-                if dst_existed {
-                    d.attributes()
-                        .at_mut(key)?
-                        .as_item_mut()?
-                        .ok_or(PluginAssetError::NotAnItem)?
-                        .set(from_item_logic(next_dst));
-                } else {
-                    let _ = d
-                        .attributes()
-                        .upsert(key, AttrValueInit::Item(from_item_logic(next_dst)))?;
-                }
-            }
-            ResolvedTransfer::Text => {
-                // Zero-copy `&str` borrow straight from `src` into `dst` with 0 B heap allocation.
-                {
-                    let attrs = s.read_attributes()?;
-                    let Some(AttrValueRef::Text(text)) = attrs.get(key)? else {
-                        return Err(PluginAssetError::NotAnItem.into());
-                    };
-                    let _ = d.attributes().upsert(key, AttrValueInit::Text(text))?;
-                }
-                let _ = s.attributes().remove(key)?;
-            }
-        }
-        Ok(s.used_len() < before_src)
-    })
-}
-
-#[inline(never)]
 fn transfer_item(
     program_id: &Address,
     accounts: &mut [AccountView],
@@ -1057,7 +850,7 @@ fn transfer_item(
         return Err(ProgramError::NotEnoughAccountKeys);
     };
     let key = take_str_bounds(&mut cursor, 1, MAX_ATTR_KEY_BYTES)?;
-    let qty = cursor.take_u32()?;
+    let qty = cursor.take::<u32>()?;
     let expected_src_gen = take_opt_u16(&mut cursor)?;
     let expected_dst_gen = take_opt_u16(&mut cursor)?;
     cursor.finish()?;
@@ -1066,21 +859,17 @@ fn transfer_item(
     let dst_owner_addr = *require_signer(dst_owner)?;
     let src_addr = *src.address();
     let dst_addr = *dst.address();
-    require_distinct(src, dst)?;
-    require_distinct(src, payer)?;
-    require_distinct(dst, payer)?;
+    require_distinct(&[src.address(), dst.address(), payer.address()])?;
 
-    let src_gen_raw = peek_edit_gen(src, expected_src_gen);
-    let dst_gen_raw = peek_edit_gen(dst, expected_dst_gen);
-
-    // Step 1: Authorize `src` and capture its trust domain + source attribute.
+    // Step 1: Open & authorize `src` and capture its trust domain + source attribute.
     let mut src_auth = Address::new_from_array([0; 32]);
     let mut src_collection = FixedOption::<Address>::none();
     let mut src_has_app_data = false;
     let mut src_attr: Option<SrcAssetAttr> = None;
-    let _ = pinocchio::account::<Asset>(src, program_id).authorize(|s| {
+    let mut text_buf = [0u8; MAX_ATTR_TEXT_BYTES];
+    let mut text_len = 0usize;
+    let mut src_h = pinocchio::open::<Asset>(src, program_id, |s| {
         verify_owner_unfrozen(s, &src_addr, &src_owner_addr, program_id)?;
-        check_peeked_occ(src_gen_raw, expected_src_gen)?;
         src_auth = s.update_authority();
         src_collection = s.collection()?;
         src_has_app_data = has_app_data(s)?;
@@ -1088,28 +877,29 @@ fn transfer_item(
             Some(AttrValueRef::Item(item)) => SrcAssetAttr::Item(to_item_logic(item)),
             Some(AttrValueRef::Text(text)) => {
                 logic::check_text_transfer_qty(qty).map_err(map_logic_err)?;
-                SrcAssetAttr::Text(text.len() as u32)
+                if text.len() > MAX_ATTR_TEXT_BYTES {
+                    return Err(ProgramError::InvalidAccountData);
+                }
+                text_buf[..text.len()].copy_from_slice(text.as_bytes());
+                text_len = text.len();
+                SrcAssetAttr::Text
             }
             Some(_) => return Err(PluginAssetError::NotAnItem.into()),
             None => return Err(PluginAssetError::ItemNotFound.into()),
         });
         Ok(())
     })?;
+    logic::check_expected_edit_gen(src_h.edit_gen(), expected_src_gen).map_err(map_logic_err)?;
 
     let src_attr = src_attr.ok_or(PluginAssetError::ItemNotFound)?;
     let src_auth_bytes = src_auth.to_bytes();
     let src_col_bytes = src_collection.into_inner().map(|c| c.to_bytes());
 
-    // Step 2: Authorize `dst`, enforce `(update_authority, collection)` domain match,
-    // plan transfer once via `logic::plan_item_transfer`, and pre-grow ONLY if new key.
-    let prev_dst_len = dst.data_len();
-    let mut dst_grow_bytes = 0u32;
-    let mut dst_has_app_data = false;
+    // Step 2: Open & authorize `dst`, enforce `(update_authority, collection)` domain match,
+    // and plan transfer once via `logic::plan_item_transfer`.
     let mut resolved: Option<ResolvedTransfer> = None;
-    let dst_op = pinocchio::account::<Asset>(dst, program_id).authorize(|d| {
+    let mut dst_h = pinocchio::open::<Asset>(dst, program_id, |d| {
         verify_owner_unfrozen(d, &dst_addr, &dst_owner_addr, program_id)?;
-        check_peeked_occ(dst_gen_raw, expected_dst_gen)?;
-        dst_has_app_data = has_app_data(d)?;
         let dst_auth_bytes = d.update_authority().to_bytes();
         let dst_col_bytes = d.collection()?.into_inner().map(|c| c.to_bytes());
         logic::check_transfer_domain(
@@ -1129,14 +919,6 @@ fn transfer_item(
                 };
                 let (next_src, next_dst) =
                     logic::plan_item_transfer(src_item, existing, qty).map_err(map_logic_err)?;
-                if existing.is_none() {
-                    let needed = Map::<Str, AttrValue>::insert_var_bytes(
-                        key.len() as u32,
-                        1 + ItemStack::SIZE,
-                    )?;
-                    dst_grow_bytes =
-                        logic::bounded_grow_headroom(needed, 0).map_err(map_logic_err)?;
-                }
                 resolved = Some(ResolvedTransfer::Item {
                     next_src,
                     next_dst,
@@ -1144,41 +926,84 @@ fn transfer_item(
                 });
                 Ok(())
             }
-            SrcAssetAttr::Text(text_len) => {
+            SrcAssetAttr::Text => {
                 if d.attributes()?.contains_key(key)? {
                     return Err(PluginAssetError::ItemMismatch.into());
                 }
-                let needed =
-                    Map::<Str, AttrValue>::insert_var_bytes(key.len() as u32, 1 + text_len)?;
-                dst_grow_bytes = logic::bounded_grow_headroom(needed, 0).map_err(map_logic_err)?;
                 resolved = Some(ResolvedTransfer::Text);
                 Ok(())
             }
         }
     })?;
+    logic::check_expected_edit_gen(dst_h.edit_gen(), expected_dst_gen).map_err(map_logic_err)?;
 
-    if dst_grow_bytes > 0 {
-        let _ = dst_op.grow(grow_or_none(dst_grow_bytes, payer, system_program))?;
-    }
-
-    // Step 3: Atomic dual-account `edit_pair` (`Grow::None`: in-place merge or zero-copy `&str` move).
     let resolved = resolved.ok_or(PluginAssetError::ItemNotFound)?;
-    let src_shrank = apply_transfer_pair(src, dst, program_id, key, resolved)?;
 
-    // Step 4: Trim freed bytes on `src` (refunding ONLY when `payer == src_owner` and no AppData)
-    // and trim any unrequested `+74 B` grow slack on `dst`.
-    let src_refund = guarded_refund(
-        payer,
-        address_eq(payer.address(), &src_owner_addr),
-        src_has_app_data,
-    );
-    trim_if_needed(src, program_id, src_refund, src_shrank)?;
-    let dst_refund = guarded_refund(
-        payer,
-        address_eq(payer.address(), &dst_owner_addr),
-        dst_has_app_data,
-    );
-    trim_if_needed(dst, program_id, dst_refund, dst.data_len() > prev_dst_len)
+    // Step 3: Elastic edit on `dst` while `src_h` is CPI-locked (0 unlocked sibling handles).
+    let text_str = core::str::from_utf8(&text_buf[..text_len])
+        .map_err(|_| ProgramError::InvalidAccountData)?;
+    pinocchio::cpi_locked(&mut src_h, |_| {
+        dst_h.edit_grow(
+            Payer::Signer {
+                payer,
+                system_program,
+            },
+            |mut d| match resolved {
+                ResolvedTransfer::Item {
+                    next_dst,
+                    dst_existed,
+                    ..
+                } => {
+                    if dst_existed {
+                        d.attributes()
+                            .at_mut(key)?
+                            .as_item_mut()?
+                            .ok_or(PluginAssetError::NotAnItem)?
+                            .set(from_item_logic(next_dst));
+                    } else {
+                        let _ = d
+                            .attributes()
+                            .upsert(key, AttrValueInit::Item(from_item_logic(next_dst)))?;
+                    }
+                    Ok(())
+                }
+                ResolvedTransfer::Text => {
+                    let _ = d.attributes().upsert(key, AttrValueInit::Text(text_str))?;
+                    Ok(())
+                }
+            },
+        )
+    })?;
+
+    // Step 4: Decrement or remove on `src` and trim freed bytes when `src` shrank.
+    let src_shrank = src_h.edit(|mut s| {
+        let before_src = s.used_len();
+        match resolved {
+            ResolvedTransfer::Item {
+                next_src: Some(rem),
+                ..
+            } => s
+                .attributes()
+                .at_mut(key)?
+                .as_item_mut()?
+                .ok_or(PluginAssetError::NotAnItem)?
+                .set(from_item_logic(rem)),
+            ResolvedTransfer::Item { next_src: None, .. } | ResolvedTransfer::Text => {
+                let _ = s.attributes().remove(key)?;
+            }
+        }
+        Ok(s.used_len() < before_src)
+    })?;
+
+    if src_shrank {
+        let src_refund = guarded_refund(
+            payer,
+            address_eq(payer.address(), &src_owner_addr),
+            src_has_app_data,
+        );
+        let _ = src_h.trim(src_refund)?;
+    }
+    Ok(())
 }
 
 #[inline(never)]
@@ -1190,19 +1015,20 @@ fn transfer_owner(
     let [asset, owner] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
-    let new_owner = cursor.take_address()?;
+    let new_owner = cursor.take::<Address>()?;
     cursor.finish()?;
 
     let owner_addr = *require_signer(owner)?;
     let asset_addr = *asset.address();
-    require_distinct(asset, owner)?;
+    require_distinct(&[asset.address(), owner.address()])?;
 
-    pinocchio::account::<Asset>(asset, program_id)
-        .authorize(|a| verify_owner_unfrozen(a, &asset_addr, &owner_addr, program_id))?
-        .edit(|mut a| {
-            a.set_owner(new_owner);
-            Ok(())
-        })
+    let mut h = pinocchio::open::<Asset>(asset, program_id, |a| {
+        verify_owner_unfrozen(a, &asset_addr, &owner_addr, program_id)
+    })?;
+    h.edit(|mut a| {
+        a.set_owner(new_owner);
+        Ok(())
+    })
 }
 
 #[inline(never)]
@@ -1218,13 +1044,12 @@ fn close_asset(
 
     let owner_addr = *require_signer(owner)?;
     let asset_addr = *asset.address();
-    require_distinct(asset, owner)?;
-    require_distinct(asset, destination)?;
+    require_distinct(&[asset.address(), owner.address()])?;
+    require_distinct(&[asset.address(), destination.address()])?;
 
-    pinocchio::account::<Asset>(asset, program_id)
-        .authorize(|a| {
-            verify_owner_unfrozen(a, &asset_addr, &owner_addr, program_id)?;
-            check_freeze_unlocked(a)
-        })?
-        .close(destination)
+    let h = pinocchio::open::<Asset>(asset, program_id, |a| {
+        verify_owner_unfrozen(a, &asset_addr, &owner_addr, program_id)?;
+        check_freeze_unlocked(a)
+    })?;
+    h.close(destination)
 }

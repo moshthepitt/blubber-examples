@@ -165,14 +165,14 @@ describe('05-agent-wallet live LiteSVM E2E', () => {
     client.svm.setClock(clock);
 
     const owner = await generateKeyPairSigner();
-    const g1 = await generateKeyPairSigner();
-    const g2 = await generateKeyPairSigner();
-    const g3 = await generateKeyPairSigner();
+    const guardianA = await generateKeyPairSigner();
+    const guardianB = await generateKeyPairSigner();
+    const guardianC = await generateKeyPairSigner();
     const agent = await generateKeyPairSigner();
     const mint = await generateKeyPairSigner();
     const recipientOwner = await generateKeyPairSigner();
 
-    for (const s of [owner, g1, g2, g3, agent]) {
+    for (const s of [owner, guardianA, guardianB, guardianC, agent]) {
       client.svm.airdrop(s.address, lamports(10_000_000_000n));
     }
 
@@ -230,7 +230,7 @@ describe('05-agent-wallet live LiteSVM E2E', () => {
         payer: owner,
         salt,
         threshold: 2,
-        guardians: [g1.address, g2.address, g3.address],
+        guardians: [guardianA.address, guardianB.address, guardianC.address],
       }),
     );
 
@@ -301,7 +301,7 @@ describe('05-agent-wallet live LiteSVM E2E', () => {
     assert.equal(activeWallets.length, 1);
 
     // 4. Guardian emergency pause blocks AgentSpend, owner unpauses.
-    await send(g1, setPausedInstruction({ programAddress: PROGRAM_ID, wallet: walletPda, authority: g1, paused: true }));
+    await send(guardianA, setPausedInstruction({ programAddress: PROGRAM_ID, wallet: walletPda, authority: guardianA, paused: true }));
     await assert.rejects(
       send(
         agent,
@@ -336,14 +336,14 @@ describe('05-agent-wallet live LiteSVM E2E', () => {
         calldata,
       }),
     );
-    await send(g1, approveEscalationInstruction({ programAddress: PROGRAM_ID, wallet: walletPda, guardian: g1, payer: g1, proposalId: 1n }));
-    await send(g2, approveEscalationInstruction({ programAddress: PROGRAM_ID, wallet: walletPda, guardian: g2, payer: g2, proposalId: 1n }));
+    await send(guardianA, approveEscalationInstruction({ programAddress: PROGRAM_ID, wallet: walletPda, guardian: guardianA, payer: guardianA, proposalId: 1n }));
+    await send(guardianB, approveEscalationInstruction({ programAddress: PROGRAM_ID, wallet: walletPda, guardian: guardianB, payer: guardianB, proposalId: 1n }));
     await send(
-      g1,
+      guardianA,
       executeEscalationInstruction({
         programAddress: PROGRAM_ID,
         wallet: walletPda,
-        executor: g1,
+        executor: guardianA,
         walletToken: walletAta,
         destinationToken: destAta,
         proposalId: 1n,
@@ -351,9 +351,9 @@ describe('05-agent-wallet live LiteSVM E2E', () => {
     );
 
     const fetched = await walletKit.fetch(client, walletPda);
-    const prop1 = fetched.data.escalations.find(([id]) => id === 1n)?.[1];
-    assert.equal(prop1?.status.__kind, 'Executed');
-    assert.deepEqual(Array.from(prop1?.calldata ?? []), Array.from(calldata));
+    const executedProposal = fetched.data.escalations.find(([id]) => id === 1n)?.[1];
+    assert.equal(executedProposal?.status.__kind, 'Executed');
+    assert.deepEqual(Array.from(executedProposal?.calldata ?? []), Array.from(calldata));
     const rawDestAfterExec = client.svm.getAccount(destAta);
     assert.equal(rawDestAfterExec.exists, true);
     assert.equal(readSplTokenBalance(rawDestAfterExec.data), 25_400n);
@@ -375,11 +375,11 @@ describe('05-agent-wallet live LiteSVM E2E', () => {
       }),
     );
     await send(
-      g2,
+      guardianB,
       rejectEscalationInstruction({
         programAddress: PROGRAM_ID,
         wallet: walletPda,
-        authority: g2,
+        authority: guardianB,
         proposalId: 2n,
       }),
     );
@@ -409,18 +409,18 @@ describe('05-agent-wallet live LiteSVM E2E', () => {
         owner,
         payer: owner,
         newThreshold: 2,
-        guardians: [g1.address, g2.address],
+        guardians: [guardianA.address, guardianB.address],
       }),
     );
 
     const beforePrune = client.svm.getAccount(walletPda);
     assert.equal(beforePrune.exists, true);
     await send(
-      g1,
+      guardianA,
       pruneProposalsInstruction({
         programAddress: PROGRAM_ID,
         wallet: walletPda,
-        authority: g1,
+        authority: guardianA,
         recipient: owner.address,
       }),
     );
@@ -429,11 +429,11 @@ describe('05-agent-wallet live LiteSVM E2E', () => {
     assert.ok(afterPrune.data.length < beforePrune.data.length);
 
     await send(
-      g2,
+      guardianB,
       revokeSessionInstruction({
         programAddress: PROGRAM_ID,
         wallet: walletPda,
-        authority: g2,
+        authority: guardianB,
         recipient: owner.address,
         agent: agent.address,
       }),

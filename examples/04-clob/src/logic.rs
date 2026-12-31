@@ -314,8 +314,8 @@ pub fn quote_atoms(
         requires
             base_lots <= u64::MAX,
             price_ticks <= u64::MAX;
-    let step1: u128 = (base_lots as u128) * (price_ticks as u128);
-    let step2: u128 = match step1.checked_mul(params.tick_size as u128) {
+    let lot_ticks: u128 = (base_lots as u128) * (price_ticks as u128);
+    let quote_lots: u128 = match lot_ticks.checked_mul(params.tick_size as u128) {
         Some(v) => v,
         None => {
             assert(quote_atoms_spec(base_lots, price_ticks, params) > u64::MAX as int)
@@ -325,12 +325,12 @@ pub fn quote_atoms(
                     price_ticks > 0,
                     params.tick_size > 0,
                     params.quote_lot_size > 0,
-                    step1 == (base_lots as u128) * (price_ticks as u128),
-                    (step1 as int) * (params.tick_size as int) > u128::MAX as int;
+                    lot_ticks == (base_lots as u128) * (price_ticks as u128),
+                    (lot_ticks as int) * (params.tick_size as int) > u128::MAX as int;
             return Err(LogicError::Overflow);
         }
     };
-    let step3: u128 = match step2.checked_mul(params.quote_lot_size as u128) {
+    let quote_atoms: u128 = match quote_lots.checked_mul(params.quote_lot_size as u128) {
         Some(v) => v,
         None => {
             assert(quote_atoms_spec(base_lots, price_ticks, params) > u64::MAX as int)
@@ -340,34 +340,34 @@ pub fn quote_atoms(
                     price_ticks > 0,
                     params.tick_size > 0,
                     params.quote_lot_size > 0,
-                    step1 == (base_lots as u128) * (price_ticks as u128),
-                    step2 == step1 * (params.tick_size as u128),
-                    (step2 as int) * (params.quote_lot_size as int) > u128::MAX as int;
+                    lot_ticks == (base_lots as u128) * (price_ticks as u128),
+                    quote_lots == lot_ticks * (params.tick_size as u128),
+                    (quote_lots as int) * (params.quote_lot_size as int) > u128::MAX as int;
             return Err(LogicError::Overflow);
         }
     };
-    if step3 > u64::MAX as u128 {
+    if quote_atoms > u64::MAX as u128 {
         assert(quote_atoms_spec(base_lots, price_ticks, params) > u64::MAX as int)
             by (nonlinear_arith)
             requires
-                step1 == (base_lots as u128) * (price_ticks as u128),
-                step2 == step1 * (params.tick_size as u128),
-                step3 == step2 * (params.quote_lot_size as u128),
-                step3 > u64::MAX as u128;
+                lot_ticks == (base_lots as u128) * (price_ticks as u128),
+                quote_lots == lot_ticks * (params.tick_size as u128),
+                quote_atoms == quote_lots * (params.quote_lot_size as u128),
+                quote_atoms > u64::MAX as u128;
         return Err(LogicError::Overflow);
     }
-    let atoms = step3 as u64;
+    let atoms = quote_atoms as u64;
     assert(atoms > 0 && (atoms as int) == quote_atoms_spec(base_lots, price_ticks, params)) by (nonlinear_arith)
         requires
             base_lots > 0,
             price_ticks > 0,
             params.tick_size > 0,
             params.quote_lot_size > 0,
-            step1 == (base_lots as u128) * (price_ticks as u128),
-            step2 == step1 * (params.tick_size as u128),
-            step3 == step2 * (params.quote_lot_size as u128),
-            step3 <= u64::MAX as u128,
-            atoms == step3 as u64;
+            lot_ticks == (base_lots as u128) * (price_ticks as u128),
+            quote_lots == lot_ticks * (params.tick_size as u128),
+            quote_atoms == quote_lots * (params.quote_lot_size as u128),
+            quote_atoms <= u64::MAX as u128,
+            atoms == quote_atoms as u64;
     Ok(atoms)
 }
 
@@ -621,20 +621,20 @@ pub fn plan_lock_order(
             if params.taker_fee_bps > 0 {
                 // Enforce single-lot net-positive settlement so partial fills can never leave
                 // an unfillable 1-lot dust bid (`q == fee`) that bricks crossing asks or CloseMarket.
-                let q1 = quote_atoms(1, price_ticks, params)?;
-                let fee1 = compute_taker_fee(q1, params.taker_fee_bps)?;
-                if q1 <= fee1 {
+                let quote_atoms = quote_atoms(1, price_ticks, params)?;
+                let taker_fee = compute_taker_fee(quote_atoms, params.taker_fee_bps)?;
+                if quote_atoms <= taker_fee {
                     return Err(LogicError::ZeroAmount);
                 }
                 proof {
-                    assert(q1 >= 2) by (nonlinear_arith)
+                    assert(quote_atoms >= 2) by (nonlinear_arith)
                         requires
-                            q1 > 0,
+                            quote_atoms > 0,
                             params.taker_fee_bps > 0,
                             params.taker_fee_bps <= MAX_TAKER_FEE_BPS,
-                            q1 > fee1,
-                            (fee1 as int) * (BPS_DENOM as int)
-                                >= (q1 as int) * (params.taker_fee_bps as int);
+                            quote_atoms > taker_fee,
+                            (taker_fee as int) * (BPS_DENOM as int)
+                                >= (quote_atoms as int) * (params.taker_fee_bps as int);
                 }
             }
             if seat.quote_free < q {
@@ -1339,8 +1339,8 @@ pub proof fn base_atoms_additive(a: u64, b: u64, base_lot_size: u64)
 pub fn verify_order_key_roundtrip_and_priority(side: Side, p1: u64, s1: u64, p2: u64, s2: u64) {
     let k1 = encode_order_key(side, p1, s1);
     let k2 = encode_order_key(side, p2, s2);
-    let (dp1, ds1) = decode_order_key(side, k1);
-    assert(dp1 == p1 && ds1 == s1);
+    let (decoded_price, decoded_seq) = decode_order_key(side, k1);
+    assert(decoded_price == p1 && decoded_seq == s1);
     match side {
         Side::Bid => {
             if p1 > p2 || (p1 == p2 && s1 < s2) {
@@ -1425,14 +1425,14 @@ pub fn verify_full_clob_lifecycle_conservation(
                     let wd_maker = plan_withdraw(m4, t3, m4.base_free, m4.quote_free);
                     assert(wd_maker.is_ok());
                     let (m5, t4) = wd_maker.unwrap();
-                    let close_m5 = check_seat_closeable(m5);
-                    assert(close_m5.is_ok());
+                    let close_maker = check_seat_closeable(m5);
+                    assert(close_maker.is_ok());
 
                     let wd_taker = plan_withdraw(tk2, t4, tk2.base_free, tk2.quote_free);
                     assert(wd_taker.is_ok());
                     let (tk3, t5) = wd_taker.unwrap();
-                    let close_tk3 = check_seat_closeable(tk3);
-                    assert(close_tk3.is_ok());
+                    let close_taker = check_seat_closeable(tk3);
+                    assert(close_taker.is_ok());
                     assert(t5.total_base_locked == 0);
                     assert(t5.total_quote_locked == 0);
                     assert(
@@ -1545,8 +1545,8 @@ pub fn verify_ask_maker_and_wallet_swap_conservation(
                             plan_withdraw(m4, step.next_totals, m4.base_free, m4.quote_free);
                         assert(wd_maker.is_ok());
                         let (m5, t4) = wd_maker.unwrap();
-                        let close_m5 = check_seat_closeable(m5);
-                        assert(close_m5.is_ok());
+                        let close_maker = check_seat_closeable(m5);
+                        assert(close_maker.is_ok());
                         assert(
                             (t4.total_base_locked as int) == seat_base(tk2)
                         );
@@ -1631,8 +1631,8 @@ pub fn verify_bid_maker_wallet_swap_conservation(
                 let wd = plan_withdraw(m3, step.next_totals, m3.base_free, m3.quote_free);
                 assert(wd.is_ok());
                 let (m4, t2) = wd.unwrap();
-                let close_m4 = check_seat_closeable(m4);
-                assert(close_m4.is_ok());
+                let close_maker = check_seat_closeable(m4);
+                assert(close_maker.is_ok());
                 assert(t2.total_base_locked == 0);
                 assert(t2.total_quote_locked == 0);
             }

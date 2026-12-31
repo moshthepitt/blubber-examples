@@ -99,7 +99,7 @@ describe('03-launchpad live LiteSVM E2E', () => {
     const feeVault = await generateKeyPairSigner();
     const pool = await generateKeyPairSigner();
     const mint = await generateKeyPairSigner();
-    const mint2 = await generateKeyPairSigner();
+    const raydiumMint = await generateKeyPairSigner();
     client.svm.airdrop(admin.address, lamports(10_000_000_000n));
     client.svm.airdrop(creator.address, lamports(10_000_000_000n));
     client.svm.airdrop(buyer.address, lamports(10_000_000_000n));
@@ -109,8 +109,8 @@ describe('03-launchpad live LiteSVM E2E', () => {
     const globalPda = await findGlobalPda(PROGRAM_ID);
     const curvePda = await findCurvePda(mint.address, PROGRAM_ID);
     const solVaultPda = await findSolVaultPda(mint.address, PROGRAM_ID);
-    const curve2Pda = await findCurvePda(mint2.address, PROGRAM_ID);
-    const solVault2Pda = await findSolVaultPda(mint2.address, PROGRAM_ID);
+    const raydiumCurvePda = await findCurvePda(raydiumMint.address, PROGRAM_ID);
+    const raydiumSolVaultPda = await findSolVaultPda(raydiumMint.address, PROGRAM_ID);
 
     const clock = client.svm.getClock();
     clock.unixTimestamp = 1_800_000_000n;
@@ -403,9 +403,9 @@ describe('03-launchpad live LiteSVM E2E', () => {
       launchCurveInstruction({
         programAddress: PROGRAM_ID,
         global: globalPda,
-        curve: curve2Pda,
-        solVault: solVault2Pda,
-        mint: mint2,
+        curve: raydiumCurvePda,
+        solVault: raydiumSolVaultPda,
+        mint: raydiumMint,
         creator,
         name: 'Blubber Dog',
         symbol: 'BDOG',
@@ -417,8 +417,8 @@ describe('03-launchpad live LiteSVM E2E', () => {
       buyInstruction({
         programAddress: PROGRAM_ID,
         global: globalPda,
-        curve: curve2Pda,
-        solVault: solVault2Pda,
+        curve: raydiumCurvePda,
+        solVault: raydiumSolVaultPda,
         buyer,
         feeVault: feeVault.address,
         solIn: 1_050_000_000n,
@@ -429,30 +429,30 @@ describe('03-launchpad live LiteSVM E2E', () => {
       creator,
       graduateInstruction({
         programAddress: PROGRAM_ID,
-        curve: curve2Pda,
+        curve: raydiumCurvePda,
         creator,
         target: { kind: 'raydium', pool: pool.address },
       }),
     );
-    const full2 = await curveKit.fetch(client, curve2Pda);
-    assert.deepEqual(full2.data.graduation_target, {
+    const raydiumCurve = await curveKit.fetch(client, raydiumCurvePda);
+    assert.deepEqual(raydiumCurve.data.graduation_target, {
       __kind: 'Raydium',
       value: { pool: pool.address },
     });
 
     // 4. Batch fixed-prefix fetch & raw-wire view across both Curves.
-    const batchPrefixes = await curveKit.fetchFixedPrefix(client, [curvePda, curve2Pda]);
+    const batchPrefixes = await curveKit.fetchFixedPrefix(client, [curvePda, raydiumCurvePda]);
     assert.equal(batchPrefixes.length, 2);
     assert.equal(batchPrefixes[0]?.exists, true);
     assert.equal(batchPrefixes[1]?.exists, true);
     assert.equal(batchPrefixes[1]?.data.complete, true);
 
-    const rawCurve2 = client.svm.getAccount(curve2Pda);
-    assert.equal(rawCurve2.exists, true);
-    const viewedCurve2 = curveKit.view(rawCurve2);
-    assert.equal(viewedCurve2.data.get('complete'), true);
-    assert.equal(viewedCurve2.data.get('symbol'), 'BDOG');
-    assert.equal(curveKit.viewVerified(rawCurve2).data.get('symbol'), 'BDOG');
+    const rawRaydiumCurve = client.svm.getAccount(raydiumCurvePda);
+    assert.equal(rawRaydiumCurve.exists, true);
+    const viewedRaydiumCurve = curveKit.view(rawRaydiumCurve);
+    assert.equal(viewedRaydiumCurve.data.get('complete'), true);
+    assert.equal(viewedRaydiumCurve.data.get('symbol'), 'BDOG');
+    assert.equal(curveKit.viewVerified(rawRaydiumCurve).data.get('symbol'), 'BDOG');
 
     // 5. Multi-account AccountsRegistry scan returns GlobalConfig + both Curves.
     const allAccounts = await registryKit.fetchProgram(client);

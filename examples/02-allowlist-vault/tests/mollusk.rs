@@ -170,6 +170,7 @@ fn ix_close(
     rent_payer: Pubkey,
     authority: Pubkey,
     dest: Pubkey,
+    dest_ata: Pubkey,
 ) -> Instruction {
     Instruction {
         program_id: PROGRAM,
@@ -179,6 +180,7 @@ fn ix_close(
             AccountMeta::new(rent_payer, false),
             AccountMeta::new_readonly(authority, true),
             AccountMeta::new(dest, false),
+            AccountMeta::new(dest_ata, false),
             AccountMeta::new_readonly(token_program_id(), false),
             AccountMeta::new_readonly(SYSTEM, false),
         ],
@@ -315,7 +317,8 @@ fn full_vault_lifecycle_with_spl_token_cpi_pda_payer_and_purge() {
         "PurgeExpired must refund rent to rent_payer"
     );
 
-    let view = VaultConfig::open_verified(&vault_acct.data).unwrap();
+    VaultConfig::verify(&vault_acct.data).unwrap();
+    let view = VaultConfig::open(&vault_acct.data).unwrap();
     assert_eq!(view.quotas().unwrap().len().unwrap(), 1);
     assert_eq!(view.total_allocated(), 1_000);
     assert_eq!(view.total_claimed(), 1_000);
@@ -348,6 +351,8 @@ fn full_vault_lifecycle_with_spl_token_cpi_pda_payer_and_purge() {
     vault_acct = res.get_account(&vault_key).unwrap().clone();
     rp_acct = res.get_account(&rp_key).unwrap().clone();
 
+    let authority_ata = derive_ata(&AUTHORITY, &MINT);
+    let authority_ata_acct = spl_token_account(&MINT, &AUTHORITY, 0, false);
     let expected_total_sol =
         1_000_000 + vault_acct.lamports + vault_ata_acct.lamports + rp_acct.lamports;
     let close_accts = vec![
@@ -355,11 +360,19 @@ fn full_vault_lifecycle_with_spl_token_cpi_pda_payer_and_purge() {
         (vault_ata, vault_ata_acct.clone()),
         (rp_key, rp_acct.clone()),
         (AUTHORITY, system_account(1_000_000)),
+        (authority_ata, authority_ata_acct),
         mollusk_token::keyed_account(),
         mollusk_svm::program::keyed_account_for_system_program(),
     ];
     mollusk.process_and_validate_instruction(
-        &ix_close(vault_key, vault_ata, rp_key, AUTHORITY, AUTHORITY),
+        &ix_close(
+            vault_key,
+            vault_ata,
+            rp_key,
+            AUTHORITY,
+            AUTHORITY,
+            authority_ata,
+        ),
         &close_accts,
         &[
             Check::success(),
@@ -615,17 +628,27 @@ mod exploits {
         );
 
         // 8. Cannot close non-empty vault.
+        let authority_ata = derive_ata(&AUTHORITY, &MINT);
+        let authority_ata_acct = spl_token_account(&MINT, &AUTHORITY, 0, false);
         let close_accts = vec![
             (vault_key, vault_acct.clone()),
             (vault_ata, vault_ata_acct.clone()),
             (rp_key, system_account(5_000_000)),
             (AUTHORITY, system_account(1_000_000)),
+            (authority_ata, authority_ata_acct.clone()),
             mollusk_token::keyed_account(),
             mollusk_svm::program::keyed_account_for_system_program(),
         ];
         assert_rejected_atomically(
             &mollusk,
-            &ix_close(vault_key, vault_ata, rp_key, AUTHORITY, AUTHORITY),
+            &ix_close(
+                vault_key,
+                vault_ata,
+                rp_key,
+                AUTHORITY,
+                AUTHORITY,
+                authority_ata,
+            ),
             &close_accts,
             ProgramError::from(VaultError::VaultNotEmpty),
             0,
@@ -638,12 +661,20 @@ mod exploits {
             (decoy_ata, spl_token_account(&MINT, &vault_key, 0, false)),
             (rp_key, system_account(5_000_000)),
             (AUTHORITY, system_account(1_000_000)),
+            (authority_ata, authority_ata_acct),
             mollusk_token::keyed_account(),
             mollusk_svm::program::keyed_account_for_system_program(),
         ];
         assert_rejected_atomically(
             &mollusk,
-            &ix_close(vault_key, decoy_ata, rp_key, AUTHORITY, AUTHORITY),
+            &ix_close(
+                vault_key,
+                decoy_ata,
+                rp_key,
+                AUTHORITY,
+                AUTHORITY,
+                authority_ata,
+            ),
             &decoy_close_accts,
             ProgramError::InvalidSeeds,
             0,
@@ -676,18 +707,27 @@ mod exploits {
         );
 
         // 8d. Unauthorised close destination rejected.
+        let attacker_ata = derive_ata(&ATTACKER, &MINT);
         let hijack_close_accts = vec![
             (vault_key, vault_acct.clone()),
             (vault_ata, vault_ata_acct),
             (rp_key, system_account(5_000_000)),
             (AUTHORITY, system_account(1_000_000)),
             (ATTACKER, system_account(1_000_000)),
+            (attacker_ata, spl_token_account(&MINT, &ATTACKER, 0, false)),
             mollusk_token::keyed_account(),
             mollusk_svm::program::keyed_account_for_system_program(),
         ];
         assert_rejected_atomically(
             &mollusk,
-            &ix_close(vault_key, vault_ata, rp_key, AUTHORITY, ATTACKER),
+            &ix_close(
+                vault_key,
+                vault_ata,
+                rp_key,
+                AUTHORITY,
+                ATTACKER,
+                attacker_ata,
+            ),
             &hijack_close_accts,
             Error::from(ErrorKind::Unauthorized).into(),
             0,
@@ -743,4 +783,41 @@ mod exploits {
             0,
         );
     }
+}
+
+/// Full 22-vector `Harness::audit` verification on `blubber 0.8.0`:
+/// `CloseVault` sweeps any remaining dust to `destination_ata` before closing
+/// `vault_ata`, passing `probe:close_1atom_dust` cleanly.
+#[test]
+fn harness_audit_close_sweeps_1atom_dust() {
+    use test_support::{Harness, SchemaSpec};
+
+    let mut h = Harness::new(
+        PROGRAM,
+        "blubber_example_allowlist_vault",
+        &[SchemaSpec::of::<VaultConfig>()],
+    );
+    let (vault, _) = vault_pda(&AUTHORITY, &MINT);
+    let (rp, _) = rent_payer_pda(&vault);
+    let vault_ata = derive_ata(&vault, &MINT);
+    let authority_ata = derive_ata(&AUTHORITY, &MINT);
+    h.fund(AUTHORITY, 10_000_000);
+    h.fund(PAYER, 100_000_000);
+    h.fund(rp, 20_000_000);
+    h.put(MINT, spl_mint_account(&AUTHORITY, 1_000_000, 6));
+    h.put(
+        authority_ata,
+        spl_token_account(&MINT, &AUTHORITY, 0, false),
+    );
+
+    h.exec(&ix_init(vault, rp, vault_ata, MINT));
+    h.exec(&ix_set_paused(vault, AUTHORITY, true));
+    h.audit(&ix_close(
+        vault,
+        vault_ata,
+        rp,
+        AUTHORITY,
+        AUTHORITY,
+        authority_ata,
+    ));
 }

@@ -4,10 +4,10 @@
 
 #![forbid(unsafe_code)]
 
-use blubber::{Address, Schema};
+use blubber::{Schema, WireAddress};
 use blubber_example_sparse_clmm::logic::{
-    self, BinSnapshot, LogicError, BPS_DENOM, MAX_BIN_ID, MAX_BIN_STEP_BPS, MAX_FEE_BPS,
-    MAX_INITIAL_SHARES, MAX_PRICE_Q64, MAX_PROTOCOL_SHARE_BPS, MIN_PRICE_Q64, ONE_Q64,
+    self, LogicError, BPS_DENOM, MAX_BIN_ID, MAX_BIN_STEP_BPS, MAX_FEE_BPS, MAX_INITIAL_SHARES,
+    MAX_PRICE_Q64, MAX_PROTOCOL_SHARE_BPS, MIN_PRICE_Q64, ONE_Q64,
 };
 use blubber_example_sparse_clmm::{BinId, BinState, Pool, PoolInit, Position, PositionInit};
 use proptest::prelude::*;
@@ -26,11 +26,11 @@ fn layout_sizes_and_fixed_prefix_dataslice_match_spec() {
     assert_eq!(Pool::MIN_ACCOUNT_LEN, 226);
     assert_eq!(Position::MIN_ACCOUNT_LEN, 85);
 
-    let authority = Address::new_from_array([0x11; 32]);
-    let token_x_mint = Address::new_from_array([0x12; 32]);
-    let token_y_mint = Address::new_from_array([0x13; 32]);
-    let vault_x = Address::new_from_array([0x14; 32]);
-    let vault_y = Address::new_from_array([0x15; 32]);
+    let authority = WireAddress::new([0x11; 32]);
+    let token_x_mint = WireAddress::new([0x12; 32]);
+    let token_y_mint = WireAddress::new([0x13; 32]);
+    let vault_x = WireAddress::new([0x14; 32]);
+    let vault_y = WireAddress::new([0x15; 32]);
 
     let mut pool_buf = vec![0u8; 512];
     let pool_len = Pool::init(
@@ -196,10 +196,10 @@ fn mul_q64_floor_rejects_p_hh_overflow_that_checked_shl_would_miss() {
 
 #[test]
 fn total_logic_edge_cases_and_reserve_plus_fee_bounds() {
-    // HIGH-1: Partial-bin swap never confiscates unconvertible remainder and is monotonic in liquidity.
+    // Partial-bin swap never confiscates unconvertible remainder and is monotonic in liquidity.
     let low_price = logic::bin_price_q64(10, -3000).unwrap(); // ~0.0499 Y/X -> 1 Y costs 21 X net
     let step_r1 = logic::plan_swap_bin(
-        BinSnapshot {
+        BinState {
             reserve_x: 0,
             reserve_y: 1,
             total_shares: 100,
@@ -212,7 +212,7 @@ fn total_logic_edge_cases_and_reserve_plus_fee_bounds() {
     )
     .unwrap();
     let step_r2 = logic::plan_swap_bin(
-        BinSnapshot {
+        BinState {
             reserve_x: 0,
             reserve_y: 2,
             total_shares: 200,
@@ -232,25 +232,14 @@ fn total_logic_edge_cases_and_reserve_plus_fee_bounds() {
     assert_eq!(step_r1.used_in, step_r2.used_in);
     assert!(step_r2.used_in < 35);
 
-    // HIGH-2: apply_collect_fees sweeps direct token donations above total_reserve.
-    let (next, cx, cy) = logic::apply_collect_fees(
-        logic::PoolTotals {
-            total_reserve_x: 100,
-            total_reserve_y: 200,
-            protocol_fee_x: 0,
-            protocol_fee_y: 0,
-        },
-        101,
-        200,
-    )
-    .unwrap();
+    // check_collect_fees sweeps direct token donations above total_reserve.
+    let (cx, cy) = logic::check_collect_fees(100, 200, 101, 200).unwrap();
     assert_eq!((cx, cy), (1, 0));
-    assert_eq!((next.total_reserve_x, next.total_reserve_y), (100, 200));
 
-    // HIGH-3: Total stateful functions reject out-of-domain inputs cleanly without panicking.
+    // Total stateful functions reject out-of-domain inputs cleanly without panicking.
     assert_eq!(
         logic::plan_swap_bin(
-            BinSnapshot {
+            BinState {
                 reserve_x: 10,
                 reserve_y: 10,
                 total_shares: 20,
@@ -265,7 +254,7 @@ fn total_logic_edge_cases_and_reserve_plus_fee_bounds() {
     );
     assert_eq!(
         logic::plan_add_liquidity(
-            BinSnapshot {
+            BinState {
                 reserve_x: 10,
                 reserve_y: 0,
                 total_shares: 0,
@@ -280,7 +269,7 @@ fn total_logic_edge_cases_and_reserve_plus_fee_bounds() {
     );
     assert_eq!(
         logic::plan_remove_liquidity(
-            BinSnapshot {
+            BinState {
                 reserve_x: 10,
                 reserve_y: 0,
                 total_shares: 5,
@@ -291,37 +280,17 @@ fn total_logic_edge_cases_and_reserve_plus_fee_bounds() {
         Err(LogicError::InsufficientShares)
     );
     assert_eq!(
-        logic::apply_totals_swap(logic::PoolTotals::default(), true, 5, 0, 10),
+        logic::check_totals_swap(0, 0, 0, 0, true, 5, 0, 10),
         Err(LogicError::Overflow)
     );
 
-    // LOW-2: `total_reserve + protocol_fee <= u64::MAX` enforced on both add and swap!
+    // `total_reserve + protocol_fee <= u64::MAX` enforced on both add and swap!
     assert_eq!(
-        logic::apply_totals_add(
-            logic::PoolTotals {
-                total_reserve_x: u64::MAX - 10,
-                total_reserve_y: 0,
-                protocol_fee_x: 10,
-                protocol_fee_y: 0,
-            },
-            1,
-            0,
-        ),
+        logic::check_totals_add(u64::MAX - 10, 0, 10, 0, 1, 0),
         Err(LogicError::Overflow)
     );
     assert_eq!(
-        logic::apply_totals_swap(
-            logic::PoolTotals {
-                total_reserve_x: u64::MAX - 10,
-                total_reserve_y: 100,
-                protocol_fee_x: 10,
-                protocol_fee_y: 0,
-            },
-            true,
-            1,
-            1,
-            0,
-        ),
+        logic::check_totals_swap(u64::MAX - 10, 100, 10, 0, true, 1, 1, 0),
         Err(LogicError::Overflow)
     );
 }
@@ -332,7 +301,7 @@ fn add_liquidity_oversized_non_limiting_input_succeeds_in_high_share_bin() {
     // `total_shares * u64::MAX / reserve` overflows u128 on the non-limiting side,
     // yet the finite limiting side must succeed with exact-pull and zero dilution!
     let high_shares: u128 = 1u128 << 96;
-    let bin = BinSnapshot {
+    let bin = BinState {
         reserve_x: 1_000,
         reserve_y: 2_000,
         total_shares: high_shares,
@@ -503,7 +472,7 @@ proptest! {
         inflated_rx in 1u64..=10_000_000_000u64,
         victim_deposit in 1u64..=10_000_000_000u64,
     ) {
-        let bin = BinSnapshot {
+        let bin = BinState {
             reserve_x: inflated_rx,
             reserve_y: 0,
             total_shares: attacker_shares,
@@ -558,7 +527,7 @@ proptest! {
         prop_assume!(rx > 0 || ry > 0);
         let price_q64 = logic::bin_price_q64(10, bin_id).unwrap();
         let shares = logic::initial_bin_shares(rx, ry, bin_id, price_q64).unwrap();
-        let bin = BinSnapshot {
+        let bin = BinState {
             reserve_x: rx,
             reserve_y: ry,
             total_shares: shares,

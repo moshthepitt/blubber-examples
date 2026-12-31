@@ -11,6 +11,8 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(test)]
+use blubber::WireAddress;
 use blubber::{Address, ErrorKind, Schema};
 pub use blubber_example_sparse_clmm::SwapQuote;
 use blubber_example_sparse_clmm::{quote_pool, BinId, Pool, PoolRef, Position};
@@ -108,11 +110,11 @@ fn validate_pool_prefix_header(
 
 fn snapshot_pool_prefix(p: &PoolRef<'_>) -> Result<PoolPrefixSnapshot, blubber::Error> {
     Ok(PoolPrefixSnapshot {
-        authority: p.authority(),
-        token_x_mint: p.token_x_mint(),
-        token_y_mint: p.token_y_mint(),
-        vault_x: p.vault_x(),
-        vault_y: p.vault_y(),
+        authority: Address::new_from_array(p.authority().to_bytes()),
+        token_x_mint: Address::new_from_array(p.token_x_mint().to_bytes()),
+        token_y_mint: Address::new_from_array(p.token_y_mint().to_bytes()),
+        vault_x: Address::new_from_array(p.vault_x().to_bytes()),
+        vault_y: Address::new_from_array(p.vault_y().to_bytes()),
         paused: p.paused()?,
         bin_step_bps: p.bin_step_bps(),
         base_fee_bps: p.base_fee_bps(),
@@ -191,7 +193,8 @@ pub fn decode_clmm_account_checked(
 pub fn decode_clmm_account(data: &[u8]) -> Result<Option<IndexedAccount>, blubber::Error> {
     let disc = check_header_prefix(data)?;
     if disc == Pool::DISCRIMINATOR {
-        let p = Pool::open_verified(data)?;
+        Pool::verify(data)?;
+        let p = Pool::open(data)?;
         let bins = p.bins()?;
         let min_bin_id = bins.first_key_value()?.map(|(k, _)| k);
         let max_bin_id = bins.last_key_value()?.map(|(k, _)| k);
@@ -203,13 +206,14 @@ pub fn decode_clmm_account(data: &[u8]) -> Result<Option<IndexedAccount>, blubbe
         }));
     }
     if disc == Position::DISCRIMINATOR {
-        let pos = Position::open_verified(data)?;
+        Position::verify(data)?;
+        let pos = Position::open(data)?;
         let shares = pos.shares()?;
         let min_bin_id = shares.first_key_value()?.map(|(k, _)| k);
         let max_bin_id = shares.last_key_value()?.map(|(k, _)| k);
         return Ok(Some(IndexedAccount::Position {
-            pool: pos.pool(),
-            owner: pos.owner(),
+            pool: Address::new_from_array(pos.pool().to_bytes()),
+            owner: Address::new_from_array(pos.owner().to_bytes()),
             bin_count: shares.len()?,
             min_bin_id,
             max_bin_id,
@@ -234,7 +238,7 @@ pub fn quote_swap_checked(
 
 /// Off-chain exact multi-bin swap quote over a raw verified `Pool` account.
 ///
-/// Thin wrapper around [`Pool::open_verified`] and
+/// Thin wrapper around [`Pool::verify`], [`Pool::open`], and
 /// [`blubber_example_sparse_clmm::quote_pool`].
 ///
 /// # Security
@@ -246,7 +250,8 @@ pub fn quote_swap(
     x_for_y: bool,
     amount_in: u64,
 ) -> Result<Option<SwapQuote>, blubber::Error> {
-    let p = Pool::open_verified(pool_data)?;
+    Pool::verify(pool_data)?;
+    let p = Pool::open(pool_data)?;
     quote_pool(&p, x_for_y, amount_in)
 }
 
@@ -272,11 +277,11 @@ mod tests {
         Pool::init(
             &mut buf,
             PoolInit {
-                authority: Address::new_from_array([1; 32]),
-                token_x_mint: Address::new_from_array([2; 32]),
-                token_y_mint: Address::new_from_array([3; 32]),
-                vault_x: Address::new_from_array([4; 32]),
-                vault_y: Address::new_from_array([5; 32]),
+                authority: WireAddress::new([1; 32]),
+                token_x_mint: WireAddress::new([2; 32]),
+                token_y_mint: WireAddress::new([3; 32]),
+                vault_x: WireAddress::new([4; 32]),
+                vault_y: WireAddress::new([5; 32]),
                 bump: 255,
                 vault_x_bump: 254,
                 vault_y_bump: 253,
@@ -387,8 +392,8 @@ mod tests {
         Position::init(
             &mut pos_buf,
             PositionInit {
-                pool: pool_addr,
-                owner: owner_addr,
+                pool: WireAddress::new(pool_addr.to_bytes()),
+                owner: WireAddress::new(owner_addr.to_bytes()),
                 bump: 252,
                 shares: &[],
             },

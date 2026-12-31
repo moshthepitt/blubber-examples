@@ -1285,7 +1285,7 @@ describe('04-clob live LiteSVM E2E', () => {
     };
   }
 
-  it('exercises FillOrKill, SelfTradeBehavior (Abort & CancelMaker), and blubber-client@0.7.0 Kit helpers', { skip: skipReason }, async () => {
+  it('exercises FillOrKill, SelfTradeBehavior (Abort & CancelMaker), and blubber-client Kit helpers', { skip: skipReason }, async () => {
     const f = await createClobFixture();
 
     // Bob posts 5 lots ask at 105 (seq=1).
@@ -1411,7 +1411,7 @@ describe('04-clob live LiteSVM E2E', () => {
     assert.equal(headerAfterStp.data.active_bids, 1);
     assert.equal(headerAfterStp.data.collected_quote_fees, 14n);
 
-    // blubber-client@0.7.0 Kit helpers:
+    // blubber-client Kit helpers:
     // 1. Sync decode & decodeFixedPrefix helpers.
     const rawHeader = f.client.svm.getAccount(f.marketPda);
     assert.equal(rawHeader.exists, true);
@@ -1478,7 +1478,7 @@ describe('04-clob live LiteSVM E2E', () => {
     assert.equal(pausedAfter[0]?.data.paused, true);
   });
 
-  it('preserves anti-trap pause guarantees (CancelOrder, cancel-only BatchUpdate, Withdraw, self-CloseSeat)', { skip: skipReason }, async () => {
+  it('allows CancelOrder, cancel-only BatchUpdate, Withdraw, and self-CloseSeat while paused', { skip: skipReason }, async () => {
     const f = await createClobFixture();
 
     // Alice posts one single bid (seq=1) and two batch bids (seq=2, seq=3).

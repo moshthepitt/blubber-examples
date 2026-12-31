@@ -4,6 +4,14 @@
 
 #![forbid(unsafe_code)]
 
+pub mod audit;
+pub mod chaos;
+pub mod oracle;
+
+pub use audit::{Harness, Hint};
+pub use chaos::Chaos;
+pub use oracle::SchemaSpec;
+
 use blubber::pinocchio_sdk::error::ProgramError;
 use blubber::{export_schema_json, AccountExport};
 use blubber_codegen::{emit_codama_adapter, emit_typescript, load_schema_json, TsEmitOptions};
@@ -165,13 +173,18 @@ pub mod spl {
         mollusk_svm_programs_token::token::ID
     }
 
+    pub fn token2022_program_id() -> Pubkey {
+        mollusk_svm_programs_token::token2022::ID
+    }
+
     pub fn ata_program_id() -> Pubkey {
         mollusk_svm_programs_token::associated_token::ID
     }
 
-    /// Add both SPL Token and Associated Token Account programs to a Mollusk instance.
+    /// Add SPL Token, Token-2022, and Associated Token Account programs to a Mollusk instance.
     pub fn add_token_programs(mollusk: &mut Mollusk) {
         mollusk_svm_programs_token::token::add_program(mollusk);
+        mollusk_svm_programs_token::token2022::add_program(mollusk);
         mollusk_svm_programs_token::associated_token::add_program(mollusk);
     }
 

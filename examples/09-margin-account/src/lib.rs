@@ -1,12 +1,12 @@
 //! Single-PDA cross-margin perpetual & multi-collateral borrow account built with
-//! Pinocchio and Blubber (`0.7.0`).
+//! Pinocchio and Blubber (`0.8.0`).
 //!
 //! Shows:
-//! - Pure `Pod` `MarketConfig` (`flags: u8`) enabling `O(1)` `MarketRegistry::cpi_locked`
+//! - Pure `Pod` `MarketConfig` (`flags: u8`) enabling `O(1)` `cpi_locked`
 //! - Dynamic sparse `Map<MarketId, SpotPos>` (`10 B/pos`) and `Map<MarketId, PerpPos>` (`26 B/pos`)
-//! - Permissionless live same-PDA `V1 -> V2` upgrade via `blubber::transform::migrate_from_prefix`
+//! - Permissionless live same-PDA `V1 -> V2` upgrade via `Handle::migrate` / `blubber::transform::migrate`
 //! - Bilateral zero-sum `TradePerp`, backing-capped mark-to-market `SettlePnl` (plus per-market
-//!   segregated flat-perp settlement), and `Spot`/`Perp` `Liquidate` via `blubber::pinocchio::edit_pair`
+//!   segregated flat-perp settlement), and `Spot`/`Perp` `Liquidate` via persistent `Handle`s
 //! - Verus `--no-cheating` proofs directly on compiled SBF `src/logic.rs`
 
 #![cfg_attr(target_os = "solana", no_std)]
@@ -18,25 +18,26 @@ pub mod state;
 use instructions::*;
 
 pub use state::{
-    MarginAccountV1, MarginAccountV1Init, MarginAccountV1Mut, MarginAccountV1Ref, MarginAccountV2,
-    MarginAccountV2Init, MarginAccountV2Mut, MarginAccountV2Ref, MarginMode, MarketConfig,
-    MarketId, MarketRegistry, MarketRegistryInit, MarketRegistryMut, MarketRegistryRef, PerpPos,
-    SpotPos, FLAG_PAUSED, FLAG_PERP, FLAG_SPOT, QUOTE_MARKET_ID, VALID_MARKET_FLAGS,
+    MarginAccountV1, MarginAccountV1Init, MarginAccountV1Mut, MarginAccountV1Prefix,
+    MarginAccountV1Ref, MarginAccountV2, MarginAccountV2Init, MarginAccountV2Mut,
+    MarginAccountV2Prefix, MarginAccountV2Ref, MarginMode, MarketConfig, MarketId, MarketRegistry,
+    MarketRegistryInit, MarketRegistryMut, MarketRegistryRef, PerpPos, SpotPos, FLAG_PAUSED,
+    FLAG_PERP, FLAG_SPOT, QUOTE_MARKET_ID, VALID_MARKET_FLAGS,
 };
 
 pub(crate) use blubber::collections::MapRef;
 pub(crate) use blubber::guard::{
-    check_spl_token_account, require_authority, require_canonical_pda, require_distinct,
-    require_pda_address_with_bump, require_pda_with_bump, require_program, require_signer,
-    require_system_program, IxCursor,
+    require_authority, require_canonical_pda, require_distinct, require_pda, require_program,
+    require_signer, require_writable, IxCursor,
 };
-pub(crate) use blubber::pinocchio::{self, Grow, Payer, RefundPolicy, StateAuth};
+pub(crate) use blubber::pinocchio::{self, Handle, Payer};
 pub(crate) use blubber::pinocchio_sdk::{
+    address::address_eq,
     cpi::{Seed, Signer},
     error::ProgramError,
     AccountView, Address, ProgramResult,
 };
-pub(crate) use blubber::{ErrorKind, Fixed};
+pub(crate) use blubber::ErrorKind;
 pub(crate) use pinocchio_associated_token_account::instructions::CreateIdempotent;
 pub(crate) use pinocchio_token::instructions::Transfer;
 
@@ -50,12 +51,6 @@ pub const MARGIN_SEED: &[u8] = b"margin";
 pub const MAX_LABEL_LEN: usize = 64;
 /// Initial spare capacity reserved on `MarketRegistry` creation.
 pub const INITIAL_REGISTRY_SPARE: u32 = 256;
-/// Byte width of one `Map<MarketId, MarketConfig>` entry (`2 + 76`).
-pub const MARKET_ENTRY_BYTES: u32 = 78;
-/// Byte width of one `Map<MarketId, SpotPos>` entry (`2 + 8`).
-pub const SPOT_ENTRY_BYTES: u32 = 10;
-/// Byte width of one `Map<MarketId, PerpPos>` entry (`2 + 24`).
-pub const PERP_ENTRY_BYTES: u32 = 26;
 /// Fixed-prefix byte delta between `MarginAccountV2` (`75 B`) and `MarginAccountV1` (`67 B`).
 pub const V1_TO_V2_PREFIX_DELTA: u32 =
     (MarginAccountV2::FIXED_PREFIX_LEN - MarginAccountV1::FIXED_PREFIX_LEN) as u32;
@@ -164,22 +159,36 @@ pub(crate) fn check_mode_allows_market(mode: MarginMode, mid: MarketId) -> Progr
 }
 
 pub(crate) fn parse_margin_mode(cur: &mut IxCursor<'_>) -> Result<MarginMode, ProgramError> {
-    match cur.take_u8()? {
+    match cur.take::<u8>()? {
         0 => Ok(MarginMode::Cross),
         1 => Ok(MarginMode::Isolated {
-            market: MarketId(cur.take_u16()?),
+            market: MarketId(cur.take::<u16>()?),
         }),
         _ => Err(ProgramError::InvalidInstructionData),
     }
 }
 
-#[inline(always)]
-pub(crate) fn owner_refund(owner: &mut AccountView) -> RefundPolicy<'_> {
-    if owner.is_writable() {
-        RefundPolicy::IfRentExempt(owner)
-    } else {
-        RefundPolicy::Keep
+#[inline(never)]
+pub(crate) fn require_spl_token_account(
+    account: &AccountView,
+    expected_mint: &Address,
+    expected_owner: &Address,
+    reject_authorities: bool,
+) -> Result<u64, ProgramError> {
+    if !account.owned_by(&pinocchio_token::ID) {
+        return Err(ProgramError::IllegalOwner);
     }
+    let state = pinocchio_token::state::Account::from_account_view(account)?;
+    if state.state() != Ok(pinocchio_token::state::AccountState::Initialized)
+        || !address_eq(state.mint(), expected_mint)
+        || !address_eq(state.owner(), expected_owner)
+    {
+        return Err(ProgramError::InvalidAccountData);
+    }
+    if reject_authorities && (state.has_delegate() || state.has_close_authority()) {
+        return Err(blubber::Error::from(ErrorKind::Unauthorized).into());
+    }
+    Ok(state.amount())
 }
 
 #[inline(never)]
@@ -189,8 +198,8 @@ pub(crate) fn require_vault_ata(
     registry_addr: &Address,
     vault_bump: u8,
 ) -> Result<u64, ProgramError> {
-    require_pda_with_bump(
-        account,
+    require_pda(
+        account.address(),
         &pinocchio_associated_token_account::ID,
         &[
             registry_addr.as_ref(),
@@ -199,17 +208,7 @@ pub(crate) fn require_vault_ata(
         ],
         vault_bump,
     )?;
-    let amount = check_spl_token_account(
-        account,
-        &pinocchio_token::ID,
-        expected_mint,
-        Some(registry_addr),
-    )?;
-    let state = pinocchio_token::state::Account::from_account_view(account)?;
-    if state.has_delegate() || state.has_close_authority() {
-        return Err(blubber::Error::from(ErrorKind::Unauthorized).into());
-    }
-    Ok(amount)
+    require_spl_token_account(account, expected_mint, registry_addr, true)
 }
 
 #[inline(never)]
@@ -227,10 +226,10 @@ pub(crate) fn create_and_verify_vault_ata(
     }
     require_program(token_program, &pinocchio_token::ID)?;
     require_program(ata_program, &pinocchio_associated_token_account::ID)?;
-    require_distinct(registry, vault_ata)?;
+    require_distinct(&[registry.address(), vault_ata.address()])?;
     let (registry_addr, mint_addr) = (*registry.address(), *mint.address());
     let bump = require_canonical_pda(
-        vault_ata,
+        vault_ata.address(),
         &pinocchio_associated_token_account::ID,
         &[
             registry_addr.as_ref(),
@@ -267,10 +266,9 @@ pub(crate) fn verify_spot_cpi_accounts(
         return Err(MarginError::SpotDisabled.into());
     }
     require_program(token_program, &pinocchio_token::ID)?;
-    require_distinct(owner_ata, vault_ata)?;
+    require_distinct(&[owner_ata.address(), vault_ata.address()])?;
     let vault_bal = require_vault_ata(vault_ata, &cfg.mint, registry_addr, cfg.vault_bump)?;
-    let owner_bal =
-        check_spl_token_account(owner_ata, &pinocchio_token::ID, &cfg.mint, Some(owner_addr))?;
+    let owner_bal = require_spl_token_account(owner_ata, &cfg.mint, owner_addr, false)?;
     Ok((vault_bal, owner_bal))
 }
 
@@ -285,7 +283,7 @@ pub(crate) fn verify_registry_pda(
     if let Some(exp) = expected_admin {
         require_authority(admin, exp)?;
     }
-    require_pda_address_with_bump(
+    require_pda(
         registry_addr,
         program_id,
         &[REGISTRY_SEED, admin.as_ref()],
@@ -300,7 +298,7 @@ pub(crate) fn verify_registry_and_mode(
     program_id: &Address,
 ) -> ProgramResult {
     let registry_addr = *registry.address();
-    pinocchio::account_readonly::<MarketRegistry>(registry, program_id).read(|reg| {
+    pinocchio::read::<MarketRegistry, _>(registry, program_id, |reg| {
         verify_registry_pda(&reg, &registry_addr, None, program_id)?;
         if let MarginMode::Isolated { market } = margin_mode {
             if market == QUOTE_MARKET_ID {
@@ -332,7 +330,7 @@ pub(crate) fn verify_margin_v2_pda(
         require_authority(owner, exp_owner)?;
     }
     let sub_le = m.subaccount_id().to_le_bytes();
-    require_pda_address_with_bump(
+    require_pda(
         margin_addr,
         program_id,
         &[MARGIN_SEED, reg.as_ref(), owner.as_ref(), &sub_le],
@@ -347,7 +345,7 @@ pub(crate) fn read_market_cfg(
     market_id: MarketId,
 ) -> Result<(Address, u8, MarketConfig), ProgramError> {
     let registry_addr = *registry.address();
-    pinocchio::account_readonly::<MarketRegistry>(registry, program_id).read(|reg| {
+    pinocchio::read::<MarketRegistry, _>(registry, program_id, |reg| {
         verify_registry_pda(&reg, &registry_addr, None, program_id)?;
         let cfg = reg
             .markets()?
@@ -359,45 +357,19 @@ pub(crate) fn read_market_cfg(
 
 #[inline(never)]
 pub(crate) fn set_market_net_balance(
-    registry: &mut AccountView,
-    program_id: &Address,
+    reg_h: &mut Handle<'_, MarketRegistry>,
     market_id: MarketId,
     new_net: u64,
 ) -> ProgramResult {
-    pinocchio::account::<MarketRegistry>(registry, program_id)
-        .skip_auth()
-        .edit(|mut reg| {
-            let mut m_cfg = reg
-                .markets()
-                .get(&market_id)?
-                .ok_or(MarginError::MarketNotFound)?;
-            m_cfg.net_balance = new_net;
-            let _ = reg.markets().upsert(&market_id, m_cfg)?;
-            Ok(())
-        })
-}
-
-#[inline(never)]
-pub(crate) fn grow_v2_if_needed(
-    margin: &mut AccountView,
-    program_id: &Address,
-    bytes: u32,
-    payer: Payer<'_>,
-) -> ProgramResult {
-    if bytes > 0 {
-        let _ = pinocchio::account::<MarginAccountV2>(margin, program_id)
-            .skip_auth()
-            .grow(Grow::Spare { bytes, payer })?;
-    }
-    Ok(())
-}
-
-#[inline(never)]
-pub(crate) fn trim_v2_keep(margin: &mut AccountView, program_id: &Address) -> ProgramResult {
-    let _ = pinocchio::account::<MarginAccountV2>(margin, program_id)
-        .skip_auth()
-        .trim(RefundPolicy::Keep)?;
-    Ok(())
+    reg_h.edit(|mut reg| {
+        let mut m_cfg = reg
+            .markets()
+            .get(&market_id)?
+            .ok_or(MarginError::MarketNotFound)?;
+        m_cfg.net_balance = new_net;
+        let _ = reg.markets().upsert(&market_id, m_cfg)?;
+        Ok(())
+    })
 }
 
 pub(crate) fn accum_spot(
@@ -533,16 +505,6 @@ pub(crate) fn eval_other_maint_e6(
     Ok(maint)
 }
 
-#[inline(never)]
-pub(crate) fn eval_margin_health_mut(
-    m: &mut MarginAccountV2Mut<'_>,
-    markets: &MapRef<'_, MarketId, MarketConfig>,
-) -> Result<HealthTotals, ProgramError> {
-    let spots = m.read_spots()?;
-    let perps = m.read_perps()?;
-    eval_margin_health(&spots, &perps, markets, None, None)
-}
-
 pub(crate) fn check_healthy_with_cap(h: HealthTotals, max_margin_ratio_bps: u16) -> ProgramResult {
     if h.init_health_e6 < 0 {
         return Err(MarginError::UnhealthyAccount.into());
@@ -579,6 +541,27 @@ pub(crate) fn set_perp_state(
     Ok(())
 }
 
+#[inline(always)]
+pub(crate) fn map_v1_to_v2_prefix(
+    old: MarginAccountV1Prefix,
+) -> blubber::Result<MarginAccountV2Prefix> {
+    let defaults = logic::v1_to_v2_defaults();
+    debug_assert!(defaults.is_cross);
+    Ok(MarginAccountV2Prefix {
+        registry: old.registry,
+        owner: old.owner,
+        subaccount_id: old.subaccount_id,
+        bump: old.bump,
+        margin_mode: MarginMode::Cross,
+        max_margin_ratio_bps: defaults.max_margin_ratio_bps,
+        reduce_only: defaults.reduce_only,
+        liquidation_count: defaults.liquidation_count,
+        spots: old.spots,
+        perps: old.perps,
+        label: old.label,
+    })
+}
+
 /// Entrypoint dispatching 12 instructions (`0..=11`).
 pub fn process_instruction(
     program_id: &Address,
@@ -586,7 +569,7 @@ pub fn process_instruction(
     data: &[u8],
 ) -> ProgramResult {
     let mut cur = IxCursor::new(data);
-    match cur.take_u8()? {
+    match cur.take::<u8>()? {
         0 => ix_init_registry(program_id, accounts, cur),
         1 => ix_upsert_market(program_id, accounts, cur),
         2 => ix_init_margin_v1(program_id, accounts, cur),
@@ -602,51 +585,14 @@ pub fn process_instruction(
         _ => Err(ProgramError::InvalidInstructionData),
     }
 }
+
 /// Migrate a `MarginAccountV1` buffer in place into `MarginAccountV2` with zero heap allocation.
 ///
-/// Validates `MarginAccountV1::open_verified` BEFORE any mutation so non-V1 or CPI-locked
-/// buffers are left byte-for-byte untouched on `Err`. The buffer must already hold at least
-/// `old_used + V1_TO_V2_PREFIX_DELTA` bytes of capacity.
+/// Uses Verus-verified [`blubber::transform::migrate`] which rejects closed tombstones,
+/// `FLAG_CLOSED`, and `FLAG_CPI_LOCK` before any mutation, zero-fills prefix and trailing spare
+/// bytes, validates `MarginAccountV2`, increments `edit_gen`, and writes `MarginAccountV2::DISCRIMINATOR`
+/// strictly last.
 #[inline(never)]
 pub fn migrate_v1_to_v2_bytes(data: &mut [u8]) -> blubber::Result<u32> {
-    const V1_PREFIX: usize = MarginAccountV1::FIXED_PREFIX_LEN;
-    let _ = MarginAccountV1::open_verified(data)?;
-    let defaults = logic::v1_to_v2_defaults();
-    debug_assert!(defaults.is_cross);
-    let old_used = u32::from_le_bytes(
-        data.get(8..12)
-            .ok_or(ErrorKind::Truncated)?
-            .try_into()
-            .map_err(|_| ErrorKind::Truncated)?,
-    );
-    let new_used = blubber::transform::migrate_from_prefix::<MarginAccountV2, [u8; V1_PREFIX]>(
-        data,
-        16u32 + V1_PREFIX as u32,
-        old_used,
-        |prefix| {
-            prefix[16..16 + V1_PREFIX]
-                .try_into()
-                .map_err(|_| ErrorKind::Truncated.into())
-        },
-        |v1_fixed, dst| {
-            dst[..V1_PREFIX].copy_from_slice(&v1_fixed);
-            let mut off = V1_PREFIX;
-            let mode_len = MarginMode::SIZE as usize;
-            MarginMode::Cross.encode_into(&mut dst[off..off + mode_len]);
-            off += mode_len;
-            defaults
-                .max_margin_ratio_bps
-                .encode_into(&mut dst[off..off + 2]);
-            off += 2;
-            defaults.reduce_only.encode_into(&mut dst[off..off + 1]);
-            off += 1;
-            defaults
-                .liquidation_count
-                .encode_into(&mut dst[off..off + 2]);
-        },
-    )?;
-    if (new_used as usize) < data.len() {
-        data[new_used as usize..].fill(0);
-    }
-    Ok(new_used)
+    blubber::transform::migrate::<MarginAccountV1, MarginAccountV2>(data, map_v1_to_v2_prefix)
 }

@@ -15,17 +15,17 @@ pub use state::{
 };
 
 use blubber::guard::{
-    require_authority, require_canonical_pda, require_distinct, require_pda_address_with_bump,
-    require_signer, IxCursor,
+    require_authority, require_canonical_pda, require_distinct, require_pda, require_signer,
+    IxCursor,
 };
-use blubber::pinocchio::{self, Grow, Payer, RefundPolicy, StateAuth};
+use blubber::pinocchio::{self, Payer};
 use blubber::pinocchio_sdk::{error::ProgramError, AccountView, Address, ProgramResult};
 use blubber::{ErrorKind, FixedOption};
 
 /// PDA seed prefix for every `Board` account (`[BOARD_SEED, owner]`).
 pub const BOARD_SEED: &[u8] = b"board";
 
-blubber::entrypoint!(process_instruction, 4);
+blubber::pinocchio::entrypoint!(process_instruction, 4);
 
 /// Program custom error codes (disjoint from Blubber's `0xB101..=0xB126`).
 #[repr(u32)]
@@ -63,7 +63,7 @@ pub fn process_instruction(
     data: &[u8],
 ) -> ProgramResult {
     let mut cursor = IxCursor::new(data);
-    match cursor.take_u8()? {
+    match cursor.take::<u8>()? {
         0 => create_board(program_id, accounts, cursor),
         1 => add_task(program_id, accounts, cursor),
         2 => update_task(program_id, accounts, cursor),
@@ -87,14 +87,13 @@ fn create_board(
     cursor.finish()?;
 
     let owner_addr = *require_signer(owner)?;
-    require_distinct(board, owner)?;
-    let bump = require_canonical_pda(board, program_id, &[BOARD_SEED, owner_addr.as_ref()])?;
-    let bump_slice = [bump];
-    let pda_seeds: [&[u8]; 3] = [BOARD_SEED, owner_addr.as_ref(), &bump_slice];
+    require_distinct(&[board.address(), &owner_addr])?;
+    let pda_seeds: [&[u8]; 2] = [BOARD_SEED, owner_addr.as_ref()];
+    let bump = require_canonical_pda(board.address(), program_id, &pda_seeds)?;
 
     // `pinocchio::create` handles pre-funded PDAs so sending 1 lamport up front
     // cannot block board creation.
-    pinocchio::create::<Board>(
+    let _h = pinocchio::create::<Board>(
         board,
         program_id,
         Payer::Signer {
@@ -102,9 +101,7 @@ fn create_board(
             system_program,
         },
         0,
-        StateAuth::PdaWithBump {
-            seeds_with_bump: &pda_seeds,
-        },
+        Some(&pda_seeds),
         BoardInit {
             owner: owner_addr,
             bump,
@@ -113,7 +110,8 @@ fn create_board(
             title,
             tasks: &[],
         },
-    )
+    )?;
+    Ok(())
 }
 
 #[inline(always)]
@@ -125,7 +123,7 @@ fn verify_board_access(
     program_id: &Address,
 ) -> ProgramResult {
     require_authority(stored_owner, owner_addr)?;
-    require_pda_address_with_bump(
+    require_pda(
         board_addr,
         program_id,
         &[BOARD_SEED, owner_addr.as_ref()],
@@ -142,13 +140,13 @@ fn add_task(
     let [board, owner, payer, system_program] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
-    let due_at = if cursor.take_bool()? {
-        FixedOption::some(cursor.take_i64()?)
+    let due_at = if cursor.take::<bool>()? {
+        FixedOption::some(cursor.take::<i64>()?)
     } else {
         FixedOption::none()
     };
     let body = take_str_max(&mut cursor, logic::MAX_BODY_BYTES)?;
-    let tag = if cursor.take_bool()? {
+    let tag = if cursor.take::<bool>()? {
         Some(take_str_max(&mut cursor, logic::MAX_TAG_BYTES)?)
     } else {
         None
@@ -157,32 +155,28 @@ fn add_task(
 
     let owner_addr = *require_signer(owner)?;
     let board_addr = *board.address();
-    require_distinct(board, owner)?;
-    let headroom = logic::add_task_headroom(body.len(), tag.map(str::len)) as u32;
+    require_distinct(&[&board_addr, &owner_addr])?;
 
-    // Authorise owner and check archive state before growing or writing.
-    pinocchio::account::<Board>(board, program_id)
-        .authorize(|board| {
-            verify_board_access(
-                board.owner(),
-                board.bump(),
-                &owner_addr,
-                &board_addr,
-                program_id,
-            )?;
-            if board.archived()? {
-                return Err(TodoError::BoardArchived.into());
-            }
-            Ok(())
-        })?
-        .grow(Grow::Spare {
-            bytes: headroom,
-            payer: Payer::Signer {
-                payer,
-                system_program,
-            },
-        })?
-        .edit(|mut board| {
+    // Authorise owner and check archive state on open before growing or writing.
+    let mut h = pinocchio::open::<Board>(board, program_id, |board| {
+        verify_board_access(
+            board.owner(),
+            board.bump(),
+            &owner_addr,
+            &board_addr,
+            program_id,
+        )?;
+        if board.archived()? {
+            return Err(TodoError::BoardArchived.into());
+        }
+        Ok(())
+    })?;
+    h.edit_grow(
+        Payer::Signer {
+            payer,
+            system_program,
+        },
+        |mut board| {
             let id = board.next_id();
             let next_id = logic::next_task_id(id).map_err(blubber::Error::from)?;
             board.set_next_id(next_id);
@@ -194,22 +188,21 @@ fn add_task(
                 tag,
             })?;
             Ok(())
-        })?;
-    pinocchio::account::<Board>(board, program_id)
-        .skip_auth()
-        .trim(RefundPolicy::IfRentExempt(payer))?;
+        },
+    )?;
+    let _ = h.trim(Some(payer))?;
     Ok(())
 }
 
 fn parse_status(cursor: &mut IxCursor<'_>) -> Result<TaskStatus, ProgramError> {
-    match cursor.take_u8()? {
+    match cursor.take::<u8>()? {
         0 => Ok(TaskStatus::Open),
         1 => Ok(TaskStatus::Blocked {
-            reason_code: cursor.take_u16()?,
-            blocked_by: cursor.take_address()?,
+            reason_code: cursor.take::<u16>()?,
+            blocked_by: cursor.take::<Address>()?,
         }),
         2 => Ok(TaskStatus::Done {
-            completed_at: cursor.take_i64()?,
+            completed_at: cursor.take::<i64>()?,
         }),
         _ => Err(ProgramError::InvalidInstructionData),
     }
@@ -224,14 +217,14 @@ fn update_task(
     let [board, owner, payer, system_program] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
-    let index = cursor.take_u32()?;
+    let index = cursor.take::<u32>()?;
     let new_status = parse_status(&mut cursor)?;
-    let new_body = if cursor.take_bool()? {
+    let new_body = if cursor.take::<bool>()? {
         Some(take_str_max(&mut cursor, logic::MAX_BODY_BYTES)?)
     } else {
         None
     };
-    let new_tag_action = match cursor.take_u8()? {
+    let new_tag_action = match cursor.take::<u8>()? {
         0 => None,
         1 => Some(None),
         2 => Some(Some(take_str_max(&mut cursor, logic::MAX_TAG_BYTES)?)),
@@ -241,59 +234,50 @@ fn update_task(
 
     let owner_addr = *require_signer(owner)?;
     let board_addr = *board.address();
-    require_distinct(board, owner)?;
+    require_distinct(&[&board_addr, &owner_addr])?;
 
-    let extra = (new_body.map_or(0, str::len)
-        + match new_tag_action {
-            Some(Some(t)) => 1 + t.len(),
-            _ => 0,
-        }) as u32;
-    let grow = if extra == 0 {
-        Grow::None
-    } else {
-        Grow::Spare {
-            bytes: extra,
-            payer: Payer::Signer {
-                payer,
-                system_program,
-            },
+    let needs_grow = new_body.is_some() || matches!(new_tag_action, Some(Some(_)));
+
+    // Authorise owner and check task bounds on open before growing or writing.
+    let mut h = pinocchio::open::<Board>(board, program_id, |board| {
+        verify_board_access(
+            board.owner(),
+            board.bump(),
+            &owner_addr,
+            &board_addr,
+            program_id,
+        )?;
+        if board.archived()? {
+            return Err(TodoError::BoardArchived.into());
         }
+        if index >= board.tasks()?.len()? {
+            return Err(TodoError::TaskNotFound.into());
+        }
+        Ok(())
+    })?;
+    let apply_update = |mut board: BoardMut<'_>| {
+        let mut task = board.tasks().at_mut(index)?;
+        task.set_status(new_status);
+        if let Some(body) = new_body {
+            task.rb().body()?.set(body)?;
+        }
+        if let Some(tag_opt) = new_tag_action {
+            task.rb().tag()?.set(tag_opt)?;
+        }
+        Ok(())
     };
-
-    // Authorise owner and check task bounds before growing or writing.
-    pinocchio::account::<Board>(board, program_id)
-        .authorize(|board| {
-            verify_board_access(
-                board.owner(),
-                board.bump(),
-                &owner_addr,
-                &board_addr,
-                program_id,
-            )?;
-            if board.archived()? {
-                return Err(TodoError::BoardArchived.into());
-            }
-            if index >= board.tasks()?.len()? {
-                return Err(TodoError::TaskNotFound.into());
-            }
-            Ok(())
-        })?
-        .grow(grow)?
-        .edit(|mut board| {
-            let mut task = board.tasks().at_mut(index)?;
-            task.set_status(new_status);
-            if let Some(body) = new_body {
-                task.rb().body()?.set(body)?;
-            }
-            if let Some(tag_opt) = new_tag_action {
-                task.rb().tag()?.set(tag_opt)?;
-            }
-            Ok(())
-        })?;
-    if extra > 0 || new_body.is_some() || new_tag_action.is_some() {
-        pinocchio::account::<Board>(board, program_id)
-            .skip_auth()
-            .trim(RefundPolicy::IfRentExempt(payer))?;
+    let funding = Payer::Signer {
+        payer,
+        system_program,
+    };
+    if needs_grow {
+        h.edit_grow(funding, apply_update)?;
+    } else {
+        h.reserve(0, funding)?;
+        h.edit(apply_update)?;
+    }
+    if new_body.is_some() || new_tag_action.is_some() {
+        let _ = h.trim(Some(payer))?;
     }
     Ok(())
 }
@@ -311,42 +295,39 @@ fn prune_completed(
 
     let owner_addr = *require_signer(owner)?;
     let board_addr = *board.address();
-    require_distinct(board, owner)?;
+    require_distinct(&[&board_addr, &owner_addr])?;
 
-    pinocchio::account::<Board>(board, program_id)
-        .authorize(|board| {
-            verify_board_access(
-                board.owner(),
-                board.bump(),
-                &owner_addr,
-                &board_addr,
-                program_id,
-            )?;
-            if board.archived()? {
-                return Err(TodoError::BoardArchived.into());
-            }
-            Ok(())
-        })?
-        .edit(|mut board| {
-            let count = board.tasks().len()?;
-            for idx in (0..count).rev() {
-                let keep = {
-                    let tasks = board.tasks();
-                    let tasks = tasks.as_ref()?;
-                    let Some(task) = tasks.get(idx)? else {
-                        continue;
-                    };
-                    logic::keep_on_prune(task.status()?)
+    let mut h = pinocchio::open::<Board>(board, program_id, |board| {
+        verify_board_access(
+            board.owner(),
+            board.bump(),
+            &owner_addr,
+            &board_addr,
+            program_id,
+        )?;
+        if board.archived()? {
+            return Err(TodoError::BoardArchived.into());
+        }
+        Ok(())
+    })?;
+    h.edit(|mut board| {
+        let count = board.tasks().len()?;
+        for idx in (0..count).rev() {
+            let keep = {
+                let tasks = board.tasks();
+                let tasks = tasks.as_ref()?;
+                let Some(task) = tasks.get(idx)? else {
+                    continue;
                 };
-                if !keep {
-                    board.tasks().remove(idx)?;
-                }
+                logic::keep_on_prune(task.status()?)
+            };
+            if !keep {
+                board.tasks().remove(idx)?;
             }
-            Ok(())
-        })?;
-    pinocchio::account::<Board>(board, program_id)
-        .skip_auth()
-        .trim(RefundPolicy::IfRentExempt(owner))?;
+        }
+        Ok(())
+    })?;
+    let _ = h.trim(Some(owner))?;
     Ok(())
 }
 
@@ -359,28 +340,27 @@ fn set_archived(
     let [board, owner] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
-    let archived = cursor.take_bool()?;
+    let archived = cursor.take::<bool>()?;
     cursor.finish()?;
 
     let owner_addr = *require_signer(owner)?;
     let board_addr = *board.address();
-    require_distinct(board, owner)?;
+    require_distinct(&[&board_addr, &owner_addr])?;
 
     // Edits only a fixed field: no resize or System CPI.
-    pinocchio::account::<Board>(board, program_id)
-        .authorize(|board| {
-            verify_board_access(
-                board.owner(),
-                board.bump(),
-                &owner_addr,
-                &board_addr,
-                program_id,
-            )
-        })?
-        .edit(|mut board| {
-            board.set_archived(archived);
-            Ok(())
-        })
+    let mut h = pinocchio::open::<Board>(board, program_id, |board| {
+        verify_board_access(
+            board.owner(),
+            board.bump(),
+            &owner_addr,
+            &board_addr,
+            program_id,
+        )
+    })?;
+    h.edit(|mut board| {
+        board.set_archived(archived);
+        Ok(())
+    })
 }
 
 #[inline(never)]
@@ -397,26 +377,25 @@ fn close_board(
     let owner_addr = *require_signer(owner)?;
     let board_addr = *board.address();
     let destination_address = *destination.address();
-    require_distinct(board, owner)?;
-    require_distinct(board, destination)?;
+    require_distinct(&[&board_addr, &owner_addr])?;
+    require_distinct(&[&board_addr, &destination_address])?;
 
     // Check both the signer and the rent refund destination before closing.
     // Returning Err leaves the account data, owner, and lamports untouched.
-    pinocchio::account::<Board>(board, program_id)
-        .authorize(|board| {
-            verify_board_access(
-                board.owner(),
-                board.bump(),
-                &owner_addr,
-                &board_addr,
-                program_id,
-            )?;
-            // Rent must go back to the board owner so an attacker cannot redirect it.
-            require_authority(board.owner(), &destination_address)?;
-            if !board.tasks()?.is_empty()? && !board.archived()? {
-                return Err(blubber::Error::from(ErrorKind::Unauthorized).into());
-            }
-            Ok(())
-        })?
-        .close(destination)
+    let h = pinocchio::open::<Board>(board, program_id, |board| {
+        verify_board_access(
+            board.owner(),
+            board.bump(),
+            &owner_addr,
+            &board_addr,
+            program_id,
+        )?;
+        // Rent must go back to the board owner so an attacker cannot redirect it.
+        require_authority(board.owner(), &destination_address)?;
+        if !board.tasks()?.is_empty()? && !board.archived()? {
+            return Err(blubber::Error::from(ErrorKind::Unauthorized).into());
+        }
+        Ok(())
+    })?;
+    h.close(destination)
 }

@@ -3,7 +3,12 @@
 
 #![forbid(unsafe_code)]
 
-use blubber::{Address, Fixed};
+use blubber::{Account, Address, Fixed, Schema};
+
+fn open_verified<A: Account>(bytes: &[u8]) -> blubber::Result<A::Ref<'_>> {
+    A::verify(bytes)?;
+    A::open(bytes)
+}
 use blubber_example_ore_clone::entropy;
 use blubber_example_ore_clone::logic::{
     self, SolLedger, ALL_SQUARES_MASK, DEFAULT_SOLO_MASK, MAX_ORE_SUPPLY, MIN_DEPLOY_SOL,
@@ -44,19 +49,19 @@ fn exact_account_and_record_sizes_and_roundtrips() {
     assert_eq!(MinerAccount::MIN_ACCOUNT_LEN, 142);
     assert_eq!(RoundArchive::MIN_ACCOUNT_LEN, 53);
 
-    let a1 = Address::new_from_array([1; 32]);
-    let a2 = Address::new_from_array([2; 32]);
-    let a3 = Address::new_from_array([3; 32]);
-    let a4 = Address::new_from_array([4; 32]);
-    let a5 = Address::new_from_array([5; 32]);
+    let admin = Address::new_from_array([1; 32]);
+    let fee_recipient = Address::new_from_array([2; 32]);
+    let entropy_authority = Address::new_from_array([3; 32]);
+    let ore_mint = Address::new_from_array([4; 32]);
+    let ore_vault = Address::new_from_array([5; 32]);
     let zero_squares = [SquareSlot::ZERO; NUM_SQUARES as usize];
 
     let proto_init = ProtocolInit {
-        admin: a1,
-        fee_recipient: a2,
-        entropy_authority: a3,
-        ore_mint: a4,
-        ore_vault: a5,
+        admin,
+        fee_recipient,
+        entropy_authority,
+        ore_mint,
+        ore_vault,
         bump: 255,
         sol_vault_bump: 254,
         round_id: RoundId(1),
@@ -83,18 +88,18 @@ fn exact_account_and_record_sizes_and_roundtrips() {
         admin_fees_sol: 0,
         squares: &zero_squares,
     };
-    let proto_len = Protocol::encoded_len_of(&proto_init).unwrap();
+    let proto_len = 16 + Protocol::measure(&proto_init).unwrap();
     assert_eq!(proto_len, 890);
 
     let mut proto_buf = vec![0u8; proto_len as usize];
     Protocol::init(&mut proto_buf, proto_init).unwrap();
-    let p_view = Protocol::open_verified(&proto_buf).unwrap();
+    let p_view = open_verified::<Protocol>(&proto_buf).unwrap();
     assert_eq!(p_view.squares().unwrap().len().unwrap(), 25);
     assert_eq!(p_view.round_id(), RoundId(1));
 
     // MinerAccount idle = 142 B; with Automation = 204 B; with 1 bet = 236 B.
     let miner_init = MinerAccountInit {
-        authority: a1,
+        authority: admin,
         bump: 250,
         last_deployed_round: RoundId(0),
         last_deployed_mask: 0,
@@ -108,13 +113,13 @@ fn exact_account_and_record_sizes_and_roundtrips() {
         automation: None,
         pending_bets: &[],
     };
-    assert_eq!(MinerAccount::encoded_len_of(&miner_init).unwrap(), 142);
+    assert_eq!(16 + MinerAccount::measure(&miner_init).unwrap(), 142);
 
     let mut miner_buf = vec![0u8; 512];
     MinerAccount::init(&mut miner_buf, miner_init).unwrap();
     MinerAccount::edit(&mut miner_buf, |mut m| {
         m.automation().set_some(AutomationConfig {
-            executor: a2,
+            executor: fee_recipient,
             balance: 1_000_000,
             amount_per_square: 10_000,
             fee_per_deploy: 500,
@@ -144,7 +149,7 @@ fn exact_account_and_record_sizes_and_roundtrips() {
     })
     .unwrap();
 
-    let m_view = MinerAccount::open_verified(&miner_buf).unwrap();
+    let m_view = open_verified::<MinerAccount>(&miner_buf).unwrap();
     assert_eq!(
         u32::from_le_bytes(miner_buf[8..12].try_into().unwrap()),
         142 + 62 + 64
@@ -157,7 +162,7 @@ fn exact_account_and_record_sizes_and_roundtrips() {
     RoundArchive::init(
         &mut archive_buf,
         RoundArchiveInit {
-            protocol: a1,
+            protocol: admin,
             bump: 253,
             rounds: &[(
                 RoundId(1),
@@ -173,7 +178,7 @@ fn exact_account_and_record_sizes_and_roundtrips() {
         },
     )
     .unwrap();
-    let a_view = RoundArchive::open_verified(&archive_buf).unwrap();
+    let a_view = open_verified::<RoundArchive>(&archive_buf).unwrap();
     assert_eq!(
         u32::from_le_bytes(archive_buf[8..12].try_into().unwrap()),
         53 + 42
